@@ -4,12 +4,24 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>第三方模型连接</title>
+  <title>账号与模型连接</title>
   <link rel="stylesheet" href="connections.css">
   <script defer src="connections-ui.js"></script>
+  <script defer src="google-accounts-ui.js"></script>
 </head>
 <body>
   <main>
+    <section id="googleSection" aria-labelledby="googleTitle" hidden>
+      <h2 id="googleTitle">Google 账号</h2>
+      <div class="card">
+        <ul id="googleAccounts"></ul>
+        <p id="googleEmpty" class="row muted">在主窗口登录 Google 后，账号会显示在这里。</p>
+        <div class="row end">
+          <button id="googleAdd" type="button">添加 Google 账号</button>
+        </div>
+      </div>
+    </section>
+
     <section aria-labelledby="saved">
       <h2 id="saved">已添加的模型</h2>
       <div class="card">
@@ -21,12 +33,12 @@
     <section aria-labelledby="subscriptionTitle">
       <h2 id="subscriptionTitle">ChatGPT 订阅</h2>
       <div class="card">
-        <div class="row">
-          <p id="siwcStatus" class="grow" aria-live="polite"></p>
-          <button id="siwcSignIn" type="button">Sign in with ChatGPT</button>
+        <ul id="siwcAccounts"></ul>
+        <p id="siwcEmpty" class="row muted">还没有登录 ChatGPT 账号。</p>
+        <div class="row end">
           <button id="siwcCancel" type="button" hidden>取消登录</button>
           <button id="siwcModels" type="button" disabled>获取订阅模型</button>
-          <button id="siwcSignOut" type="button" hidden>退出登录</button>
+          <button id="siwcAdd" type="button">Sign in with ChatGPT</button>
         </div>
       </div>
     </section>
@@ -56,7 +68,7 @@
     </form>
 
     <p role="status" id="status"></p>
-    <p class="note">API Key 连接由服务商计费，ChatGPT 连接消耗订阅共享额度。工具测试只读取临时样本文本。</p>
+    <p class="note">API Key 连接由服务商计费，ChatGPT 连接消耗当前账号的订阅共享额度。工具测试只读取临时样本文本。</p>
   </main>
 </body>
 </html>

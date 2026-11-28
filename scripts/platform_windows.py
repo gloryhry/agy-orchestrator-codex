@@ -18,6 +18,7 @@ from bundle_base import (
 )
 from bundle_context import patch_context_cap
 from bundle_login import patch_login, strip_pe_signature
+from bundle_wsl import WSL_SERVER_NAME, WSL_SERVER_SHA256, patch_wsl_server
 from renderer_patch import patch_renderer
 
 
@@ -38,10 +39,15 @@ WINDOWS_INPUT_SHA256 = {
         "app.asar": "e057115571cf5085406d20f2427a5afac272b712ec84332c7157da0113d4b2d0",
         "bin/language_server.exe": "fcdf7454007c6edc8162e601628c28cc1e6f575be849f329bb864c41ba6e6b02",
     },
+    "2.36.0": {
+        "app.asar": "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571",
+        "bin/language_server.exe": "a8895eeba5c358b02ef369ce239e334aa4627b2a4e95763497b5242e098ebdee",
+    },
 }
 WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.35.1": "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb",
     "2.35.2": "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb",
+    "2.36.0": "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb",
 }
 
 
@@ -90,7 +96,10 @@ def validate_installer(installer, version):
 
 def tree_sha256(root):
     digest = hashlib.sha256()
-    files = sorted(path for path in root.rglob("*") if path.is_file())
+    files = sorted(
+        (path for path in root.rglob("*") if path.is_file()),
+        key=lambda path: [part.lower() for part in path.relative_to(root).parts],
+    )
     for path in files:
         digest.update(path.relative_to(root).as_posix().encode("utf-8"))
         digest.update(b"\0")
@@ -146,6 +155,22 @@ def identify_verified_source(source):
     return version
 
 
+def bundle_wsl_server(wsl_server, version, resources, app_root):
+    if version not in WSL_SERVER_SHA256:
+        raise RuntimeError(f"WSL is not supported for Antigravity {version}")
+    expected = WSL_SERVER_SHA256[version]
+    actual = sha256_file(wsl_server)
+    if actual != expected:
+        raise RuntimeError(f"WSL language server SHA-256 mismatch: expected {expected}, found {actual}")
+    target = resources / "bin" / WSL_SERVER_NAME
+    shutil.copy2(wsl_server, target)
+    patch_wsl_server(target, version)
+    patch_renderer(target)
+    metadata = {"sha256": sha256_file(target)}
+    metadata_file = app_root / "dist" / "lab" / "wsl-server.json"
+    metadata_file.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
+
+
 def extract_zip_safely(archive, destination):
     destination = destination.resolve()
     with zipfile.ZipFile(archive) as zip_file:
@@ -177,7 +202,7 @@ def read_app_version(app_root):
     return package.get("version")
 
 
-def build(source, archive, checksums, output, installer=None, zh_project=None):
+def build(source, archive, checksums, output, installer=None, zh_project=None, wsl_server=None):
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
@@ -186,6 +211,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None):
         installer = installer.resolve(strict=True)
     if zh_project is not None:
         zh_project = zh_project.resolve(strict=True)
+    if wsl_server is not None:
+        wsl_server = wsl_server.resolve(strict=True)
     dist = (PROJECT_ROOT / "dist").resolve()
     if not output.is_relative_to(dist):
         raise RuntimeError("The preview directory must be built inside the project's dist directory")
@@ -235,6 +262,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None):
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
 
         install_lab(app_root, PROJECT_ROOT / "lab")
+        if wsl_server is not None:
+            bundle_wsl_server(wsl_server, version, resources, app_root)
         package_file = app_root / "package.json"
         package = json.loads(package_file.read_text(encoding="utf-8"))
         package["productName"] = "AGY Lab"
@@ -264,6 +293,10 @@ def main():
         help="optional official Antigravity Windows installer whose Google LLC signature is also verified",
     )
     parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
+    parser.add_argument(
+        "--wsl-server", type=Path,
+        help="official Linux x64 language server of the same version; enables WSL workspaces",
+    )
     arguments = parser.parse_args()
     build(
         arguments.source,
@@ -272,6 +305,7 @@ def main():
         arguments.output,
         arguments.installer,
         arguments.zh,
+        arguments.wsl_server,
     )
 
 

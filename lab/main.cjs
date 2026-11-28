@@ -22,6 +22,8 @@ let settingsWindow;
 let pendingTest;
 let pendingSignIn;
 const siwc = require('./siwc.cjs');
+const accounts = require('./siwc-accounts.cjs');
+const google = require('./google-accounts.cjs');
 let discovery;
 
 function register(command, fn) {
@@ -35,21 +37,39 @@ function register(command, fn) {
   });
 }
 
-register('siwc-status', siwc.getStatus);
-register('siwc-signin', async reconsent => {
+async function runSiwcSignIn(operation) {
   if (pendingSignIn) throw new Error('正在登录 ChatGPT。');
   const controller = new AbortController();
   pendingSignIn = controller;
   try {
-    return await siwc.signIn({ signal: controller.signal, reconsent: reconsent === true, openBrowser: url => {
+    return await operation({ signal: controller.signal, openBrowser: url => {
       const target = new URL(url);
       if (target.origin !== siwc.SIWC_ISSUER) throw new Error('无效的 ChatGPT 授权地址。');
       return shell.openExternal(target.href);
     } });
   } finally { pendingSignIn = undefined; }
+}
+function accountId(id) {
+  if (typeof id !== 'string') throw new Error('该 ChatGPT 账号已移除。');
+  return id;
+}
+register('siwc-accounts', accounts.list);
+register('siwc-add', () => runSiwcSignIn(options => accounts.add(options)));
+register('siwc-signin', (id, reconsent) => {
+  accountId(id);
+  return runSiwcSignIn(options => accounts.signIn(id, { ...options, reconsent: reconsent === true }));
 });
+register('siwc-activate', id => accounts.setActive(accountId(id)));
+register('siwc-remove', id => accounts.remove(accountId(id)));
 register('siwc-cancel-signin', () => pendingSignIn?.abort());
-register('siwc-signout', () => siwc.signOut());
+function googleEmail(email) {
+  if (typeof email !== 'string') throw new Error('该 Google 账号已移除。');
+  return email;
+}
+register('google-accounts', google.list);
+register('google-switch', email => google.switchTo(googleEmail(email)));
+register('google-add', google.prepareAdd);
+register('google-remove', email => google.remove(googleEmail(email)));
 register('list', connections.listConnections);
 register('discover', async input => {
   discovery?.abort();
@@ -102,7 +122,7 @@ function openConnections() {
     return;
   }
   settingsWindow = new BrowserWindow({
-    title: '第三方模型连接',
+    title: '账号与模型连接',
     width: 580, height: 680, minWidth: 430, minHeight: 460,
     autoHideMenuBar: true,
     webPreferences: {
@@ -136,7 +156,7 @@ function showModelDiagnostics() {
 
 function labMenuItems() {
   return [
-    { id: 'agy-lab-connections', label: '第三方模型连接…', click: openConnections },
+    { id: 'agy-lab-connections', label: '账号与模型连接…', click: openConnections },
     { id: 'agy-lab-cloud-inventory', label: '显示云端请求清单', click: showCloudInventory },
     { id: 'agy-lab-model-diagnostics', label: '导出模型诊断', click: showModelDiagnostics },
   ];

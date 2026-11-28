@@ -10,7 +10,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+from bundle_context import WINDOWS_X64_CAP_PATCHES  # noqa: E402
+from bundle_login import WINDOWS_X64_LAYOUTS  # noqa: E402
 from platform_windows import (  # noqa: E402
+    WINDOWS_INPUT_SHA256,
+    WINDOWS_UNPACKED_TREE_SHA256,
     extract_zip_safely,
     has_google_llc_subject,
     identify_verified_source,
@@ -32,6 +36,14 @@ def write_fixture(root, relative_path, contents):
 def unpacked_tree_digest():
     # Hash records are relative path, NUL, and the raw SHA-256 of the file.
     return hashlib.sha256(b"nested/file.bin\0" + hashlib.sha256(b"unpacked").digest()).hexdigest()
+
+
+class WindowsVersionTablesTest(unittest.TestCase):
+    def test_supported_version_key_sets_match(self):
+        expected = set(WINDOWS_X64_LAYOUTS)
+        self.assertEqual(set(WINDOWS_X64_CAP_PATCHES), expected)
+        self.assertEqual(set(WINDOWS_INPUT_SHA256), expected)
+        self.assertEqual(set(WINDOWS_UNPACKED_TREE_SHA256), expected)
 
 
 class InstallerSubjectTest(unittest.TestCase):
@@ -136,6 +148,18 @@ class WindowsSourceTest(unittest.TestCase):
 
 
 class UnpackedTreeHashTest(unittest.TestCase):
+    def test_orders_files_the_same_on_every_platform(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("Zeta/b.txt", "alpha/a.txt", "B.txt", "a.txt"):
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_text(name)
+            expected = hashlib.sha256()
+            for name in ("a.txt", "alpha/a.txt", "B.txt", "Zeta/b.txt"):
+                expected.update(name.encode("utf-8") + b"\0")
+                expected.update(hashlib.sha256(name.encode("utf-8")).digest())
+            self.assertEqual(tree_sha256(root), expected.hexdigest())
+
     def test_hash_is_order_independent_and_sensitive_to_paths_and_contents(self):
         with tempfile.TemporaryDirectory() as temporary:
             first = Path(temporary) / "first"
