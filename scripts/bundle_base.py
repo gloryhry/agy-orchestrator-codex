@@ -128,7 +128,7 @@ def patch_main(app_root):
         return replace_once(
             source,
             "        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "        });\n        if (process.platform === \"win32\") require('./lab/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
+            "        });\n        if ([\"win32\", \"linux\"].includes(process.platform)) require('./lab/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
             "Windows tray insertion point",
         )
 

@@ -54,7 +54,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
   let epoch = 0, login, rotation, metadata, keys;
   const empty = { status: 'disconnected', scopes: [] };
   function storageReady() {
-    if (!encryption.isAvailable()) throw new Error('系统密钥存储不可用。');
+    if (!encryption.isAvailable()) throw new Error('系统密钥存储不可用。Linux 请启动并解锁 GNOME Keyring 或 KWallet，确认桌面 D-Bus 会话可用。');
   }
   function read() {
     storageReady();
@@ -313,9 +313,7 @@ let singleton;
 function defaults() {
   if (!singleton) {
     const { app, safeStorage } = require('electron');
-    singleton = createSiwcAuth({ storageFile: path.join(app.getPath('userData'), 'chatgpt-siwc.json'), encryption: {
-      isAvailable: () => safeStorage.isEncryptionAvailable(), encrypt: s => safeStorage.encryptString(s), decrypt: b => safeStorage.decryptString(b),
-    } });
+    singleton = createSiwcAuth({ storageFile: path.join(app.getPath('userData'), 'chatgpt-siwc.json'), encryption: require('./credential-storage.cjs').credentialStorage(safeStorage) });
   }
   return singleton;
 }

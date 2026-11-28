@@ -12,7 +12,7 @@ const SLOT_FIRST = 1200;
 const SLOT_LAST = 1650;
 // A connection's context size is the point where the language server compacts the history.
 // The host compacts at maxTokens - max(maxOutputTokens, HOST_OUTPUT_RESERVE), so the catalogue
-// declares that much more. The macOS build lifts the host's 256K cap (scripts/bundle_context.py).
+// declares that much more. Platform builds lift the host's 256K cap (scripts/bundle_context.py).
 const DEFAULT_CONTEXT_TOKENS = 512000;
 const MIN_CONTEXT_TOKENS = 8000;
 const MAX_CONTEXT_TOKENS = 10000000;

@@ -9,6 +9,8 @@ def main():
         from platform_macos import main as platform_main
     elif sys.platform == "win32":
         from platform_windows import main as platform_main
+    elif sys.platform == "linux":
+        from platform_linux import main as platform_main
     else:
         raise SystemExit(f"Unsupported build platform: {sys.platform}")
     platform_main()

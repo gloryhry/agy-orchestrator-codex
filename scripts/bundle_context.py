@@ -107,13 +107,17 @@ def patch_context_cap(binary_path, platform=None, arch=None, version=None):
     dist = (Path(__file__).resolve().parent.parent / "dist").resolve()
     if not binary.is_relative_to(dist) or binary.name not in {"language_server", "language_server.exe"}:
         raise ValueError("the context cap patch only applies to a dist/ language server copy")
-    if binary.name == "language_server":
+    if platform is None:
+        platform = "macos" if binary.name == "language_server" else "windows"
+    if arch is None:
+        arch = "arm64" if platform == "macos" else "x64"
+    if (platform, arch) == ("linux", "x64"):
+        from bundle_linux import patch_context_linux
+        patch_context_linux(binary, version)
+        return
+    if (platform, arch) == ("macos", "arm64"):
         _patch_macos(binary)
         return
-    if platform is None:
-        platform = "windows"
-    if arch is None:
-        arch = "x64"
     if (platform, arch) != ("windows", "x64"):
         raise ValueError(f"unsupported context cap target: {(platform, arch)!r}")
     _patch_windows_x64(binary, version)

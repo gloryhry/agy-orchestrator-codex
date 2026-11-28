@@ -2,10 +2,10 @@
   "name": "agy-lab",
   "version": "0.1.0",
   "private": true,
-  "description": "Local isolated experiment harness for Antigravity on macOS Apple Silicon and Windows x64 with native third-party OpenAI-compatible models, ChatGPT subscription sign-in, and optional Chinese UI integration.",
+  "description": "Local isolated experiment harness for Antigravity on macOS Apple Silicon, Windows x64, and Linux x64 (Ubuntu 22.04\u201326.04) with native third-party OpenAI-compatible models, ChatGPT subscription sign-in, and optional Chinese UI integration.",
   "license": "MIT",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "test": "node --test test/*.test.cjs"

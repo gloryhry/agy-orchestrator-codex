@@ -8,6 +8,7 @@ const { normalizeBaseUrl } = require('./provider.cjs');
 const { discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
 
 const siwc = require('./siwc.cjs');
+const credentials = require('./credential-storage.cjs').credentialStorage(safeStorage);
 const { DEFAULT_CONTEXT_TOKENS, contextTokensOf } = require('./native-models.cjs');
 
 function filename() {
@@ -43,7 +44,7 @@ function getConnection(id) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType === 'siwc') throw new Error('ChatGPT 订阅连接需要异步获取令牌。');
-  const apiKey = row.key ? safeStorage.decryptString(Buffer.from(row.key, 'base64')) : '';
+  const apiKey = row.key ? credentials.decrypt(Buffer.from(row.key, 'base64')) : '';
   return { ...publicRow(row), apiKey };
 }
 
@@ -93,8 +94,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
   } else if (!isSiwc) {
     baseUrl = normalizeBaseUrl(baseUrl.trim());
     if (apiKey) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('系统密钥存储不可用。');
-      key = safeStorage.encryptString(apiKey).toString('base64');
+      key = credentials.encrypt(apiKey).toString('base64');
     }
   }
 

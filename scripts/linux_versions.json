@@ -1,0 +1,326 @@
+{
+  "2.35.1": {
+    "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.35.1-4615540875067392/linux-x64/Antigravity.tar.gz",
+    "archive_sha256": "d921039a86fbfa0d06968c973eadffa83572b434a351a771b8ad9f241a493d7e",
+    "files": {
+      "app.asar": "9f0aad7274795d7fbde04931d96b348dcfc5f3d81d7373e6b70aeb09307442df",
+      "bin/language_server": "cedc27ca268eea512522516193f78c914e565f9f9677623b8c9031b57beb500b"
+    },
+    "unpacked_sha256": "649e154f232ce98891e04b9558cb097ae0fa8b21a49972987af04c7e1e328cfd",
+    "patches": {
+      "cave": "0x57230c0",
+      "originals": {
+        "plugin": "0x4cf6e9d",
+        "account": "0x4c4ffa7",
+        "fallback": "0x4bf087e"
+      },
+      "loads": [
+        {
+          "address": "0x653afb3",
+          "bytes": "488d0de3be7bfe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Get"
+        },
+        {
+          "address": "0x653b018",
+          "bytes": "488d357ebe7bfe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Set"
+        },
+        {
+          "address": "0x653b073",
+          "bytes": "488d0d23be7bfe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Delete"
+        },
+        {
+          "address": "0x653b899",
+          "bytes": "488d1dfdb57bfe",
+          "literal": "plugin",
+          "function": "authstore.keychainAvailable"
+        },
+        {
+          "address": "0x653bc46",
+          "bytes": "488d155a4371fe",
+          "literal": "account",
+          "function": "authstore.pluginFallbackPath"
+        },
+        {
+          "address": "0x653ce91",
+          "bytes": "488d150f3171fe",
+          "literal": "account",
+          "function": "authstore.scopeFilePath"
+        },
+        {
+          "address": "0x653e57e",
+          "bytes": "488d0d18897bfe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Delete"
+        },
+        {
+          "address": "0x653e5de",
+          "bytes": "488d0db8887bfe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Get"
+        },
+        {
+          "address": "0x653e649",
+          "bytes": "488d354d887bfe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Set"
+        },
+        {
+          "address": "0x7f8a7c0",
+          "bytes": "488d15b760c6fc",
+          "literal": "fallback",
+          "function": "codeassistclient.DefaultKeyringMarkerPath"
+        },
+        {
+          "address": "0x7fbdbe6",
+          "bytes": "488d15912cc3fc",
+          "literal": "fallback",
+          "function": "codeassistclient.NewFileTokenStorage"
+        },
+        {
+          "address": "0x8379d17",
+          "bytes": "488d1589628dfc",
+          "literal": "account",
+          "function": "authclient.NewAuthClient"
+        }
+      ],
+      "lengths": [
+        {
+          "address": "0x7f8a7b7",
+          "bytes": "48c744247007000000",
+          "function": "codeassistclient.DefaultKeyringMarkerPath"
+        },
+        {
+          "address": "0x7fbdbdd",
+          "bytes": "48c744245007000000",
+          "function": "codeassistclient.NewFileTokenStorage"
+        }
+      ],
+      "context": {
+        "address": "0x6d1bfbe",
+        "bytes": "8b54244c81fa00e80300be00e803000f42f289742450",
+        "selection_offset": 15
+      }
+    }
+  },
+  "2.35.2": {
+    "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.35.2-4585983447007232/linux-x64/Antigravity.tar.gz",
+    "archive_sha256": "2d33db282b1e9b3c7582c140dab9e86848f1b37a05bfa4a1dff7f44de1bf304f",
+    "files": {
+      "app.asar": "e057115571cf5085406d20f2427a5afac272b712ec84332c7157da0113d4b2d0",
+      "bin/language_server": "7107d71fd2b7784c2715aa1789222b59903f44039bfddd3c405a3f746d7e67a3"
+    },
+    "unpacked_sha256": "649e154f232ce98891e04b9558cb097ae0fa8b21a49972987af04c7e1e328cfd",
+    "patches": {
+      "cave": "0x57230c0",
+      "originals": {
+        "plugin": "0x4cf6e9d",
+        "account": "0x4c4ffa7",
+        "fallback": "0x4bf087e"
+      },
+      "loads": [
+        {
+          "address": "0x653afb3",
+          "bytes": "488d0de3be7bfe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Get"
+        },
+        {
+          "address": "0x653b018",
+          "bytes": "488d357ebe7bfe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Set"
+        },
+        {
+          "address": "0x653b073",
+          "bytes": "488d0d23be7bfe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Delete"
+        },
+        {
+          "address": "0x653b899",
+          "bytes": "488d1dfdb57bfe",
+          "literal": "plugin",
+          "function": "authstore.keychainAvailable"
+        },
+        {
+          "address": "0x653bc46",
+          "bytes": "488d155a4371fe",
+          "literal": "account",
+          "function": "authstore.pluginFallbackPath"
+        },
+        {
+          "address": "0x653ce91",
+          "bytes": "488d150f3171fe",
+          "literal": "account",
+          "function": "authstore.scopeFilePath"
+        },
+        {
+          "address": "0x653e57e",
+          "bytes": "488d0d18897bfe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Delete"
+        },
+        {
+          "address": "0x653e5de",
+          "bytes": "488d0db8887bfe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Get"
+        },
+        {
+          "address": "0x653e649",
+          "bytes": "488d354d887bfe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Set"
+        },
+        {
+          "address": "0x7f8a7c0",
+          "bytes": "488d15b760c6fc",
+          "literal": "fallback",
+          "function": "codeassistclient.DefaultKeyringMarkerPath"
+        },
+        {
+          "address": "0x7fbdbe6",
+          "bytes": "488d15912cc3fc",
+          "literal": "fallback",
+          "function": "codeassistclient.NewFileTokenStorage"
+        },
+        {
+          "address": "0x8379d17",
+          "bytes": "488d1589628dfc",
+          "literal": "account",
+          "function": "authclient.NewAuthClient"
+        }
+      ],
+      "lengths": [
+        {
+          "address": "0x7f8a7b7",
+          "bytes": "48c744247007000000",
+          "function": "codeassistclient.DefaultKeyringMarkerPath"
+        },
+        {
+          "address": "0x7fbdbdd",
+          "bytes": "48c744245007000000",
+          "function": "codeassistclient.NewFileTokenStorage"
+        }
+      ],
+      "context": {
+        "address": "0x6d1bfbe",
+        "bytes": "8b54244c81fa00e80300be00e803000f42f289742450",
+        "selection_offset": 15
+      }
+    }
+  },
+  "2.36.0": {
+    "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz",
+    "archive_sha256": "6fe418f08e760c0b7f2975df9daef6eb6cbc47c65161251349e0ce255c608fb6",
+    "files": {
+      "app.asar": "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571",
+      "bin/language_server": "d76a6d8b8d798799f4e4cf0a99bc6a39352f4e929b649271acb3e3efd76a902d"
+    },
+    "unpacked_sha256": "649e154f232ce98891e04b9558cb097ae0fa8b21a49972987af04c7e1e328cfd",
+    "patches": {
+      "cave": "0x59f4d80",
+      "originals": {
+        "plugin": "0x4fa303f",
+        "account": "0x4efaad4",
+        "fallback": "0x4e9aef8"
+      },
+      "loads": [
+        {
+          "address": "0x687ba93",
+          "bytes": "488d0da57572fe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Get"
+        },
+        {
+          "address": "0x687baf8",
+          "bytes": "488d35407572fe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Set"
+        },
+        {
+          "address": "0x687bb53",
+          "bytes": "488d0de57472fe",
+          "literal": "plugin",
+          "function": "authstore.pluginKeychain.Delete"
+        },
+        {
+          "address": "0x687c379",
+          "bytes": "488d1dbf6c72fe",
+          "literal": "plugin",
+          "function": "authstore.keychainAvailable"
+        },
+        {
+          "address": "0x687c726",
+          "bytes": "488d15a7e367fe",
+          "literal": "account",
+          "function": "authstore.pluginFallbackPath"
+        },
+        {
+          "address": "0x687d971",
+          "bytes": "488d155cd167fe",
+          "literal": "account",
+          "function": "authstore.scopeFilePath"
+        },
+        {
+          "address": "0x687f05e",
+          "bytes": "488d0dda3f72fe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Delete"
+        },
+        {
+          "address": "0x687f0be",
+          "bytes": "488d0d7a3f72fe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Get"
+        },
+        {
+          "address": "0x687f129",
+          "bytes": "488d350f3f72fe",
+          "literal": "plugin",
+          "function": "authstore.(*pluginKeychain).Set"
+        },
+        {
+          "address": "0x83b7a40",
+          "bytes": "488d15b134aefc",
+          "literal": "fallback",
+          "function": "codeassistclient.DefaultKeyringMarkerPath"
+        },
+        {
+          "address": "0x83f39a6",
+          "bytes": "488d154b75aafc",
+          "literal": "fallback",
+          "function": "codeassistclient.NewFileTokenStorage"
+        },
+        {
+          "address": "0x87fa5d7",
+          "bytes": "488d15f60470fc",
+          "literal": "account",
+          "function": "authclient.NewAuthClient"
+        }
+      ],
+      "lengths": [
+        {
+          "address": "0x83b7a37",
+          "bytes": "48c744247007000000",
+          "function": "codeassistclient.DefaultKeyringMarkerPath"
+        },
+        {
+          "address": "0x83f399d",
+          "bytes": "48c744245007000000",
+          "function": "codeassistclient.NewFileTokenStorage"
+        }
+      ],
+      "context": {
+        "address": "0x70766be",
+        "bytes": "8b54244c81fa00e80300be00e803000f42f289742450",
+        "selection_offset": 15
+      }
+    }
+  }
+}

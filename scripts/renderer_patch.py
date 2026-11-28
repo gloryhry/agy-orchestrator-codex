@@ -63,7 +63,8 @@ def patch_renderer(binary_path):
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
             patched = patch_source(source)
             updated = patched.encode("utf-8")
-            compressed = zlib.compress(updated, level=9, wbits=-15)
+            compressor = zlib.compressobj(level=9, wbits=-15)
+            compressed = compressor.compress(updated) + compressor.flush()
             if len(compressed) > size:
                 raise RuntimeError("Patched renderer no longer fits in the language server")
             metadata = struct.pack("<III", zlib.crc32(updated), len(compressed), len(updated))

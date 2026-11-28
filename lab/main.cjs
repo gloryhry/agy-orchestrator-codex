@@ -5,6 +5,9 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
 const { app, session, BrowserWindow, MenuItem, ipcMain, shell } = require('electron');
 require('./zh.cjs').enableChinese(app, session);
+if (process.platform === 'linux') {
+  app.setDesktopName('com.local.agy-lab.desktop');
+}
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));

@@ -1,12 +1,12 @@
 # AGY Lab
 
-面向 macOS Apple Silicon 与 Windows x64 的 Antigravity 本机实验副本，支持在原生模型选择器与 Orchestrator 中使用第三方模型。Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录、系统凭据存储和 `agy-lab://` 登录回调，不覆盖原版配置或会话。
+面向 macOS Apple Silicon、Windows x64 与 Linux x64（Ubuntu 22.04、24.04、26.04）的 Antigravity 本机实验副本，支持在原生模型选择器与 Orchestrator 中使用第三方模型。Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录、系统凭据存储和 `agy-lab://` 登录回调，不覆盖原版配置或会话。
 
 > **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。仓库仅发布项目源码和本地构建脚本，不分发 Antigravity 二进制、`app.asar`、图标、Electron 压缩包或构建好的应用。请使用自己合法取得的 Antigravity 安装包在本机生成副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。
 
 ## 连接第三方模型
 
-1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 第三方模型连接…**。在 Windows 上，这些入口位于系统托盘菜单。
+1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 第三方模型连接…**。在 Windows 上，这些入口位于系统托盘菜单；Linux 同时提供应用菜单和托盘入口，桌面没有托盘时按 Alt 显示应用菜单。
 2. 选择连接方式：
    - **API Key**：输入 OpenAI 兼容服务的接口根地址和 Key，点 **获取模型**。已有连接可从列表复用凭据。同一服务的目录可能包括不支持聊天的模型，可用 **测试工具** 检查工具调用兼容性。
    - **ChatGPT 订阅（实验性）**：点 **Sign in with ChatGPT**，在浏览器完成授权并允许订阅共享，再点 **获取订阅模型**。可用性取决于账号资格、授权和服务端支持；该连接使用订阅共享额度，达到上限后不会自动切到 API 计费。
@@ -21,11 +21,11 @@
 - 如果外部请求在收到 HTTP 响应前因网络错误失败（如连接被重置、DNS 解析失败），最多重试 3 次（间隔 1、2、4 秒）；拒绝重定向等确定性错误不重试；收到错误状态、响应开始后失败或用户取消时不重试。最终错误会显示模型、服务商及可用的失败原因（如网络错误码），不会自动换用其他模型。
 - **显示云端请求清单**查看路径、状态码及请求结构统计；清单不记录请求头、令牌、对话正文或文件内容。**导出模型诊断**可查看语言服务给界面的模型列表。分享诊断文件前请先检查其中的模型名、工具名和其他环境信息。
 
-API Key 和 ChatGPT OAuth 凭据由 Electron `safeStorage` 加密后保存在 Lab 用户数据目录；macOS 使用系统钥匙串，Windows 使用 DPAPI。更多边界说明和漏洞报告方式见 [SECURITY.md](SECURITY.md)。
+API Key 和 ChatGPT OAuth 凭据由 Electron `safeStorage` 加密后保存在 Lab 用户数据目录；macOS 使用系统钥匙串，Windows 使用 DPAPI；Linux 使用 GNOME Keyring / KWallet，缺少安全后端时拒绝保存凭据。更多边界说明和漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 ## 本地构建
 
-需要 Python 3.11+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
+需要 Python 3.10+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
 
 1. 在仓库根目录运行 `npm install` 安装构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1)获取对应平台的 Electron zip 和 `SHASUMS256.txt`，放进 `build/source/`，将校验清单改名为 `electron-44.9.1-SHASUMS256.txt`。
@@ -61,6 +61,35 @@ python scripts\build_app.py --source C:\path\to\antigravity --installer C:\path\
 
 Windows 第三方模型目前仅支持本地工作区，不支持 WSL 或远程工作区。
 
+### Linux x86_64（Ubuntu 22.04、24.04、26.04）
+
+支持 Antigravity **App 2.35.1、2.35.2、2.36.0**，Electron 固定为 **44.9.1**。构建使用系统 Python 3.10+ 和另行安装的 Node.js 22.12+；成品运行不需要 Node.js，安装脚本需要 Python。其他发行版、ARM64 和远程工作区尚未纳入验证。
+
+从 [官方历史版本页面](https://antigravity.google/releases)取得对应的 **App Linux x64 tar.gz** 并解压。准备 `electron-v44.9.1-linux-x64.zip` 和前述官方校验清单后运行：
+
+```sh
+python3 scripts/build_app.py --source /path/to/Antigravity-x64
+python3 "dist/Antigravity Lab/install.py"
+```
+
+省略 `--source` 时，脚本解析 PATH 中 `antigravity` 的符号链接，并要求它指向有效 App 目录。本机原版若已经被汉化或其他工具修改，请改用干净的官方归档；脚本核验 ASAR、语言服务和 unpacked 目录哈希，未知版本或补丁不匹配会停止。Linux 各版本的来源及哈希见 `scripts/linux_versions.json`。
+
+输出目录内的 `agy-lab` 可直接启动。安装脚本默认复制到 `${XDG_DATA_HOME:-~/.local/share}/agy-lab`，注册 `~/.local/bin/agy-lab`、应用菜单和 `agy-lab://` 登录回调；请将 `~/.local/bin` 加入 PATH。也可用 `--prefix /absolute/path` 指定安装目录。安装后不要直接移动目录，应重新安装以更新桌面入口及协议路径。
+
+普通安装不使用 sudo。重复执行安装会更新本项目管理的文件；发现被替换的入口或安装目录中新增、修改的文件时会停止，请先保存这些文件。卸载保留 `${XDG_CONFIG_HOME:-~/.config}/AGY Lab` 中的配置、会话和凭据：
+
+```sh
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/agy-lab/install.py" --uninstall
+```
+
+自定义安装位置时，卸载也需传入相同 `--prefix`。Lab 延续全局 `GEMINI.md` 和 Skills 的共享链接行为，其他会话及凭据独立。
+
+**系统依赖：** Ubuntu 22.04 常用包为 `libgtk-3-0 libnss3 libnspr4 libatk-bridge2.0-0 libgbm1 libasound2 libsecret-1-0 gnome-keyring dbus-user-session xdg-utils`；Ubuntu 24.04/26.04 使用对应的 `libgtk-3-0t64 libatk-bridge2.0-0t64 libasound2t64`，其余包名相同。可用 `ldd "dist/Antigravity Lab/agy-lab-bin"` 和 `ldd "dist/Antigravity Lab/resources/bin/language_server"` 检查缺少的动态库。KDE 可使用已解锁的 KWallet。
+
+**沙箱：** 保持 Chromium 沙箱开启。Ubuntu 24.04/26.04 若出现 user namespace / AppArmor 拒绝，安装器会给出仅绑定当前 Lab 可执行文件路径的 `agy-lab.apparmor` 及两条管理员安装命令。审阅后执行即可；移动安装目录后重新生成并加载。不要通过 `--no-sandbox` 或关闭全局 AppArmor 解决。卸载时按脚本提示移除已安装的 Lab AppArmor 配置。
+
+**密钥环：** 在正常桌面 D-Bus 会话中启动应用并解锁 GNOME Keyring / KWallet。`basic_text`、未知后端或密钥环不可用时不会保存 API Key / OAuth 凭据。可选中文界面沿用 `--zh /path/to/antigravity-zh`。
+
 ### 可选：中文界面
 
 准备一份可信的 `antigravity-zh` 检出目录。仓库只提供集成代码，不附带上游源码或词库。构建会执行该目录中的代码，因此请先确认来源和适用许可：
@@ -73,8 +102,10 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 
 ### 验证与常见问题
 
+Linux 本次构建、桌面实测和待验收项目见 [Linux 验证记录](docs/verification/linux-2026-11-28.md)。
+
 - `npm test` 运行自动化测试，不需要 Antigravity 安装包或真实账号。测试中的本地 HTTP 服务需要能访问 `127.0.0.1`。真实登录、界面和 Orchestrator 交接需手动验收。
-- `python -m unittest discover -s test -v` 运行 Python 单元测试，包括 Windows PE 补丁和构建输入验证，不需要真实安装包或 PowerShell。
+- `python -m unittest discover -s test -v` 运行仓库中的 Python 单元测试，不需要真实安装包或 PowerShell。本次 Linux 补充测试、旧测试夹具调整及测试工作流按提交范围要求留在工作区，未随实现代码提交；验证记录中的结果基于完整工作区。
 - **升级原版后构建失败**：本项目按受支持的版本、输入哈希及补丁锚点检查，不保证新版兼容。请使用支持的版本或等待对应适配，不要跳过校验。
 - **macOS 提示应用无法验证**：Lab 是在本机构建、临时签名的副本，不是 Google 签名或 Apple 公证的发行版。先确认源文件和构建过程可信，再按 macOS 提示处理；不要关闭全局安全检查。
 
