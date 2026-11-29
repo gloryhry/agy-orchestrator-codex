@@ -72,6 +72,34 @@ def brand_host(host, icon):
     shutil.copy2(icon, contents / "Resources" / info["CFBundleIconFile"])
 
 
+def sign_electron_host(original, target, scratch):
+    """Seal nested native code inside-out, then the branded Electron app.
+
+    The development archive's framework signature cannot be treated as a
+    distributable resource seal. Re-sign its native leaves and bundles rather
+    than relying on a new outer app signature to repair nested code.
+    """
+    targets = []
+    macho = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+             b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+             b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
+    for item in target.rglob("*"):
+        if item.is_symlink():
+            continue
+        if item.is_dir() and item.suffix in {".app", ".framework"}:
+            targets.append(item)
+        elif item.is_file():
+            with item.open("rb") as stream:
+                if stream.read(4) in macho:
+                    targets.append(item)
+    targets.sort(key=lambda item: (len(item.relative_to(target).parts), str(item)), reverse=True)
+    targets.append(target)
+    for index, item in enumerate(targets):
+        relative = item.relative_to(target)
+        sign_item(original / relative, item, scratch / f"electron-entitlements-{index}.plist")
+    run("codesign", "--verify", "--deep", "--strict", target)
+
+
 def make_launcher(staged, version):
     contents = staged / "Contents"
     executable = contents / "MacOS" / "AGYLabLauncher"
@@ -142,8 +170,7 @@ def build(source, archive, checksums, output, zh_project=None):
             raise RuntimeError("Expected Electron 44.9.1")
         shutil.copytree(host, resources / "Electron.app", symlinks=True)
         brand_host(resources / "Electron.app", original_resources / "icon.icns")
-        sign_item(host, resources / "Electron.app", scratch / "host-entitlements.plist")
-        run("codesign", "--verify", "--deep", "--strict", resources / "Electron.app")
+        sign_electron_host(host, resources / "Electron.app", scratch)
         shutil.copytree(original_resources / "bin", resources / "bin", symlinks=True)
         shutil.copy2(original_resources / "icon.icns", resources / "icon.icns")
         shutil.copy2(original_resources / "Assets.car", resources / "Assets.car")

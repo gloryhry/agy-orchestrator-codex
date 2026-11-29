@@ -90,6 +90,17 @@ class WindowsPackageTest(unittest.TestCase):
             package_windows(self.app, "1.2.3", self.output, self.compiler)
         self.assertEqual(existing.read_bytes(), b"preserve existing installer")
 
+    def test_accepts_release_metadata_as_owned_payload(self):
+        metadata = self.app / ".agy-lab-release.json"
+        metadata.write_text(json.dumps({"version": "1.2.3", "platform": "windows", "arch": "x64"}) + "\n", encoding="utf-8")
+        captured = {}
+        with patch("package_windows.subprocess.run", side_effect=self.compiler_run(captured)):
+            result = package_windows(self.app, "1.2.3", self.output, self.compiler)
+        self.assertTrue(result.is_file())
+        self.assertEqual(captured["contents"][metadata.name], metadata.read_bytes())
+        entries = {entry["path"]: entry["sha256"] for entry in captured["manifest"]["files"]}
+        self.assertEqual(entries[metadata.name], sha256_file(metadata))
+
     def test_creates_old_upgrade_fixture_with_owned_obsolete_file(self):
         captured = {}
         with patch("package_windows.subprocess.run", side_effect=self.compiler_run(captured)):
@@ -126,7 +137,7 @@ class WindowsPackageTest(unittest.TestCase):
             payload_inventory(self.app)
 
     def test_refuses_reserved_installer_state_files(self):
-        for name in ("Uninstall.exe", ".agy-lab-owner.json", ".agy-lab-payload.json", ".agy-lab-maintenance.ps1"):
+        for name in ("Uninstall.exe", ".agy-lab-owner.json", ".agy-lab-owner.json.new", ".agy-lab-payload.json", ".agy-lab-maintenance.ps1"):
             with self.subTest(name=name):
                 path = self.app / name
                 path.write_bytes(b"unowned metadata")

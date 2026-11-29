@@ -18,7 +18,8 @@ NSIS_VERSION = "3.13"
 UPGRADE_FIXTURE_VERSION = "0.0.0-0"
 UPGRADE_FIXTURE_OBSOLETE = "resources/upgrade-fixture/obsolete-owned.sentinel"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-RESERVED = {"uninstall.exe", ".agy-lab-owner.json", ".agy-lab-payload.json", ".agy-lab-maintenance.ps1"}
+RESERVED = {"uninstall.exe", ".agy-lab-owner.json", ".agy-lab-owner.json.new",
+            ".agy-lab-payload.json", ".agy-lab-maintenance.ps1"}
 
 # This helper is embedded in the installer, rather than downloaded or executed
 # from the source tree. All destructive operations use a validated inventory;
@@ -329,7 +330,7 @@ def payload_inventory(app):
             if folded in seen:
                 raise ValueError(f"Case-insensitive payload path collision: {relative}")
             seen.add(folded)
-            if path.relative_to(app).parts[0].casefold() in RESERVED or path.relative_to(app).parts[0].casefold().startswith('.agy-lab-'):
+            if path.relative_to(app).parts[0].casefold() in RESERVED:
                 raise ValueError(f"Payload collides with installer ownership files: {relative}")
             if path.is_file():
                 files.append({"path": relative, "sha256": sha256_file(path)})
