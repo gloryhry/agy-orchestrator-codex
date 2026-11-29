@@ -2,23 +2,23 @@
 """Build the Windows x64 AGY Lab directory from verified local inputs."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
-import zipfile
 from pathlib import Path
 
 from bundle_base import (
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, bundle_context_speed, find_asar,
-    install_lab, run, sha256_file, verified_electron_archive,
+    ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, bundle_context_speed, extract_zip_safely,
+    find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive,
 )
 from bundle_context import patch_context_cap
+from bundle_linux_server import bundle_linux_server
 from bundle_login import patch_login, strip_pe_signature
-from bundle_wsl import WSL_SERVER_NAME, WSL_SERVER_SHA256, patch_wsl_server
 from renderer_patch import patch_renderer
 
 
@@ -40,14 +40,14 @@ WINDOWS_INPUT_SHA256 = {
         "bin/language_server.exe": "fcdf7454007c6edc8162e601628c28cc1e6f575be849f329bb864c41ba6e6b02",
     },
     "2.36.0": {
-        "app.asar": "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571",
+        "app.asar": ANTIGRAVITY_2360_ASAR_SHA256,
         "bin/language_server.exe": "a8895eeba5c358b02ef369ce239e334aa4627b2a4e95763497b5242e098ebdee",
     },
 }
 WINDOWS_UNPACKED_TREE_SHA256 = {
-    "2.35.1": "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb",
-    "2.35.2": "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb",
-    "2.36.0": "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb",
+    "2.35.1": ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    "2.35.2": ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    "2.36.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
 }
 
 
@@ -92,19 +92,6 @@ def validate_installer(installer, version):
     product_version = (metadata.get("ProductVersion") or "").strip()
     if product_version != version:
         raise RuntimeError(f"Installer version {product_version!r} does not match installed Antigravity {version!r}")
-
-
-def tree_sha256(root):
-    digest = hashlib.sha256()
-    files = sorted(
-        (path for path in root.rglob("*") if path.is_file()),
-        key=lambda path: [part.lower() for part in path.relative_to(root).parts],
-    )
-    for path in files:
-        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(bytes.fromhex(sha256_file(path)))
-    return digest.hexdigest()
 
 
 def identify_verified_source(source):
@@ -155,37 +142,6 @@ def identify_verified_source(source):
     return version
 
 
-def bundle_wsl_server(wsl_server, version, resources, app_root):
-    if version not in WSL_SERVER_SHA256:
-        raise RuntimeError(f"WSL is not supported for Antigravity {version}")
-    expected = WSL_SERVER_SHA256[version]
-    actual = sha256_file(wsl_server)
-    if actual != expected:
-        raise RuntimeError(f"WSL language server SHA-256 mismatch: expected {expected}, found {actual}")
-    target = resources / "bin" / WSL_SERVER_NAME
-    shutil.copy2(wsl_server, target)
-    patch_wsl_server(target, version)
-    patch_renderer(target)
-    metadata = {"sha256": sha256_file(target)}
-    metadata_file = app_root / "dist" / "lab" / "wsl-server.json"
-    metadata_file.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
-
-
-def extract_zip_safely(archive, destination):
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zip_file:
-        for member in zip_file.infolist():
-            target = (destination / member.filename).resolve()
-            if not target.is_relative_to(destination):
-                raise RuntimeError(f"Electron archive contains an unsafe path: {member.filename!r}")
-            if member.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zip_file.open(member) as source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
-
-
 def copy_tree(source, target):
     target.mkdir(parents=True, exist_ok=True)
     for item in source.iterdir():
@@ -203,7 +159,7 @@ def read_app_version(app_root):
 
 
 def build(source, archive, checksums, output, installer=None, zh_project=None, wsl_server=None,
-          context_speed_project=None, edition='basic'):
+          context_speed_project=None, edition='basic', *, ssh=True):
     if edition not in ('basic', 'enhanced'):
         raise ValueError('edition must be basic or enhanced')
     if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
@@ -213,6 +169,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
     if installer is not None:
+        if sys.platform != "win32":
+            raise RuntimeError("--installer requires Windows Authenticode verification")
         installer = installer.resolve(strict=True)
     if zh_project is not None:
         zh_project = zh_project.resolve(strict=True)
@@ -266,9 +224,10 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
         (resources / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
 
-        install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None, context_speed=context_speed_project is not None)
+        install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None,
+                    context_speed=context_speed_project is not None, ssh=ssh)
         if wsl_server is not None:
-            bundle_wsl_server(wsl_server, version, resources, app_root)
+            bundle_linux_server(wsl_server, version, resources, app_root)
         package_file = app_root / "package.json"
         package = json.loads(package_file.read_text(encoding="utf-8"))
         package["productName"] = "AGY Lab"
@@ -303,9 +262,10 @@ def main():
     parser.add_argument("--context-speed", type=Path, help="patched agy-context-speed checkout for enhanced builds")
     parser.add_argument("--edition", choices=("basic", "enhanced"), default="basic")
     parser.add_argument(
-        "--wsl-server", type=Path,
-        help="official Linux x64 language server of the same version; enables WSL workspaces",
+        "--linux-server", "--wsl-server", dest="linux_server", type=Path,
+        help="official Linux x64 language server of the same version; enables WSL workspaces and SSH hosts",
     )
+    parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
     arguments = parser.parse_args()
     build(
         arguments.source,
@@ -314,9 +274,10 @@ def main():
         arguments.output,
         arguments.installer,
         arguments.zh,
-        arguments.wsl_server,
+        arguments.linux_server,
         arguments.context_speed,
         arguments.edition,
+        ssh=arguments.ssh,
     )
 
 

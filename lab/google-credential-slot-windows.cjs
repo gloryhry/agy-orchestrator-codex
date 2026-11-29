@@ -99,6 +99,6 @@ function createWindowsCredentialSlot({ target, user, run = runPowerShell }) {
     const { code } = await execute(removeTail, '', message);
     if (code !== 0 && code !== 44) throw new Error(message);
   }
-  return { read, write, remove, payloadOf };
+  return { read, write, remove, payloadOf, valueOf: payload => payload };
 }
 module.exports = { createWindowsCredentialSlot };

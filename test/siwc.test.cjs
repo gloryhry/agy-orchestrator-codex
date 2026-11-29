@@ -34,7 +34,7 @@ function fixture(t, options = {}) {
   };
   function jwt(nonce, kid) {
     const encode = x => Buffer.from(JSON.stringify(x)).toString('base64url');
-    const data = `${encode({ alg: 'RS256', kid })}.${encode({ iss: issuer, sub: 'account', aud: options.aud || 'assigned', nonce: options.nonce || nonce, iat: Math.floor(state.time / 1000), exp: Math.floor(state.time / 1000) + 600 })}`;
+    const data = `${encode({ alg: 'RS256', kid })}.${encode({ iss: issuer, sub: 'account', aud: options.aud || 'assigned', nonce: options.nonce || nonce, iat: Math.floor(state.time / 1000) + (options.skew || 0), exp: Math.floor(state.time / 1000) + (options.skew || 0) + 600 })}`;
     return `${data}.${options.badSignature ? 'AAAA' : crypto.sign('RSA-SHA256', Buffer.from(data), pair.privateKey).toString('base64url')}`;
   }
   const auth = createSiwcAuth({ issuer, storageFile, encryption, now: () => state.time,
@@ -107,6 +107,14 @@ for (const options of [{ aud: 'wrong' }, { nonce: 'wrong' }, { badSignature: tru
     assert.equal(auth.getStatus().sharing, false);
   });
 }
+test('accepts tokens from an issuer whose clock is a few minutes ahead', async t => {
+  const { auth } = fixture(t, { skew: 120 });
+  assert.equal((await auth.signIn()).status, 'connected');
+});
+test('reports a local clock that is far off instead of an invalid identity', async t => {
+  const { auth } = fixture(t, { skew: 400 });
+  await assert.rejects(auth.signIn(), error => error.code === 'clock_skew' && /同步系统时间/.test(error.message));
+});
 test('aborting sign-in closes the callback', async t => {
   const cancel = new AbortController();
   const { auth, state } = fixture(t, { cancel });

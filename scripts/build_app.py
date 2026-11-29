@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """Cross-platform entry point for building AGY Lab."""
 
+import argparse
 import sys
+from pathlib import Path
+
+
+def is_windows_source():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--source", type=Path)
+    args, _ = parser.parse_known_args()
+    return args.source is not None and (args.source / "Antigravity.exe").is_file()
 
 
 def main():
-    if sys.platform == "darwin":
-        from platform_macos import main as platform_main
-    elif sys.platform == "win32":
+    if sys.platform == "win32" or (sys.platform == "darwin" and is_windows_source()):
         from platform_windows import main as platform_main
+    elif sys.platform == "darwin":
+        from platform_macos import main as platform_main
     elif sys.platform == "linux":
         from platform_linux import main as platform_main
     else:

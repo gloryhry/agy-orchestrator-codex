@@ -939,9 +939,9 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
  
 -export function appRoots(home = homedir()) {
 -  return ROOT_SUFFIXES.map(name => ({ name, dir: join(home, '.gemini', name) }));
-+// AGY Lab copy: installed under <Lab data>/config/plugins/agy-context-speed/sidecars/monitor,
-+// and reads only the Lab's own conversations in <Lab data>/agy-lab. The Lab may use a different
-+// Google account from the original app, so the original app's data is never read.
++// Resolve the Lab Gemini directory from this plugin's install path (Linux default:
++// ~/.config/AGY Lab/gemini/config/plugins/agy-context-speed/sidecars/monitor).
++// Read only Lab's own conversations from <Lab Gemini directory>/agy-lab.
 +export const LAB_DATA = fileURLToPath(new URL('../../../../../', import.meta.url));
 +
 +export function appRoots(home = LAB_DATA) {

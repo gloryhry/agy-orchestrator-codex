@@ -8,18 +8,39 @@
   <link rel="stylesheet" href="connections.css">
   <script defer src="connections-ui.js"></script>
   <script defer src="google-accounts-ui.js"></script>
+  <script defer src="history-ui.js"></script>
 </head>
 <body>
   <main>
+    <p id="weakStorage" role="alert" hidden>当前没有可用的系统密钥环。请启动并解锁 GNOME Keyring 或 KWallet，再保存或使用 Lab 凭据。</p>
     <section id="googleSection" aria-labelledby="googleTitle" hidden>
       <h2 id="googleTitle">Google 账号</h2>
       <div class="card">
         <ul id="googleAccounts"></ul>
         <p id="googleEmpty" class="row muted">在主窗口登录 Google 后，账号会显示在这里。</p>
+        <form id="googleImport" class="row" hidden>
+          <input id="googleToken" type="password" autocomplete="off" required placeholder="Refresh Token 或导出的 JSON" aria-label="Refresh Token 或导出的 JSON">
+          <input id="googleImportEmail" type="email" autocomplete="off" placeholder="邮箱" aria-label="Google 邮箱">
+          <button id="googleImportSubmit" class="primary" type="submit">导入</button>
+        </form>
         <div class="row end">
+          <button id="googleImportOpen" type="button">导入 Refresh Token</button>
           <button id="googleAdd" type="button">添加 Google 账号</button>
         </div>
       </div>
+    </section>
+
+    <section aria-labelledby="historyTitle">
+      <h2 id="historyTitle">对话记录</h2>
+      <div class="card">
+        <label class="row field">与原版 Antigravity
+          <select id="historyMode">
+            <option value="separate">独立</option>
+            <option value="shared">同步</option>
+          </select>
+        </label>
+      </div>
+      <p class="note" id="historyNote"></p>
     </section>
 
     <section aria-labelledby="saved">

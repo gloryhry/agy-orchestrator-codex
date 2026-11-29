@@ -14,7 +14,8 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from bundle_linux import ELF64Image, VERSIONS, patch_login_linux, patch_context_linux
-from platform_linux import extract_zip_safely, identify_verified_source, tree_sha256, discover_source
+from bundle_base import extract_zip_safely
+from platform_linux import identify_verified_source, tree_sha256, discover_source
 from install_linux import install, uninstall, check_owned, desktop_entry, apparmor_profile
 
 
@@ -95,7 +96,7 @@ class LinuxTest(unittest.TestCase):
         p = self.root/'electron.zip'
         with zipfile.ZipFile(p,'w') as z:
             item = zipfile.ZipInfo('electron'); item.external_attr = 0o100755<<16; z.writestr(item,b'binary')
-        extract_zip_safely(p,self.root/'out')
+        extract_zip_safely(p,self.root/'out',preserve_unix_modes=True)
         self.assertEqual((self.root/'out/electron').stat().st_mode & 0o777,0o755)
         for name, mode in [('../escape',0o100644),('/tmp/escape',0o100644),('link',0o120777)]:
             with zipfile.ZipFile(p,'w') as z:
@@ -174,8 +175,12 @@ class LinuxTest(unittest.TestCase):
 
     def test_desktop_and_apparmor_literal_paths(self):
         path=Path('/tmp/中文 a% b$[x]')
-        self.assertIn('%%',desktop_entry(path)); self.assertIn(' %u\n',desktop_entry(path))
+        entry = desktop_entry(path)
+        self.assertIn('%%',entry); self.assertIn(' %u\n',entry)
+        self.assertIn('Actions=Connections;\n\n[Desktop Action Connections]\n', entry)
+        self.assertIn(' --agy-lab-open-connections\n', entry)
+        self.assertIn('MimeType=x-scheme-handler/agy-lab;\n', entry)
         self.assertIn('\\[x\\]',apparmor_profile(path))
-        self.assertNotIn('--no-sandbox',desktop_entry(path))
+        self.assertNotIn('--no-sandbox',entry)
 
 if __name__ == '__main__': unittest.main()

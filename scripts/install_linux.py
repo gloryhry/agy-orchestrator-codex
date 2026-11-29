@@ -43,10 +43,13 @@ def desktop_entry(destination):
     # GLib checks the first Exec token before expanding %%: env keeps paths with
     # percent signs in an argument, where field-code expansion works correctly.
     icon = str(destination / 'icon.png').replace('\\', '\\\\')
+    command = f'/usr/bin/env {desktop_quote(destination / "agy-lab")}'
     return ('[Desktop Entry]\nType=Application\nName=Antigravity Lab\n'
-            f'Exec=/usr/bin/env {desktop_quote(destination / "agy-lab")} %u\nIcon={icon}\n'
+            f'Exec={command} %u\nIcon={icon}\n'
             f'Terminal=false\nStartupWMClass=agy-lab\nCategories=Development;\n'
-            f'MimeType=x-scheme-handler/agy-lab;\nX-AGY-Lab-Owner={APP_ID}\n')
+            f'MimeType=x-scheme-handler/agy-lab;\nX-AGY-Lab-Owner={APP_ID}\n'
+            'Actions=Connections;\n\n[Desktop Action Connections]\nName=账号与模型连接…\n'
+            f'Exec={command} --agy-lab-open-connections\n')
 
 
 def apparmor_profile(destination):

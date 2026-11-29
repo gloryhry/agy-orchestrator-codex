@@ -166,15 +166,64 @@ test('does not follow redirects and rejects unencrypted remote endpoints', async
   await assert.rejects(generate({ connection: { baseUrl, model: 'test', apiKey: 'test-key' }, request, onChunk() {} }));
   await assert.rejects(
     generate({ connection: { baseUrl: 'http://example.com/v1', model: 'test' }, request, onChunk() {} }),
-    /HTTPS or loopback HTTP/,
+    /仅限本机和内网地址/,
   );
+});
+
+test('accepts unencrypted endpoints only on this machine or a private network', () => {
+  const { normalizeBaseUrl } = require('../lab/provider.cjs');
+  const accepted = [
+    'http://localhost:1234/v1', 'http://127.0.0.1/v1', 'http://[::1]:8080/v1',
+    'http://10.1.2.3:8000/v1', 'http://172.16.0.9/v1', 'http://172.31.255.1/v1', 'http://192.168.1.20:11434/v1',
+    'http://169.254.10.1/v1', 'http://[fd12:3456::1]/v1', 'http://[fe80::1]/v1',
+    'http://gpu-box:8000/v1', 'http://llm.local/v1', 'http://llm.corp.internal/v1', 'http://nas.home.arpa/v1',
+  ];
+  for (const url of accepted) assert.equal(normalizeBaseUrl(url + '/'), url);
+  const rejected = [
+    'http://example.com/v1', 'http://8.8.8.8/v1', 'http://172.32.0.1/v1', 'http://192.169.1.1/v1',
+    'http://11.0.0.1/v1', 'http://[2001:db8::1]/v1', 'http://10.0.0.1.example.com/v1',
+    'http://local.example.com/v1', 'http://0x08080808/v1', 'ftp://192.168.1.2/v1',
+  ];
+  for (const url of rejected) assert.throws(() => normalizeBaseUrl(url), /仅限本机和内网地址/, url);
+  assert.equal(normalizeBaseUrl('https://example.com/v1'), 'https://example.com/v1');
 });
 
 test('sends a prompt cache key only to OpenAI chat completions', async () => {
   const { requestFor } = require('../lab/provider.cjs');
   const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
-  const official = requestFor({ model: 'm', baseUrl: 'https://api.openai.com/v1' }, request, undefined, 'k');
-  const compatible = requestFor({ model: 'm', baseUrl: 'https://example.test/v1' }, request, undefined, 'k');
+  const official = requestFor({ model: 'm', baseUrl: 'https://api.openai.com/v1' }, request, undefined, { key: 'k' });
+  const compatible = requestFor({ model: 'm', baseUrl: 'https://example.test/v1' }, request, undefined, { key: 'k' });
   assert.equal(official.prompt_cache_key, 'k');
   assert.equal(compatible.prompt_cache_key, undefined);
+});
+
+test('asks for streamed usage and reads DeepSeek cache hits', async (context) => {
+  let payload;
+  const baseUrl = await serverFor(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    payload = JSON.parse(Buffer.concat(chunks).toString());
+    sendEvents(response, [streamEvent({ content: 'ok' }, 'stop'), {
+      choices: [], usage: { prompt_tokens: 100, completion_tokens: 2, total_tokens: 102, prompt_cache_hit_tokens: 64 },
+    }, '[DONE]']);
+  }, context);
+  const chunks = [];
+  await generate({
+    connection: { baseUrl, model: 'deepseek-v4' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: (chunk) => chunks.push(chunk),
+  });
+  assert.deepEqual(payload.stream_options, { include_usage: true });
+  assert.equal(chunks.at(-1).usageMetadata.cachedContentTokenCount, 64);
+});
+
+test('names Lab and the conversation to third parties, and keeps the subscription headers', () => {
+  const { clientHeaders } = require('../lab/provider-wire.cjs');
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://api.x.ai/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-grok-conv-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'http://127.0.0.1:3425/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://api.deepseek.com' }, undefined), { 'user-agent': 'agy-lab' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, 'agy-lab-s'), { 'session-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, undefined), {});
 });

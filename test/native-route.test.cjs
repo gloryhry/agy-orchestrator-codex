@@ -12,6 +12,7 @@ const { generate } = require('../lab/provider.cjs');
 const { SlotTable, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
+const { PromptStability } = require('../lab/prompt-stability.cjs');
 
 const CONNECTION_ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 const GROUP = 'agy-ext-0f1e2d3c4b5a';
@@ -92,7 +93,7 @@ test('conceals provider signatures and restores them for the provider', () => {
   assert.equal(history[0].parts[2].thoughtSignature, 'gemini-signature');
 });
 
-async function nativeFixture(context, providerReplies, siwc = false) {
+async function nativeFixture(context, providerReplies, siwc = false, stability = undefined) {
   const google = [];
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
@@ -135,6 +136,7 @@ async function nativeFixture(context, providerReplies, siwc = false) {
     generate,
     slotTable: new SlotTable(path.join(directory, 'slots.json')),
     signatures: new SignatureStore(path.join(directory, 'signatures.json')),
+    stability,
   });
   const proxy = await startCloudProxy({ upstream: origin, inventoryFile: path.join(directory, 'inventory.json'), external });
   context.after(async () => {
@@ -283,4 +285,42 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await (await generation(proxy, official)).text();
   assert.equal(google.find(row => row.url.startsWith('/v1internal:streamGenerateContent')).body.toString(), JSON.stringify(official));
   await proxy.close();
+});
+
+test('keeps third-party prefixes stable and answers calls to tools AGY did not offer', async context => {
+  const { proxy, provider } = await nativeFixture(context, [
+    { events: [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }] },
+    { events: [{ choices: [{ index: 0, delta: { content: '先退出。' } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_x', function: { name: 'exit_plan_mode', arguments: '{}' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
+    { events: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_r', function: { name: 'read_file', arguments: '{}' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
+  ], false, new PromptStability());
+  const tool = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
+  const system = text => ({ role: 'user', parts: [{ text: `You are AGY.\n\nUse tools.\n\n${text}\n\nCite files.\n\nBe brief.` }] });
+  const user = { role: 'user', parts: [{ text: 'plan it' }] };
+  await (await generation(proxy, { model: GROUP, request: { sessionId: 's1', contents: [user],
+    systemInstruction: system('Plan mode is on.'), tools: [{ functionDeclarations: [tool('read_file'), tool('exit_plan_mode')] }] } })).text();
+  const reply = events(await (await generation(proxy, { model: GROUP, request: { sessionId: 's1', contents: [user],
+    systemInstruction: system('Plan mode is off.'), tools: [{ functionDeclarations: [tool('read_file'), tool('enter_plan_mode')] }] } })).text());
+
+  // The second request keeps the first system prompt and tool order, and states the change last.
+  const [first, second, third] = provider.map(row => row.payload);
+  assert.deepEqual(second.messages[0], first.messages[0]);
+  assert.deepEqual(second.tools.map(item => item.function.name), ['read_file', 'exit_plan_mode', 'enter_plan_mode']);
+  assert.equal(second.messages.at(-1).role, 'user');
+  assert.match(second.messages.at(-1).content, /Plan mode is off[\s\S]*do not call them: exit_plan_mode/);
+
+  // The unoffered call is answered locally and the reply continues in the same response.
+  assert.deepEqual(third.messages.slice(-3, -1), [
+    { role: 'assistant', content: '先退出。', tool_calls: [{ id: 'call_x', type: 'function', function: { name: 'exit_plan_mode', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'call_x', content: '{"error":"Tool exit_plan_mode is not available at this step."}' },
+  ]);
+  assert.equal(third.messages.at(-1).role, 'user');
+  const parts = reply.flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
+  assert.deepEqual(parts.filter(part => part.functionCall).map(part => part.functionCall.name), ['read_file']);
+  assert.equal(parts.find(part => part.text)?.text, '先退出。');
+  await proxy.close();
+  const row = proxy.inventory.snapshot().find(item => item.path === '/agy-lab-external/v1internal:streamGenerateContent');
+  assert.equal(row.recentCalls.at(-1).unofferedCalls, 1);
 });

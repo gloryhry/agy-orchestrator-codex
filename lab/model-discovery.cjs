@@ -1,14 +1,14 @@
 'use strict';
 
-const { normalizeBaseUrl } = require('./provider.cjs');
+const { normalizeBaseUrl, clientHeaders } = require('./provider-wire.cjs');
 
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 
-const REASONING_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 function normalizeReasoningEfforts(value) {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter(item => REASONING_EFFORTS.has(item)))];
+  return [...new Set(value.filter(item => REASONING_EFFORTS.includes(item)))];
 }
 
 // Services name the context size differently: ChatGPT and OpenAI use `context_window`,
@@ -20,7 +20,7 @@ function reportedContext(model) {
 
 async function discoverModels({ baseUrl, apiKey, authType }, signal) {
   const url = (authType === 'siwc' ? SIWC_RESOURCE_URL : normalizeBaseUrl(baseUrl.trim())) + '/models';
-  const headers = { accept: 'application/json' };
+  const headers = { accept: 'application/json', ...clientHeaders({ baseUrl, authType }) };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   const response = await fetch(url, { headers, signal, redirect: 'error' });
   if (authType === 'siwc') {
@@ -53,4 +53,4 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
   return [...models.values()].sort((left, right) => left.id.localeCompare(right.id, undefined, { numeric: true }));
 }
 
-module.exports = { discoverModels, normalizeReasoningEfforts };
+module.exports = { REASONING_EFFORTS, discoverModels, normalizeReasoningEfforts };

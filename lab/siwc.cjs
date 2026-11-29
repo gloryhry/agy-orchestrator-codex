@@ -21,6 +21,8 @@ const messages = {
   access_denied: '未完成 ChatGPT 授权。',
   model_not_found: '此模型不可用，请重新获取订阅模型。',
 };
+// Allowed difference between the local clock and the issuer's when checking token times.
+const CLOCK_SKEW_SECONDS = 300;
 const fail = (code, message) => Object.assign(new Error(message), { code });
 function formatSiwcError(body, status) {
   let value = body;
@@ -104,16 +106,32 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
     }).catch(error => { metadata = undefined; throw error; });
     return metadata;
   }
+  // Returns why the claims are unacceptable, or null. Time is checked last and reported apart:
+  // a local clock that is off makes valid tokens look issued in the future or already expired.
+  function claimsProblem(claims, clientId, nonce, at) {
+    const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (claims.iss !== issuer) return 'issuer';
+    if (!aud.includes(clientId) || aud.some(a => typeof a !== 'string')) return 'audience';
+    if ((aud.length > 1 || claims.azp !== undefined) && claims.azp !== clientId) return 'azp';
+    if (typeof claims.sub !== 'string' || !claims.sub) return 'subject';
+    if (nonce !== undefined && claims.nonce !== nonce) return 'nonce';
+    const times = [claims.iat, claims.exp, ...(claims.nbf === undefined ? [] : [claims.nbf])];
+    if (!times.every(Number.isFinite)) return 'time_claims';
+    const seconds = at / 1000;
+    if (claims.exp <= seconds - CLOCK_SKEW_SECONDS || claims.iat > seconds + CLOCK_SKEW_SECONDS ||
+        (claims.nbf !== undefined && claims.nbf > seconds + CLOCK_SKEW_SECONDS)) return 'clock';
+    return null;
+  }
   async function verify(token, clientId, nonce, at = now()) {
-    const invalid = () => fail('invalid_id_token', '无法验证 ChatGPT 身份，请重新登录。');
-    if (typeof token !== 'string' || token.length > 65536) throw invalid();
+    const invalid = reason => fail('invalid_id_token', `无法验证 ChatGPT 身份，请重新登录。(${reason})`);
+    if (typeof token !== 'string' || token.length > 65536) throw invalid('format');
     const pieces = token.split('.');
-    if (pieces.length !== 3 || pieces.some(p => !/^[\w-]+$/.test(p))) throw invalid();
+    if (pieces.length !== 3 || pieces.some(p => !/^[\w-]+$/.test(p))) throw invalid('format');
     let header, claims;
     try {
       [header, claims] = pieces.slice(0, 2).map(p => JSON.parse(Buffer.from(p, 'base64url')));
-    } catch { throw invalid(); }
-    if (header?.alg !== 'RS256' || (header.kid !== undefined && typeof header.kid !== 'string') || header.crit !== undefined || !claims) throw invalid();
+    } catch { throw invalid('format'); }
+    if (header?.alg !== 'RS256' || (header.kid !== undefined && typeof header.kid !== 'string') || header.crit !== undefined || !claims) throw invalid('header');
     let key;
     try {
       const { jwks_uri } = await discover();
@@ -126,14 +144,10 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
       key = crypto.createPublicKey({ key, format: 'jwk' });
       if (key.asymmetricKeyDetails.modulusLength < 2048) throw new Error();
     } catch { throw fail('identity_verification_unavailable', '暂时无法获取 ChatGPT 签名密钥，请稍后重试。'); }
-    if (!crypto.verify('RSA-SHA256', Buffer.from(pieces.slice(0, 2).join('.')), key, Buffer.from(pieces[2], 'base64url'))) throw invalid();
-    const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (claims.iss !== issuer || !aud.includes(clientId) || aud.some(a => typeof a !== 'string') ||
-        ((aud.length > 1 || claims.azp !== undefined) && claims.azp !== clientId) ||
-        typeof claims.sub !== 'string' || !claims.sub || !Number.isFinite(claims.iat) || !Number.isFinite(claims.exp) ||
-        claims.exp <= at / 1000 - 5 || claims.iat > at / 1000 + 5 ||
-        (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > at / 1000 + 5)) ||
-        (nonce !== undefined && claims.nonce !== nonce)) throw invalid();
+    if (!crypto.verify('RSA-SHA256', Buffer.from(pieces.slice(0, 2).join('.')), key, Buffer.from(pieces[2], 'base64url'))) throw invalid('signature');
+    const problem = claimsProblem(claims, clientId, nonce, at);
+    if (problem === 'clock') throw fail('clock_skew', '本机时间与 ChatGPT 服务器相差超过 5 分钟，请同步系统时间后重试。');
+    if (problem) throw invalid(problem);
     return { subject: claims.sub, identity: Object.fromEntries(['name', 'email'].filter(k => typeof claims[k] === 'string').map(k => [k, claims[k]])) };
   }
   function fields(data, priorScopes, refresh = false) {

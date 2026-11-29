@@ -57,6 +57,25 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 128000);
   assert.throws(() => connections.setContextTokens(same.id, 100), /8K/);
   assert.equal(connections.listConnections().find(row => row.id === same.id).contextTokens, 128000);
+
+  // The user's own reasoning levels are kept in the standard order and survive a refetch.
+  const described = () => connections.describeConnections().find(row => row.id === same.id);
+  assert.deepEqual([described().efforts, described().customEfforts], [[], false]);
+  assert.deepEqual(connections.setReasoningEfforts(same.id, ['max', 'low']).effortOverride, ['low', 'max']);
+  connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', reasoningEfforts: ['high'] }] });
+  assert.deepEqual([described().efforts, described().customEfforts], [['low', 'max'], true]);
+  assert.deepEqual(connections.setReasoningEfforts(same.id, []).effortOverride, []);
+  assert.deepEqual(described().efforts, []);
+  assert.throws(() => connections.setReasoningEfforts(same.id, ['extreme']), /推理档位无效/);
+  connections.setReasoningEfforts(same.id, null);
+  assert.deepEqual([described().efforts, described().customEfforts], [['high'], false]);
+  // The request format is the user's choice and survives a refetch.
+  assert.equal(described().wireApiChoosable, true);
+  assert.equal(connections.setWireApi(same.id, 'responses').wireApi, 'responses');
+  connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model' }] });
+  assert.equal(connections.getConnection(same.id).wireApi, 'responses');
+  assert.equal(connections.setWireApi(same.id, 'chat').wireApi, undefined);
+  assert.throws(() => connections.setWireApi(same.id, 'messages'), /接口格式无效/);
 });
 
 test('keeps SIWC and API key connections separate for the same model', async context => {

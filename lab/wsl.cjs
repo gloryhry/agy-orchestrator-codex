@@ -1,12 +1,17 @@
 'use strict';
 
-const path = require('node:path');
+const { bundledLinuxServer } = require('./linux-server.cjs');
 
-const MISSING_SERVER = '此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --wsl-server。';
+const MISSING_SERVER = '此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。';
 const LINK_SCRIPT = `lab="$HOME/.agy-lab/gemini"; orig="$HOME/.gemini"
 for rel in GEMINI.md skills config/skills; do
   src="$orig/$rel"; dst="$lab/$rel"
-  [ -e "$src" ] || continue
+  if [ ! -e "$src" ]; then
+    if [ -e "$dst" ] && [ ! -L "$dst" ]; then mkdir -p "$(dirname "$src")" && mv "$dst" "$src" || continue
+    elif [ "$rel" != GEMINI.md ]; then mkdir -p "$src" || continue
+    else continue
+    fi
+  fi
   if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then continue; fi
   mkdir -p "$(dirname "$dst")"
   if [ -L "$dst" ]; then rm "$dst"; elif [ -e "$dst" ]; then mv "$dst" "$dst.lab-local.$$"; fi
@@ -17,21 +22,18 @@ const FORWARDED_AUTH_APP = 'ANTIGRAVITY_AUTH_SUCCESS_APP/u';
 let warnedUnreachable = false;
 let active = false;
 
-function serverSha256() {
-  try {
-    return require('./wsl-server.json').sha256;
-  } catch (error) {
-    if (error.code === 'MODULE_NOT_FOUND') throw new Error(MISSING_SERVER);
-    throw error;
-  }
+function linuxServer() {
+  const server = bundledLinuxServer();
+  if (!server) throw new Error(MISSING_SERVER);
+  return server;
 }
 
 function installDir(version) {
-  return `$HOME/.agy-lab-server/bin/${version}-${serverSha256().slice(0, 12)}`;
+  return `$HOME/.agy-lab-server/bin/${version}-${linuxServer().sha256.slice(0, 12)}`;
 }
 
 function bundledServer() {
-  return path.join(process.resourcesPath, 'bin', 'language_server-linux-x64');
+  return linuxServer().path;
 }
 
 function forwardEnv(env) {

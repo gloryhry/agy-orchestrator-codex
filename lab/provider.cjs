@@ -1,18 +1,23 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { usesOpenAIResponses } = require('./reasoning.cjs');
+const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
-const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream } = require('./provider-wire.cjs');
+const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
 const { generateResponses } = require('./responses.cjs');
 
-const OPENAI_ORIGIN = 'https://api.openai.com';
-
-function requestFor(connection, request, reasoningEffort, cacheKey) {
+// `cache.systemUpdate` states, after the history, what changed in the stable system prompt
+// and tool list; a user message is the one role every provider accepts there.
+function requestFor(connection, request, reasoningEffort, cache = {}) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
-  const payload = { model: connection.model, messages: messagesFor(request), stream: true };
+  const messages = messagesFor(request);
+  if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
+  // Without `include_usage` most providers stream no token counts at all.
+  const payload = {
+    model: connection.model, messages, stream: true, stream_options: { include_usage: true },
+  };
   // Compatible providers may reject parameters they do not know, so only OpenAI gets the key.
-  if (cacheKey && new URL(connection.baseUrl).origin === OPENAI_ORIGIN) payload.prompt_cache_key = cacheKey;
+  if (cache.key && isOfficialOpenAI(connection)) payload.prompt_cache_key = cache.key;
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;
@@ -67,14 +72,18 @@ function toolParts(calls) {
   });
 }
 
-// `cache` is used fully on the Responses path; Chat Completions take only its key.
+// Cache hits are reported in the standard field, except by DeepSeek.
+function cachedTokens(usage) {
+  return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
+}
+
 async function generate({ connection, request, signal, onChunk, reasoningEffort, cache }) {
-  if (usesOpenAIResponses(connection, request, reasoningEffort)) {
+  if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache });
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
-  const payload = requestFor(connection, request, reasoningEffort, cache?.key);
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream' };
+  const payload = requestFor(connection, request, reasoningEffort, cache);
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...clientHeaders(connection, cache?.session) };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
@@ -131,7 +140,7 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
           promptTokenCount: event.usage.prompt_tokens,
           candidatesTokenCount: event.usage.completion_tokens,
           totalTokenCount: event.usage.total_tokens,
-          cachedContentTokenCount: event.usage.prompt_tokens_details?.cached_tokens ?? 0,
+          cachedContentTokenCount: cachedTokens(event.usage),
         },
       });
     }

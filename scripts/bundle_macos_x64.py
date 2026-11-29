@@ -1,0 +1,107 @@
+"""Patch the macOS x64 language server."""
+
+import struct
+from pathlib import Path
+
+from bundle_base import PROJECT_ROOT
+from bundle_context import (
+    WINDOWS_CAP_ORIGINAL,
+    WINDOWS_CAP_SEQUENCE,
+    WINDOWS_TARGET_FUNCTION,
+    X64ContextCapPatch,
+    patch_x64_cap,
+)
+from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout
+
+
+class MachOX64Image:
+    def __init__(self, stream):
+        self.stream = stream
+        stream.seek(0)
+        header = stream.read(32)
+        if len(header) != 32 or header[:8] != bytes.fromhex("cffaedfe07000001"):
+            raise ValueError("expected an x86-64 Mach-O language server")
+        command_count, commands_size = struct.unpack_from("<II", header, 16)
+        command_offset = 32
+        commands_end = command_offset + commands_size
+        self.filesz = None
+        for _ in range(command_count):
+            stream.seek(command_offset)
+            command_header = stream.read(8)
+            if len(command_header) != 8:
+                raise ValueError("truncated Mach-O load commands")
+            command, size = struct.unpack("<II", command_header)
+            if size < 8 or command_offset + size > commands_end:
+                raise ValueError("invalid Mach-O load command size")
+            if command == 0x19:
+                stream.seek(command_offset)
+                segment = stream.read(min(size, 72))
+                if len(segment) < 72:
+                    raise ValueError("truncated Mach-O segment command")
+                if segment[8:24].rstrip(b"\0") == b"__TEXT":
+                    vmaddr = struct.unpack_from("<Q", segment, 24)[0]
+                    fileoff, self.filesz = struct.unpack_from("<QQ", segment, 40)
+                    if vmaddr != 0x100000000 or fileoff != 0:
+                        raise ValueError("expected Mach-O __TEXT to map file offset zero at 0x100000000")
+                    break
+            command_offset += size
+        if self.filesz is None:
+            raise ValueError("expected a Mach-O __TEXT segment")
+
+    def check_range(self, rva, size):
+        if rva < 0 or size < 0 or rva + size > self.filesz:
+            raise ValueError(f"Mach-O file range {rva:#x}+{size:#x} is outside __TEXT")
+
+    def read_rva(self, rva, size):
+        self.check_range(rva, size)
+        self.stream.seek(rva)
+        return self.stream.read(size)
+
+    def write_rva(self, rva, data):
+        self.check_range(rva, len(data))
+        self.stream.seek(rva)
+        self.stream.write(data)
+
+
+# The cave is zero padding between __eh_frame ending at 0x9DDEDF8 and __DATA at 0x9DDF000.
+MACOS_X64_LAYOUTS = {
+    "2.36.0": X64Layout(
+        cave_rva=0x9DDEE00, account_rva=0x9DDEE00, fallback_rva=0x9DDEE0C, plugin_rva=0x9DDEE15,
+        original_account_rva=0x3CC4A59, original_fallback_rva=0x3C650CC, original_plugin_rva=0x3D6D704,
+        loads=(
+            X64LeaPatch(0x2F33877, "488d15db11d900", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x0F9D126, "488d152c79d202", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x0F9E351, "488d150167d202", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x2ADA000, "488d15c5b01801", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x2B15EA6, "488d151ff21401", "fallback", "codeassistclient.NewFileTokenStorage"),
+            X64LeaPatch(0x0F9C493, "488d0d6a12dd02", "plugin", "authstore.pluginKeychain.Get"),
+            X64LeaPatch(0x0F9C4F8, "488d350512dd02", "plugin", "authstore.pluginKeychain.Set"),
+            X64LeaPatch(0x0F9C553, "488d0daa11dd02", "plugin", "authstore.pluginKeychain.Delete"),
+            X64LeaPatch(0x0F9CD79, "488d1d8409dd02", "plugin", "authstore.keychainAvailable"),
+            X64LeaPatch(0x0F9FA3E, "488d0dbfdcdc02", "plugin", "authstore.(*pluginKeychain).Delete"),
+            X64LeaPatch(0x0F9FA9E, "488d0d5fdcdc02", "plugin", "authstore.(*pluginKeychain).Get"),
+            X64LeaPatch(0x0F9FB09, "488d35f4dbdc02", "plugin", "authstore.(*pluginKeychain).Set"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x2AD9FF7, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2B15E9D, "48c744245007000000", 5, "codeassistclient.NewFileTokenStorage"),
+        ),
+    ),
+}
+
+MACOS_X64_CAP_PATCHES = {
+    "2.36.0": X64ContextCapPatch(sequence_rva=0x179C87E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179C88D, original_hex=WINDOWS_CAP_ORIGINAL),
+}
+
+
+def patch_macos_x64_server(binary_path, version):
+    binary = Path(binary_path).resolve()
+    dist = (PROJECT_ROOT / "dist").resolve()
+    if not binary.is_relative_to(dist) or binary.name != "language_server":
+        raise ValueError("the macOS x64 server patch only applies to a dist/ language server copy")
+    if version not in MACOS_X64_LAYOUTS or version not in MACOS_X64_CAP_PATCHES:
+        raise ValueError(f"unsupported language server version: {version!r}")
+    with binary.open("r+b") as stream:
+        image = MachOX64Image(stream)
+        patch_x64_layout(image, MACOS_X64_LAYOUTS[version])
+        patch_x64_cap(image, MACOS_X64_CAP_PATCHES[version], WINDOWS_TARGET_FUNCTION)

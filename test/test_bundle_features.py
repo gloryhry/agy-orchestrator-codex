@@ -18,7 +18,9 @@ class BundleFeaturesTest(unittest.TestCase):
                 for mock in patches:
                     mock.start()
                     self.addCleanup(mock.stop)
-                install_lab(app, PROJECT_ROOT / 'lab', chinese=chinese, context_speed=panel)
+                with patch('bundle_ssh.patch_ssh') as patch_ssh:
+                    install_lab(app, PROJECT_ROOT / 'lab', chinese=chinese, context_speed=panel)
+                patch_ssh.assert_called_once_with(app, enabled=True)
                 main = (app / 'dist/lab/main.cjs').read_text()
                 self.assertEqual((app / 'dist/lab/zh.cjs').is_file(), chinese)
                 self.assertEqual((app / 'dist/lab/context-speed.cjs').is_file(), panel)

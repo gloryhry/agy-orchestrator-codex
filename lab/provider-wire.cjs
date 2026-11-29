@@ -1,10 +1,22 @@
 'use strict';
 
+// Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
+// machine, private and link-local addresses, and names that only a local resolver answers.
+// URL parsing has already rewritten every IPv4 spelling as dotted decimal.
+function isPrivateHost(hostname) {
+  if (hostname.startsWith('[')) return /^\[(::1\]|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(hostname);
+  const address = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(hostname);
+  if (!address) return !hostname.includes('.') || /\.(local|internal|home\.arpa)$/.test(hostname);
+  const first = Number(address[1]);
+  const second = Number(address[2]);
+  return first === 127 || first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) || (first === 169 && second === 254);
+}
+
 function normalizeBaseUrl(baseUrl) {
   const url = new URL(baseUrl);
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
-    throw new Error('The model endpoint must use HTTPS or loopback HTTP');
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isPrivateHost(url.hostname))) {
+    throw new Error('接口地址需使用 HTTPS；未加密的 HTTP 仅限本机和内网地址。');
   }
   if (url.username || url.password || url.search || url.hash) {
     throw new Error('The model endpoint must not contain credentials, a query, or a fragment');
@@ -213,10 +225,28 @@ async function httpError(response) {
   return new Error(`Model provider returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ''}`);
 }
 
+const XAI_ORIGIN = 'https://api.x.ai';
+// Gateways that pool accounts, such as Magpie, name the caller by the first word of its
+// User-Agent; Node's own ("node") read as an unnamed script.
+const USER_AGENT = 'agy-lab';
+
+// Headers that say who calls and which conversation a call belongs to. `session` is a hash,
+// never the language server's own session ID. The subscription keeps its own client headers.
+// `x-session-id` lets gateways keep a conversation on one account and group its usage;
+// xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`.
+function clientHeaders(connection, session) {
+  if (connection.authType === 'siwc') return session ? { 'session-id': session } : {};
+  const headers = { 'user-agent': USER_AGENT };
+  if (!session) return headers;
+  headers['x-session-id'] = session;
+  if (new URL(connection.baseUrl).origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
+  return headers;
+}
+
 function responseChunk(parts, finishReason) {
   const candidate = { index: 0, content: { role: 'model', parts } };
   if (finishReason) candidate.finishReason = finishReason;
   return { candidates: [candidate] };
 }
 
-module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream };
+module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders };

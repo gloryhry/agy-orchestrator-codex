@@ -3,13 +3,21 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
-const { app, session, BrowserWindow, MenuItem, ipcMain, shell } = require('electron');
+const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog } = require('electron');
+const { createDesktopAction } = require('./linux-desktop.cjs');
+const { secureStorageAvailable } = require('./credential-storage.cjs');
+const { storageWarning } = require('./linux-storage-warning.cjs');
 if (process.platform === 'linux') {
   app.setDesktopName('com.local.agy-lab.desktop');
 }
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
+const history = require('./history-sync.cjs');
+const historyMode = history.readMode(app.getPath('userData'));
+history.applyHistoryMode(
+  path.join(app.getPath('userData'), 'gemini', 'agy-lab'), path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
+if (historyMode === 'shared') history.warnIfOriginalRunning(app, dialog);
 // Optional build features are initialized here before the language server starts.
 const connections = require('./connections.cjs');
 const { generate } = require('./provider.cjs');
@@ -24,6 +32,7 @@ let pendingSignIn;
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
+const { parseGoogleImport } = require('./google-import.cjs');
 let discovery;
 
 function register(command, fn) {
@@ -69,8 +78,11 @@ function googleEmail(email) {
 register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
+register('google-import', (text, email) => google.importAccounts(parseGoogleImport(text, email)));
 register('google-remove', email => google.remove(googleEmail(email)));
-register('list', connections.listConnections);
+register('storage-warning', () => process.platform === 'linux'
+  ? storageWarning(secureStorageAvailable(safeStorage), app.getPath('userData')) : undefined);
+register('list', connections.describeConnections);
 register('discover', async input => {
   discovery?.abort();
   const controller = new AbortController();
@@ -86,6 +98,10 @@ register('discover', async input => {
 register('save-discovered', connections.saveDiscoveredModels);
 register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
+register('set-efforts', connections.setReasoningEfforts);
+register('set-wire-api', connections.setWireApi);
+register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: historyMode }));
+register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();
@@ -130,7 +146,7 @@ function openConnections() {
       sandbox: true, nodeIntegration: false, contextIsolation: true,
     },
   });
-  if (process.platform === 'win32') settingsWindow.setMenu(null);
+  if (process.platform === 'win32' || process.platform === 'linux') settingsWindow.setMenu(null);
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.webContents.on('will-navigate', event => event.preventDefault());
   settingsWindow.on('closed', () => {
@@ -176,4 +192,5 @@ function addTrayMenu(insertTrayMenuItem) {
   labMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
 }
 
-module.exports = { addModelMenu, addTrayMenu };
+const linuxDesktopAction = createDesktopAction(openConnections);
+module.exports = { addModelMenu, addTrayMenu, linuxDesktopAction };

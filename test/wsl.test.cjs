@@ -78,7 +78,7 @@ test('proxyReachable is false when exec fails before the probe', async () => {
 test('installDir explains when the build has no WSL server', () => {
   assert.throws(
     () => installDir('2.36.0'),
-    new Error('此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --wsl-server。'),
+    new Error('此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。'),
   );
 });
 
@@ -143,11 +143,19 @@ test('LINK_SCRIPT second run is a no-op', posixOnly, context => {
   assert.equal(entries.some(name => name.includes('.lab-local.')), false);
 });
 
-test('LINK_SCRIPT creates nothing when originals are absent', posixOnly, context => {
+test('LINK_SCRIPT seeds missing originals: empty Skills directories, the Lab copy moved over', posixOnly, context => {
   const { root, home } = linkFixture();
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const labSkills = path.join(home, '.agy-lab/gemini/config/skills');
+  fs.mkdirSync(path.join(labSkills, 'lab-only'), { recursive: true });
   runLinkScript(home);
-  assert.equal(fs.existsSync(path.join(home, '.agy-lab')), false);
+  for (const rel of ['skills', 'config/skills']) {
+    const target = path.join(home, '.agy-lab/gemini', rel);
+    assert.equal(fs.readlinkSync(target), path.join(home, '.gemini', rel));
+  }
+  assert.ok(fs.existsSync(path.join(home, '.gemini/config/skills/lab-only')));
+  assert.equal(fs.existsSync(path.join(home, '.gemini/GEMINI.md')), false);
+  assert.equal(fs.existsSync(path.join(home, '.agy-lab/gemini/GEMINI.md')), false);
 });
 
 test('marks WSL active as soon as server preparation starts', async context => {

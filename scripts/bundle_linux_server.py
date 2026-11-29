@@ -1,9 +1,11 @@
-"""Patch the Linux x64 language server bundled for WSL workspaces."""
+"""Patch the Linux x64 language server for Linux desktop, WSL and SSH hosts."""
 
+import json
+import shutil
 import struct
 from pathlib import Path
 
-from bundle_base import PROJECT_ROOT
+from bundle_base import PROJECT_ROOT, sha256_file
 from bundle_context import (
     WINDOWS_CAP_ORIGINAL,
     WINDOWS_CAP_SEQUENCE,
@@ -12,10 +14,12 @@ from bundle_context import (
     patch_x64_cap,
 )
 from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout
+from renderer_patch import patch_renderer
 
 
-WSL_SERVER_NAME = "language_server-linux-x64"
-WSL_SERVER_SHA256 = {"2.36.0": "d76a6d8b8d798799f4e4cf0a99bc6a39352f4e929b649271acb3e3efd76a902d"}
+LINUX_SERVER_NAME = "language_server"
+BUNDLED_SERVER_NAME = "language_server-linux-x64"
+LINUX_X64_SERVER_SHA256 = {"2.36.0": "d76a6d8b8d798799f4e4cf0a99bc6a39352f4e929b649271acb3e3efd76a902d"}
 
 
 class ElfX64Image:
@@ -117,14 +121,36 @@ LINUX_X64_CAP_PATCHES = {
 }
 
 
-def patch_wsl_server(binary_path, version):
+def patch_linux_server(binary_path, version):
     binary = Path(binary_path).resolve()
     dist = (PROJECT_ROOT / "dist").resolve()
-    if not binary.is_relative_to(dist) or binary.name != WSL_SERVER_NAME:
-        raise ValueError("the WSL server patch only applies to a dist/ language_server-linux-x64 copy")
+    if not binary.is_relative_to(dist) or binary.name not in {LINUX_SERVER_NAME, BUNDLED_SERVER_NAME}:
+        raise ValueError("the Linux server patch only applies to a dist/ language server copy")
     if version not in LINUX_X64_LAYOUTS:
         raise ValueError(f"unsupported language server version: {version!r}")
     with binary.open("r+b") as stream:
         image = ElfX64Image(stream)
         patch_x64_layout(image, LINUX_X64_LAYOUTS[version], empty_byte=0xCC)
         patch_x64_cap(image, LINUX_X64_CAP_PATCHES[version], WINDOWS_TARGET_FUNCTION)
+
+
+def write_linux_server_metadata(server, app_root):
+    """Tells lab/linux-server.cjs which patched server WSL and SSH hosts get."""
+    metadata = {"file": server.name, "sha256": sha256_file(server)}
+    metadata_file = app_root / "dist" / "lab" / "linux-server.json"
+    metadata_file.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
+
+
+def bundle_linux_server(source_server, version, resources, app_root):
+    """Ships a patched copy of the official Linux x64 server beside a desktop build's own."""
+    if version not in LINUX_X64_SERVER_SHA256:
+        raise RuntimeError(f"No Linux x64 language server is registered for Antigravity {version}")
+    expected = LINUX_X64_SERVER_SHA256[version]
+    actual = sha256_file(source_server)
+    if actual != expected:
+        raise RuntimeError(f"Linux language server SHA-256 mismatch: expected {expected}, found {actual}")
+    target = resources / "bin" / BUNDLED_SERVER_NAME
+    shutil.copy2(source_server, target)
+    patch_linux_server(target, version)
+    patch_renderer(target)
+    write_linux_server_metadata(target, app_root)

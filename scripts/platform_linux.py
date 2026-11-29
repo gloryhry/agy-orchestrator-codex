@@ -3,18 +3,16 @@
 import argparse
 import hashlib
 import json
-import os
 import platform
 import shutil
-import stat
 import tempfile
-import zipfile
 from pathlib import Path
 
 from bundle_base import (PROJECT_ROOT, DISPLAY_NAME, DEFAULT_CHECKSUMS, find_asar,
-                         verified_electron_archive, sha256_file, install_lab, run,
+                         extract_zip_safely, verified_electron_archive, sha256_file, install_lab, run,
                          bundle_chinese, bundle_context_speed, update_file, replace_once)
 from bundle_linux import VERSIONS, ELF64Image
+from bundle_linux_server import LINUX_X64_SERVER_SHA256, write_linux_server_metadata
 from bundle_login import patch_login
 from bundle_context import patch_context_cap
 from renderer_patch import patch_renderer
@@ -69,33 +67,7 @@ def identify_verified_source(source):
     return version
 
 
-def extract_zip_safely(archive, destination):
-    destination = destination.resolve()
-    seen = set()
-    with zipfile.ZipFile(archive) as z:
-        for member in z.infolist():
-            target = destination / member.filename
-            mode = member.external_attr >> 16
-            if (not target.resolve().is_relative_to(destination) or '\\' in member.filename
-                    or target in seen or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR)):
-                raise RuntimeError(f'Unsafe Electron archive entry: {member.filename!r}')
-            seen.add(target)
-            if member.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with z.open(member) as src, target.open('wb') as dst:
-                    shutil.copyfileobj(src, dst)
-                target.chmod(0o755 if mode & 0o111 else 0o644)
-
-
 def patch_linux_runtime(app_root):
-    def main(source):
-        source = replace_once(source,
-            'if (!electron_1.app.isDefaultProtocolClient(PROTOCOL, ...protocolClientArgs)) {\n    electron_1.app.setAsDefaultProtocolClient(PROTOCOL, ...protocolClientArgs);\n}',
-            '// install.py owns the Linux desktop entry and URL handler.', 'Linux protocol registration')
-        return source
-    update_file(app_root / 'dist/main.js', main)
     def tray(source):
         return replace_once(source, '    tray = new electron_1.Tray(icon);',
             '    try { tray = new electron_1.Tray(icon); }\n    catch (error) { console.warn("[agy-lab] Tray unavailable:", error.message); return; }', 'tray creation')
@@ -114,7 +86,8 @@ def patch_linux_runtime(app_root):
 
 
 
-def build(source, archive, checksums, output, zh_project=None, context_speed_project=None, edition='basic'):
+def build(source, archive, checksums, output, zh_project=None, context_speed_project=None, edition='basic', *,
+          ssh=True):
     if edition not in ('basic', 'enhanced'):
         raise ValueError('edition must be basic or enhanced')
     if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
@@ -127,12 +100,13 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
     if not output.resolve().is_relative_to(dist) or output.resolve() == dist or output.exists() or output.is_symlink():
         raise RuntimeError('Output must be a new directory below dist/')
     version = identify_verified_source(source)
+    ssh_enabled = ssh and version in LINUX_X64_SERVER_SHA256
     verified_electron_archive(archive, checksums)
     asar = find_asar()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.agy-linux-build-', dir=output.parent) as tmp:
         scratch = Path(tmp); staged = scratch / 'staged'; app_root = scratch / 'app'
-        extract_zip_safely(archive, staged)
+        extract_zip_safely(archive, staged, preserve_unix_modes=True)
         if (staged / 'version').read_text().strip().lstrip('v') != '44.9.1':
             raise RuntimeError('Expected Electron 44.9.1')
         with (staged / 'electron').open('rb') as f:
@@ -148,7 +122,8 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
             raise RuntimeError('Verified source package metadata mismatch')
         package['name'] = 'agy-lab'; package['productName'] = 'AGY Lab'
         package_file.write_text(json.dumps(package, indent=2) + '\n')
-        install_lab(app_root, PROJECT_ROOT / 'lab', chinese=zh_project is not None, context_speed=context_speed_project is not None)
+        install_lab(app_root, PROJECT_ROOT / 'lab', chinese=zh_project is not None,
+                    context_speed=context_speed_project is not None, linux_desktop=True, ssh=ssh_enabled)
         patch_linux_runtime(app_root)
         (resources / 'bin').mkdir(exist_ok=True)
         server = resources / 'bin/language_server'
@@ -157,6 +132,8 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         patch_login(server, platform='linux', arch='x64', version=version)
         patch_context_cap(server, platform='linux', arch='x64', version=version)
         renderer = patch_renderer(server)
+        if ssh_enabled:
+            write_linux_server_metadata(server, app_root)
         if zh_project:
             bundle_chinese(zh_project.resolve(strict=True), renderer, scratch, app_root)
         if context_speed_project:
@@ -183,10 +160,11 @@ def main():
     parser.add_argument('--zh', type=Path)
     parser.add_argument('--context-speed', type=Path)
     parser.add_argument('--edition', choices=('basic', 'enhanced'), default='basic')
+    parser.add_argument('--no-ssh', dest='ssh', action='store_false', help='build without SSH remote hosts')
     args = parser.parse_args()
     try:
         build(args.source, args.electron_archive, args.electron_checksums, args.output, args.zh,
-              args.context_speed, args.edition)
+              args.context_speed, args.edition, ssh=args.ssh)
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

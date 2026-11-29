@@ -139,3 +139,53 @@ test('does not execute a tool call from a token-limited incomplete response', as
   assert.deepEqual(chunks[0].candidates[0].content.parts, []);
   assert.equal(chunks[0].candidates[0].finishReason, 'MAX_TOKENS');
 });
+
+test('sends compatible providers plain Responses requests and skips what cannot be replayed', async context => {
+  const received = [];
+  const baseUrl = await serverFor(async (request, response) => {
+    const body = [];
+    for await (const chunk of request) body.push(chunk);
+    received.push(JSON.parse(Buffer.concat(body).toString()));
+    sendEvents(response, [
+      { type: 'response.reasoning_text.delta', delta: '想一想' },
+      { type: 'response.completed', response: { status: 'completed', output: [
+        { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: '想一想' }] },
+        { id: 'ws_1', type: 'web_search_call', status: 'completed' },
+        { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"a.txt"}' },
+      ] } },
+    ]);
+  }, context);
+  const connection = { baseUrl, model: 'glm-5.3', apiKey: 'provider-key', wireApi: 'responses' };
+  const request = {
+    contents: [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }],
+    tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
+  };
+  const chunks = [];
+  await generateResponses({ connection, request, cache: { key: 'agy-lab-test' }, onChunk: chunk => chunks.push(chunk) });
+  assert.equal(received[0].include, undefined);
+  assert.equal(received[0].prompt_cache_key, undefined);
+  assert.equal(received[0].store, false);
+  assert.deepEqual(chunks[0].candidates[0].content.parts[0], { text: '想一想', thought: true });
+  const call = chunks[1].candidates[0].content.parts[0];
+  assert.deepEqual(call.functionCall, { id: 'call_1', name: 'read_file', args: { path: 'a.txt' } });
+
+  delete call.functionCall.id;
+  await generateResponses({
+    connection, onChunk: () => {},
+    request: { ...request, contents: [...request.contents, { role: 'model', parts: [call] }, { role: 'user', parts: [{
+      functionResponse: { name: 'read_file', response: { content: 'text' } },
+    }] }] },
+  });
+  assert.deepEqual(received[1].input.slice(-2), [
+    { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"a.txt"}' },
+    { type: 'function_call_output', call_id: 'call_1', output: '{"content":"text"}' },
+  ]);
+});
+
+test('states host updates to compatible providers as a user message', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+  const update = { systemUpdate: 'Note from the host application.' };
+  assert.equal(requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update).input.at(-1).role, 'user');
+  assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
+});

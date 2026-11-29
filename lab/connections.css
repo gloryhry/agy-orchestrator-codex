@@ -37,6 +37,7 @@ h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px 4px; }
 section, form { margin-bottom: 20px; }
 .muted, .note { color: var(--muted); }
 .note { font-size: 12px; margin: 4px 4px 0; }
+#weakStorage { border: 1px solid var(--danger); border-radius: 8px; margin-bottom: 16px; padding: 10px; }
 
 .card { background: var(--card); border-radius: 10px; box-shadow: 0 0 0 .5px var(--line), 0 1px 2px rgba(0, 0, 0, .04); }
 .card + .card { margin-top: 10px; }
@@ -48,7 +49,9 @@ section, form { margin-bottom: 20px; }
 
 .field { justify-content: space-between; gap: 16px; }
 .field input { flex: 0 1 300px; }
-input[type="url"], input[type="password"], input[type="search"], input[type="number"] {
+.field select { font: inherit; color: inherit; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--field); outline: none; }
+.field select:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+input[type="url"], input[type="password"], input[type="email"], input[type="search"], input[type="number"] {
   font: inherit; color: inherit; min-width: 0; height: 26px; padding: 0 8px;
   border: 0; border-radius: 6px; background: var(--field); outline: none;
 }
@@ -73,8 +76,19 @@ button.danger { color: var(--danger); }
 .current { font-size: 11px; color: var(--muted); margin-right: 6px; }
 #list .context { display: flex; align-items: center; gap: 4px; margin-right: 6px; font-size: 11px; color: var(--muted); }
 #list .context input { width: 56px; height: 22px; padding: 0 6px; text-align: right; }
+#list .wire { font: inherit; font-size: 11px; color: var(--muted); height: 22px; margin-right: 6px; padding: 0 4px; border: 0; border-radius: 6px; background: var(--field); outline: none; }
+#list .wire:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+#list .efforts { position: relative; margin-right: 8px; font-size: 11px; }
+#list .efforts summary { list-style: none; cursor: default; white-space: nowrap; height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; color: var(--muted); background: var(--field); }
+#list .efforts summary::-webkit-details-marker { display: none; }
+#list .efforts summary:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+#list .efforts > div { position: absolute; z-index: 1; top: 26px; right: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 .5px var(--control-line), 0 6px 20px rgba(0, 0, 0, .18); }
+#list .efforts button { justify-self: start; padding: 0; }
 #list:not(:empty) + #empty { display: none; }
-#siwcEmpty[hidden], #googleEmpty[hidden] { display: none; }
+#siwcEmpty[hidden], #googleEmpty[hidden], #googleImport[hidden] { display: none; }
+#googleImport { margin: 0; }
+#googleToken { flex: 3; }
+#googleImportEmail { flex: 2; }
 
 .check { display: flex; align-items: center; gap: 8px; cursor: default; }
 .check input { margin: 0; accent-color: var(--accent); }

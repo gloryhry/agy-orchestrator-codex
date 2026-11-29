@@ -6,10 +6,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from bundle_login import STORAGE_LITERALS, X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout  # noqa: E402
-from bundle_wsl import (  # noqa: E402
+from bundle_linux_server import (  # noqa: E402
     LINUX_X64_CAP_PATCHES,
     LINUX_X64_LAYOUTS,
-    WSL_SERVER_SHA256,
+    LINUX_X64_SERVER_SHA256,
     ElfX64Image,
 )
 
@@ -99,7 +99,7 @@ class LinuxLayoutTest(unittest.TestCase):
     def test_supported_version_key_sets_match(self):
         expected = set(LINUX_X64_LAYOUTS)
         self.assertEqual(set(LINUX_X64_CAP_PATCHES), expected)
-        self.assertEqual(set(WSL_SERVER_SHA256), expected)
+        self.assertEqual(set(LINUX_X64_SERVER_SHA256), expected)
 
 
 class ElfImageTest(unittest.TestCase):

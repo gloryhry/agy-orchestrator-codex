@@ -59,6 +59,8 @@ def desktop_entry():
         'Exec=/opt/agy-lab/agy-lab %u\nIcon=com.local.agy-lab\n'
         'Terminal=false\nStartupWMClass=agy-lab\nCategories=Development;\n'
         'MimeType=x-scheme-handler/agy-lab;\nX-AGY-Lab-Owner=com.local.agy-lab\n'
+        'Actions=Connections;\n\n[Desktop Action Connections]\nName=账号与模型连接…\n'
+        'Exec=/opt/agy-lab/agy-lab --agy-lab-open-connections\n'
     )
 
 
@@ -107,7 +109,8 @@ def package_linux(app: Path, version: str, output: Path, edition='basic') -> Pat
             'Maintainer: AGY Lab contributors\n'
             f'Installed-Size: {(size + 1023) // 1024}\n'
             f'Depends: {", ".join(DEPENDENCIES)}\n'
-            'Recommends: gnome-keyring | kwalletmanager, dbus-user-session, apparmor\n'
+            'Recommends: gnome-keyring | kwalletmanager, dbus-user-session, apparmor, '
+            'python3, python3-gi, gir1.2-secret-1\n'
             'Homepage: https://github.com/gloryhry/agy-orchestrator-codex\n'
             'Description: Antigravity Lab with isolated accounts and model connections\n'
             ' System-wide Linux build with Chromium sandboxing and an isolated user profile.\n'

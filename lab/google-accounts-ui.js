@@ -44,5 +44,23 @@ $('googleAdd').onclick = () => runBusy('正在准备登录…', async () => {
     ? '已保留当前账号。请在主窗口登录另一个 Google 账号，回到这里就能看到它。'
     : '请在主窗口登录 Google 账号。';
 });
+$('googleImportOpen').onclick = () => {
+  $('googleImport').hidden = !$('googleImport').hidden;
+  if (!$('googleImport').hidden) $('googleToken').focus();
+};
+$('googleImport').onsubmit = event => {
+  event.preventDefault();
+  const token = $('googleToken'), email = $('googleImportEmail');
+  void runBusy('正在导入…', async () => {
+    const result = await api.googleImport(token.value, email.value);
+    token.value = '';
+    email.value = '';
+    $('googleImport').hidden = true;
+    renderGoogleAccounts(result);
+    $('status').textContent = result.skipped
+      ? `已导入 ${result.imported} 个账号，跳过 ${result.skipped} 个已有账号。切换后即可使用。`
+      : `已导入 ${result.imported} 个账号，切换后即可使用。`;
+  });
+};
 window.addEventListener('focus', () => { if (!busy) void refreshGoogleAccounts(); });
 void refreshGoogleAccounts();
