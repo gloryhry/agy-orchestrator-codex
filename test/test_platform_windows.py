@@ -88,9 +88,16 @@ class WindowsInstallerTest(unittest.TestCase):
                     validate_installer(self.installer, "2.35.2")
 
 
-class WindowsArchiveTest(unittest.TestCase):
+class ManagedTest(unittest.TestCase):
+    def context(self, manager):
+        value = manager.__enter__()
+        self.addCleanup(manager.__exit__, None, None, None)
+        return value
+
+
+class WindowsArchiveTest(ManagedTest):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.context(tempfile.TemporaryDirectory()))
         self.archive = self.root / "electron.zip"
         self.destination = self.root / "extract"
 
@@ -109,19 +116,19 @@ class WindowsArchiveTest(unittest.TestCase):
         self.assertFalse((self.root / "evil.txt").exists())
 
 
-class WindowsSourceTest(unittest.TestCase):
+class WindowsSourceTest(ManagedTest):
     unpacked_file = "app.asar.unpacked/nested/file.bin"
 
     def setUp(self):
-        self.source = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = Path(self.context(tempfile.TemporaryDirectory()))
         self.resources = self.source / "resources"
         official_files = {"app.asar": b"app archive", "bin/language_server.exe": b"language server"}
         for relative_path, contents in official_files.items():
             write_fixture(self.resources, relative_path, contents)
         write_fixture(self.resources, self.unpacked_file, b"unpacked")
         hashes = {name: hashlib.sha256(contents).hexdigest() for name, contents in official_files.items()}
-        self.enterContext(patch("platform_windows.WINDOWS_INPUT_SHA256", {"2.35.2": hashes}))
-        self.enterContext(patch("platform_windows.WINDOWS_UNPACKED_TREE_SHA256", {"2.35.2": unpacked_tree_digest()}))
+        self.context(patch("platform_windows.WINDOWS_INPUT_SHA256", {"2.35.2": hashes}))
+        self.context(patch("platform_windows.WINDOWS_UNPACKED_TREE_SHA256", {"2.35.2": unpacked_tree_digest()}))
 
     def test_accepts_exact_official_inputs(self):
         self.assertEqual(identify_verified_source(self.source), "2.35.2")

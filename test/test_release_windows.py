@@ -1,0 +1,230 @@
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+from package_windows import (MAINTENANCE, UPGRADE_FIXTURE_OBSOLETE, UPGRADE_FIXTURE_VERSION,
+                             create_upgrade_fixture, find_makensis, nsis_source, nsis_string,
+                             package_windows, payload_inventory)
+from release_common import sha256_file
+
+
+def fixture(root):
+    for relative, contents in {
+        "Antigravity Lab.exe": b"MZapplication",
+        "resources/app.asar": b"fixture application archive",
+        "resources/bin/language_server.exe": b"MZlanguage server",
+        "locales/en-US.pak": b"fixture locale",
+    }.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+
+
+class WindowsPackageTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.app = self.root / "built application"
+        self.app.mkdir()
+        fixture(self.app)
+        self.output = self.root / "output"
+        self.compiler = self.root / "makensis"
+        self.compiler.write_bytes(b"fixture compiler")
+
+    def compiler_run(self, captured):
+        def run(arguments, **kwargs):
+            if arguments[-1].lstrip("-/").upper() == "VERSION":
+                return subprocess.CompletedProcess(arguments, 0, stdout="v3.13\n", stderr="")
+            script = Path(arguments[-1])
+            definitions = dict(re.findall(r'^!define ([A-Z_]+) "([^"\n]*)"$', script.read_text(encoding="utf-8-sig"), re.MULTILINE))
+            manifest = json.loads(Path(definitions["PAYLOAD_MANIFEST"]).read_text(encoding="utf-8"))
+            include = Path(definitions["PAYLOAD_INCLUDE"]).read_text(encoding="utf-8-sig")
+            sources = [Path(match.group(1)) for line in include.splitlines()
+                       if (match := re.fullmatch(r'File "/oname=.*" "(.*)"', line))]
+            captured.update({"definitions": definitions, "manifest": manifest,
+                             "include": include})
+            # The fixture compiler consumes the generated manifest, so this
+            # checks paths, bytes and version transport rather than source text.
+            if len(sources) != len(manifest["files"]):
+                raise AssertionError("Packager did not include exactly the manifest's files")
+            contents = {}
+            for entry, source in zip(manifest["files"], sources):
+                if sha256_file(source) != entry["sha256"]:
+                    raise AssertionError("Packager emitted an incorrect payload digest")
+                contents[entry["path"]] = source.read_bytes()
+            captured["contents"] = contents
+            Path(definitions["SETUP_OUTPUT"]).write_bytes(b"MZfixture compiled installer")
+            return subprocess.CompletedProcess(arguments, 0)
+        return run
+
+    def test_generates_normalized_metadata_and_exact_payload_without_modifying_source(self):
+        before = payload_inventory(self.app)
+        captured = {}
+        with patch("package_windows.subprocess.run", side_effect=self.compiler_run(captured)):
+            result = package_windows(self.app, "v1.2.3-rc.1+build.7", self.output, self.compiler)
+        self.assertEqual(result.name, "agy-lab-1.2.3-rc.1+build.7-windows-x64-setup.exe")
+        self.assertTrue(result.read_bytes().startswith(b"MZ"))
+        self.assertEqual(captured["definitions"]["APP_VERSION"], "1.2.3-rc.1+build.7")
+        self.assertEqual(captured["definitions"]["WINDOWS_VERSION"], "1.2.3.0")
+        self.assertEqual(captured["manifest"]["id"], "com.local.agy-lab")
+        self.assertEqual(captured["manifest"]["version"], "1.2.3-rc.1+build.7")
+        self.assertEqual(captured["manifest"]["files"], before)
+        self.assertEqual(payload_inventory(self.app), before)
+        self.assertEqual(list(self.output.iterdir()), [result])
+
+    def test_refuses_existing_output_without_overwriting_it(self):
+        self.output.mkdir()
+        existing = self.output / "agy-lab-1.2.3-windows-x64-setup.exe"
+        existing.write_bytes(b"preserve existing installer")
+        with self.assertRaises(FileExistsError):
+            package_windows(self.app, "1.2.3", self.output, self.compiler)
+        self.assertEqual(existing.read_bytes(), b"preserve existing installer")
+
+    def test_creates_old_upgrade_fixture_with_owned_obsolete_file(self):
+        captured = {}
+        with patch("package_windows.subprocess.run", side_effect=self.compiler_run(captured)):
+            result = create_upgrade_fixture(self.output, self.compiler)
+        self.assertEqual(result.name, "agy-lab-0.0.0-0-windows-x64-setup.exe")
+        self.assertEqual(captured["manifest"]["version"], UPGRADE_FIXTURE_VERSION)
+        self.assertEqual(captured["definitions"]["WINDOWS_VERSION"], "0.0.0.0")
+        self.assertEqual(set(captured["contents"]), {
+            "Antigravity Lab.exe", "resources/app.asar", "resources/bin/language_server.exe",
+            UPGRADE_FIXTURE_OBSOLETE,
+        })
+        self.assertIn(b"obsolete", captured["contents"][UPGRADE_FIXTURE_OBSOLETE])
+        self.assertTrue(captured["contents"]["Antigravity Lab.exe"].startswith(b"MZ: synthetic"))
+        self.assertTrue(captured["contents"]["resources/bin/language_server.exe"].startswith(b"MZ: synthetic"))
+        self.assertEqual(list(self.output.iterdir()), [result])
+
+    def test_upgrade_fixture_does_not_overwrite_existing_installer(self):
+        self.output.mkdir()
+        existing = self.output / "agy-lab-0.0.0-0-windows-x64-setup.exe"
+        existing.write_bytes(b"preserve existing fixture")
+        with self.assertRaises(FileExistsError):
+            create_upgrade_fixture(self.output, self.compiler)
+        self.assertEqual(existing.read_bytes(), b"preserve existing fixture")
+        self.assertEqual(list(self.output.iterdir()), [existing])
+
+    def test_refuses_output_inside_payload(self):
+        with self.assertRaisesRegex(ValueError, "outside"):
+            package_windows(self.app, "1.2.3", self.app / "release", self.compiler)
+        self.assertFalse((self.app / "release").exists())
+
+    def test_refuses_missing_application_components(self):
+        (self.app / "resources/bin/language_server.exe").unlink()
+        with self.assertRaisesRegex(ValueError, "language server"):
+            payload_inventory(self.app)
+
+    def test_refuses_reserved_installer_state_files(self):
+        for name in ("Uninstall.exe", ".agy-lab-owner.json", ".agy-lab-payload.json", ".agy-lab-maintenance.ps1"):
+            with self.subTest(name=name):
+                path = self.app / name
+                path.write_bytes(b"unowned metadata")
+                try:
+                    with self.assertRaisesRegex(ValueError, "ownership"):
+                        payload_inventory(self.app)
+                finally:
+                    path.unlink()
+
+    @unittest.skipIf(os.name == "nt", "Windows itself refuses these filename fixtures")
+    def test_refuses_windows_unsafe_names_and_case_collisions(self):
+        for name in ("bad:name", "file.", "file ", "NUL.txt", "COM1", "bad\\path"):
+            with self.subTest(name=name):
+                path = self.app / name
+                path.write_bytes(b"unsafe")
+                try:
+                    with self.assertRaisesRegex(ValueError, "Unsafe Windows"):
+                        payload_inventory(self.app)
+                finally:
+                    path.unlink()
+        (self.app / "ANTIGRAVITY LAB.EXE").write_bytes(b"case alias")
+        with self.assertRaisesRegex(ValueError, "collision"):
+            payload_inventory(self.app)
+
+    def test_refuses_payload_links(self):
+        link = self.app / "linked-file"
+        try:
+            link.symlink_to(self.app / "resources/app.asar")
+        except (OSError, NotImplementedError):
+            self.skipTest("Creating links is unavailable in this environment")
+        with self.assertRaisesRegex(ValueError, "link or reparse"):
+            payload_inventory(self.app)
+
+    def test_refuses_unpinned_compiler(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="v3.12\n", stderr="")
+        with patch("package_windows.subprocess.run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, "Expected NSIS 3.13"):
+                find_makensis(self.compiler)
+
+    def test_refuses_compiler_success_without_executable(self):
+        def run(arguments, **kwargs):
+            return subprocess.CompletedProcess(arguments, 0, stdout="v3.13\n", stderr="")
+        with patch("package_windows.subprocess.run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "did not produce"):
+                package_windows(self.app, "1.2.3", self.output, self.compiler)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_refuses_payload_changed_during_compilation(self):
+        compile_fixture = self.compiler_run({})
+        def run(arguments, **kwargs):
+            result = compile_fixture(arguments, **kwargs)
+            if arguments[-1].lstrip("-/").upper() != "VERSION":
+                (self.app / "resources/app.asar").write_bytes(b"concurrent modification")
+            return result
+        with patch("package_windows.subprocess.run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "changed while packaging"):
+                package_windows(self.app, "1.2.3", self.output, self.compiler)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_escapes_nsis_literals_and_rejects_control_characters(self):
+        self.assertEqual(nsis_string('file $name "quoted"'), 'file $$name $\\"quoted$\\"')
+        self.assertEqual(nsis_source('source $name'), 'source $name')
+        with self.assertRaises(ValueError):
+            nsis_string("path\nwith control character")
+        with self.assertRaises(ValueError):
+            nsis_source("path/${NSISDIR}/file")
+
+
+@unittest.skipUnless(os.name == "nt", "Real NSIS/PE metadata acceptance requires Windows")
+class RealWindowsCompilerTest(unittest.TestCase):
+    def test_native_powershell_scripts_parse(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            helper = Path(temporary) / "maintenance.ps1"
+            helper.write_text(MAINTENANCE, encoding="utf-8-sig")
+            verifier = Path(__file__).resolve().parent.parent / "scripts/verify_windows.ps1"
+            command = "$ErrorActionPreference='Stop'; foreach($path in @($env:AGY_TEST_HELPER,$env:AGY_TEST_VERIFIER)){ $tokens=$null; $errors=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors); if($errors.Count){$errors|Format-List|Out-String|Write-Host; exit 1} }"
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                           env={**os.environ, "AGY_TEST_HELPER": str(helper), "AGY_TEST_VERIFIER": str(verifier)}, check=True)
+
+    def test_compiles_fixture_and_exposes_expected_pe_metadata(self):
+        candidate = os.environ.get("AGY_NSIS_COMPILER") or shutil.which("makensis") or shutil.which("makensis.exe")
+        if not candidate:
+            self.skipTest("NSIS 3.13 is not installed")
+        compiler = find_makensis(Path(candidate))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / "app"
+            app.mkdir()
+            fixture(app)
+            result = package_windows(app, "v1.2.3-rc.1", root / "release", compiler)
+            command = "$v=(Get-Item -LiteralPath $env:AGY_TEST_INSTALLER).VersionInfo; @{Product=$v.ProductName;Version=$v.ProductVersion;File=$v.FileVersion}|ConvertTo-Json -Compress"
+            completed = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                                       env={**os.environ, "AGY_TEST_INSTALLER": str(result)}, check=True, capture_output=True, text=True)
+            metadata = json.loads(completed.stdout)
+            self.assertEqual(metadata["Product"], "Antigravity Lab")
+            self.assertEqual(metadata["Version"], "1.2.3-rc.1")
+            self.assertEqual(metadata["File"], "1.2.3.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

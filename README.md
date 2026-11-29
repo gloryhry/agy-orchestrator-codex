@@ -2,7 +2,46 @@
 
 面向 macOS Apple Silicon、Windows x64 与 Linux x64（Ubuntu 22.04、24.04、26.04）的 Antigravity 本机实验副本，支持在原生模型选择器与 Orchestrator 中使用第三方模型，并可保存多个 ChatGPT 账号、手动切换当前账号；macOS 和 Windows 还支持 Google 多账号，Windows 构建可选支持 WSL 工作区（实验性）。Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录、系统凭据存储和 `agy-lab://` 登录回调，不覆盖原版配置或会话。
 
-> **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。仓库仅发布项目源码和本地构建脚本，不分发 Antigravity 二进制、`app.asar`、图标、Electron 压缩包或构建好的应用。请使用自己合法取得的 Antigravity 安装包在本机生成副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。
+> **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。仓库提供项目源码、本地构建脚本，以及通过 GitHub Actions 生成的实验性安装包；安装包内的上游组件仍受各自许可约束。也可使用自己合法取得的 Antigravity 安装包在本机生成副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。
+
+## 安装包与自动发布
+
+GitHub Release 的目标产物为 Windows x64 安装程序、Linux amd64 DEB、macOS Apple Silicon DMG。自动发行固定使用 Antigravity **2.36.0**、Electron **44.9.1** 和 NSIS **3.13**，来源与校验信息登记在 `scripts/release-inputs.json`，不会随上游 `latest` 自动升级。AGY Lab 的发行版本来自 tag，与原版 Antigravity 版本分别记录。
+
+- **Windows：** 运行 `agy-lab-<version>-windows-x64-setup.exe`，按当前用户安装到 `%LOCALAPPDATA%\Programs\AGY Lab`，不需要管理员权限。安装器注册开始菜单、`agy-lab://` 和卸载入口；支持 `/S` 静默安装与卸载。升级前退出 Lab；未知目录、被修改的受管文件或仍在运行的应用会使安装停止，不会强制结束应用。卸载保留配置、会话、凭据和非安装器所有的文件。
+- **Ubuntu 22.04 / 24.04 / 26.04 amd64：** 使用下方命令安装 DEB；应用位于 `/opt/agy-lab`。安装器注册系统桌面入口和协议处理器，不修改用户的默认协议设置；支持 ABI4 的 AppArmor 主机自动加载仅绑定 Lab 可执行文件的独立策略，不关闭 Chromium 沙箱或全局安全设置。`apt remove` / `apt purge` 均保留用户配置与凭据。
+- **macOS Apple Silicon：** 打开 `agy-lab-<version>-macos-arm64.dmg`，将 `Antigravity Lab.app` 拖入 Applications。替换旧应用前先退出 Lab。
+
+```sh
+sudo apt install ./agy-lab-<version>-linux-amd64.deb
+sudo apt remove agy-lab
+```
+
+若从 Linux 用户级目录版迁移，请先运行原目录版的 `install.py --uninstall`；否则 `~/.local/bin/agy-lab` 或用户桌面入口可能优先于系统包。该卸载操作保留用户数据；DEB 不会自动删除已有用户级安装。
+
+**签名与校验：** Windows 安装程序没有发行证书签名；macOS 应用只有临时签名，未通过 Apple 公证，首次打开可能出现系统提示。请先确认下载来源，并用 `Get-FileHash -Algorithm SHA256`（Windows）、`sha256sum`（Linux）或 `shasum -a 256`（macOS）核对 `SHA256SUMS.txt`。`build-info.json` 记录提交 SHA、来源版本、架构、文件大小和哈希；不要关闭全局安全检查来绕过单个应用的提示。
+
+### 构建与发布流程
+
+完整客户端构建仅由 `v*` tag 推送或手动 `Native release` 工作流触发；普通 main 推送与 PR 继续只运行测试。工作流须先进入默认分支，才可从 Actions 页面手动运行；可选填 `version`，留空使用 `package.json` 的版本。手动运行只保存 `release-packages` 及验证日志，保留 14 天，不创建 Release。
+
+tag 必须是 `vX.Y.Z`，可带 SemVer 预发布和构建后缀，例如 `v0.3.0-rc.1`；不合法的 `v*` tag 在下载前失败。以下为正式发布命令示例，请选择实际准备发布的版本：
+
+```sh
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+三个平台构建与安装验证、三套 Ubuntu 的 DEB 验证全部成功后，工作流汇总三个安装包、`SHA256SUMS.txt` 和 `build-info.json`。仅发布 job 使用内置 `GITHUB_TOKEN` 的写权限；它核对远端 tag 的提交 SHA，先上传到草稿并验证完整资产，再公开 Release。预发布 tag 自动标为 Prerelease；失败不会公开半套安装包，重跑可补全草稿，但不会覆盖内容不同的已公开版本。
+
+在对应原生平台也可运行同一发行入口：
+
+```sh
+npm ci
+python scripts/release.py --version 0.3.0-rc.1 --output dist/release
+```
+
+入口自动下载、校验原包并打包，输出已存在时停止。本地未提交修改会记录为 `source_dirty: true`，不能汇总为可发布资产。自动发行使用基础客户端；WSL、中文界面及插件的可选本机构建方式保持不变。CI 的未登录启动冒烟不代表真实账号登录、Google/ChatGPT 切换或模型交接已经通过验收。
 
 ## 连接第三方模型
 
@@ -50,7 +89,7 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 
 需要 Python 3.10+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
 
-1. 在仓库根目录运行 `npm install` 安装构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
+1. 在仓库根目录运行 `npm ci` 安装已锁定的构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1)获取对应平台的 Electron zip 和 `SHASUMS256.txt`，放进 `build/source/`，将校验清单改名为 `electron-44.9.1-SHASUMS256.txt`。
 3. 按平台运行下方命令。已有成品不会被覆盖；需要并排构建时，可用 `--output` 指定 `dist/` 下的其他输出路径。
 
@@ -158,9 +197,9 @@ git apply -p1 /path/to/agy-lab/plugins/agy-context-speed.lab.patch
 Linux 本次构建、桌面实测和待验收项目见 [Linux 验证记录](docs/verification/linux-2026-11-28.md)。
 
 - `npm test` 运行自动化测试，不需要 Antigravity 安装包或真实账号。测试中的本地 HTTP 服务需要能访问 `127.0.0.1`。真实登录、界面和 Orchestrator 交接需手动验收。
-- `python -m unittest discover -s test -v` 运行仓库中的 Python 单元测试，不需要真实安装包或 PowerShell。本次 Linux 补充测试、旧测试夹具调整及测试工作流按提交范围要求留在工作区，未随实现代码提交；验证记录中的结果基于完整工作区。
+- `python -m unittest discover -s test -v` 运行仓库中的 Python 单元测试，不需要真实安装包；Windows 专属编译与 PowerShell 检查在原生 runner 执行。发行流程另运行各平台安装包与未登录启动验收，日志随 Actions 产物保存。
 - **升级原版后构建失败**：本项目按受支持的版本、输入哈希及补丁锚点检查，不保证新版兼容。请使用支持的版本或等待对应适配，不要跳过校验。
-- **macOS 提示应用无法验证**：Lab 是在本机构建、临时签名的副本，不是 Google 签名或 Apple 公证的发行版。先确认源文件和构建过程可信，再按 macOS 提示处理；不要关闭全局安全检查。
+- **macOS 提示应用无法验证**：本地构建与自动发行的 Lab 目前均为临时签名副本，不是 Google 签名或 Apple 公证的应用。先确认源文件和构建过程可信，再按 macOS 提示处理；不要关闭全局安全检查。
 
 ## 社区
 

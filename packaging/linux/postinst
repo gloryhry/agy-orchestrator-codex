@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+  configure)
+    update-desktop-database /usr/share/applications
+    template=/usr/share/agy-lab/apparmor/com.local.agy-lab.deb
+    profile=/etc/apparmor.d/com.local.agy-lab.deb
+    state=/var/lib/agy-lab/apparmor.loaded
+    major=0
+    if command -v apparmor_parser >/dev/null 2>&1; then
+      major=$(apparmor_parser --version | sed -n '1s/^[^0-9]*\([0-9][0-9]*\).*/\1/p')
+      case "$major" in ''|*[!0-9]*) echo 'Cannot determine AppArmor parser version.' >&2; exit 1;; esac
+    fi
+    if [ "$major" -lt 4 ]; then
+      # ABI4/userns must not be visible to an older parser's boot-time scan.
+      if [ -L "$profile" ] && [ "$(readlink "$profile")" = "$template" ]; then rm "$profile"; fi
+      echo 'AppArmor parser predates ABI4 or is unavailable; no profile registered.'
+    else
+      apparmor_parser --skip-kernel-load --skip-cache "$template"
+      mkdir -p /etc/apparmor.d
+      if [ -e "$profile" ] || [ -L "$profile" ]; then
+        if [ ! -L "$profile" ] || [ "$(readlink "$profile")" != "$template" ]; then
+          echo "Refusing to replace an administrator-owned AppArmor file: $profile" >&2
+          exit 1
+        fi
+      else
+        ln -s "$template" "$profile"
+      fi
+      if [ -r /sys/module/apparmor/parameters/enabled ] && grep -qi '^y' /sys/module/apparmor/parameters/enabled; then
+        # A real load failure must fail configuration, rather than promise a working sandbox.
+        apparmor_parser --replace "$profile"
+        mkdir -p /var/lib/agy-lab
+        : > "$state"
+      fi
+    fi
+    ;;
+esac

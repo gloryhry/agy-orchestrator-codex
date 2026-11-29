@@ -13,7 +13,7 @@ test('adds discovered models with an existing connection credential', context =>
   const electron = {
     app: { getPath: () => directory },
     safeStorage: {
-      isEncryptionAvailable: () => true,
+      isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
       encryptString: value => Buffer.from('encrypted:' + value),
       decryptString: value => value.toString().slice('encrypted:'.length),
     },
@@ -70,7 +70,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
     Module._load = function(request, ...args) {
       if (request !== 'electron') return originalLoad.call(this, request, ...args);
       return { app: { getPath: () => directory }, safeStorage: {
-        isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString(),
+        isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret', encryptString: value => Buffer.from(value), decryptString: value => value.toString(),
       } };
     };
     connections = require(modulePath);

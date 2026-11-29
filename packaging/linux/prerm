@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+  remove)
+    template=/usr/share/agy-lab/apparmor/com.local.agy-lab.deb
+    state=/var/lib/agy-lab/apparmor.loaded
+    if [ -f "$state" ]; then
+      if [ -r /sys/module/apparmor/parameters/enabled ] && grep -qi '^y' /sys/module/apparmor/parameters/enabled; then
+        if command -v apparmor_parser >/dev/null 2>&1; then
+          if [ ! -r /sys/kernel/security/apparmor/profiles ] || grep -q '^com\.local\.agy-lab\.deb ' /sys/kernel/security/apparmor/profiles; then
+            apparmor_parser --remove "$template"
+          fi
+        fi
+      fi
+      rm "$state"
+    fi
+    ;;
+esac

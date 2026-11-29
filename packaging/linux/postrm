@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+  remove|purge)
+    template=/usr/share/agy-lab/apparmor/com.local.agy-lab.deb
+    profile=/etc/apparmor.d/com.local.agy-lab.deb
+    if [ -L "$profile" ] && [ "$(readlink "$profile")" = "$template" ]; then rm "$profile"; fi
+    rm -f /var/lib/agy-lab/apparmor.loaded
+    if [ -d /var/lib/agy-lab ]; then rmdir --ignore-fail-on-non-empty /var/lib/agy-lab; fi
+    if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications; fi
+    ;;
+esac

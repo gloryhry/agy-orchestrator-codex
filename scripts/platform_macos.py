@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import platform
 import plistlib
 import shutil
 import tempfile
@@ -95,13 +96,15 @@ def make_launcher(staged, version):
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream, sort_keys=False)
     run(
-        "clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "AppKit",
+        "clang", "-arch", "arm64", "-fobjc-arc", "-framework", "Foundation", "-framework", "AppKit",
         "-framework", "CoreServices", PROJECT_ROOT / "scripts" / "launcher.m",
         "-o", executable,
     )
 
 
 def build(source, archive, checksums, output, zh_project=None):
+    if platform.machine().lower() not in {"arm64", "aarch64"}:
+        raise RuntimeError("The macOS build requires an Apple Silicon host")
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
@@ -139,6 +142,8 @@ def build(source, archive, checksums, output, zh_project=None):
             raise RuntimeError("Expected Electron 44.9.1")
         shutil.copytree(host, resources / "Electron.app", symlinks=True)
         brand_host(resources / "Electron.app", original_resources / "icon.icns")
+        sign_item(host, resources / "Electron.app", scratch / "host-entitlements.plist")
+        run("codesign", "--verify", "--deep", "--strict", resources / "Electron.app")
         shutil.copytree(original_resources / "bin", resources / "bin", symlinks=True)
         shutil.copy2(original_resources / "icon.icns", resources / "icon.icns")
         shutil.copy2(original_resources / "Assets.car", resources / "Assets.car")
@@ -161,7 +166,7 @@ def build(source, archive, checksums, output, zh_project=None):
         sign_item(original_server, server, scratch / "server-entitlements.plist")
         run("codesign", "--verify", "--strict", server)
         run("codesign", "--force", "--sign", "-", "--options", "runtime", "--timestamp=none", staged)
-        run("codesign", "--verify", "--strict", staged)
+        run("codesign", "--verify", "--deep", "--strict", staged)
         staged.rename(output)
     print(f"Built {output}")
 

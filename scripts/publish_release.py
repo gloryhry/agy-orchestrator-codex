@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Assemble verified native assets; publish only with the explicit --publish flag."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from release_common import PROJECT_ROOT, parse_version, sha256_file
+
+PACKAGES = {
+    "linux": ("amd64", "linux-amd64.deb"),
+    "macos": ("arm64", "macos-arm64.dmg"),
+    "windows": ("x64", "windows-x64-setup.exe"),
+}
+
+
+def assemble(directory, version, tag, commit):
+    values = parse_version(version)
+    if tag is not None and tag != "v" + values["version"]:
+        raise ValueError("Tag and release version differ")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("A full Git commit SHA is required")
+    directory = Path(directory).resolve(strict=True)
+    manifest = json.loads((PROJECT_ROOT / "scripts/release-inputs.json").read_text(encoding="utf-8"))
+    records, packages = [], []
+    for target, (arch, suffix) in PACKAGES.items():
+        record_file = directory / f"build-info-{target}.json"
+        if record_file.is_symlink():
+            raise ValueError("Build records must be regular files")
+        record = json.loads(record_file.read_text(encoding="utf-8"))
+        expected = {"schema_version": 1, "version": values["version"], "tag": tag,
+                    "commit": commit, "source_dirty": False, "platform": target, "arch": arch,
+                    "antigravity_version": manifest["antigravity_version"],
+                    "electron_version": manifest["electron_version"],
+                    "filename": f'agy-lab-{values["version"]}-{suffix}'}
+        if any(record.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"{target} build provenance does not match the release")
+        package = directory / expected["filename"]
+        if (package.is_symlink() or not package.is_file()
+                or type(record.get("size")) is not int or record["size"] <= 0
+                or package.stat().st_size != record["size"]
+                or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("sha256", "")))
+                or sha256_file(package) != record["sha256"]):
+            raise ValueError(f"{target} package is missing or has an invalid size/checksum")
+        records.append(record)
+        packages.append(package)
+    info = {"schema_version": 1, "version": values["version"], "tag": tag, "commit": commit,
+            "antigravity_version": manifest["antigravity_version"],
+            "electron_version": manifest["electron_version"], "artifacts": records}
+    info_file = directory / "build-info.json"
+    info_file.write_text(json.dumps(info, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    checksums = directory / "SHA256SUMS.txt"
+    checksums.write_text("".join(f"{sha256_file(path)}  {path.name}\n"
+                                for path in sorted(packages + [info_file])), encoding="utf-8")
+    return packages + [info_file, checksums]
+
+
+class GitHub:
+    """Small boundary around authenticated REST reads and the official gh CLI."""
+
+    def __init__(self, repository):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository or ""):
+            raise ValueError("Expected a GitHub owner/repository")
+        self.repository = repository
+        self.token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if not self.token:
+            raise RuntimeError("GH_TOKEN is required for publication")
+        self.api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+
+    def get(self, route, missing=False):
+        request = urllib.request.Request(
+            f"{self.api}/repos/{self.repository}/{route}",
+            headers={"Authorization": "Bearer " + self.token,
+                     "Accept": "application/vnd.github+json", "User-Agent": "agy-lab-release"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if missing and error.code == 404:
+                return None
+            raise
+
+    def run(self, *args):
+        env = {**os.environ, "GH_TOKEN": self.token}
+        subprocess.run(["gh", "release", *map(str, args), "--repo", self.repository],
+                       env=env, check=True)
+
+    def tag_commit(self, tag):
+        value = self.get("git/ref/tags/" + urllib.parse.quote(tag, safe=""))["object"]
+        for _ in range(8):
+            if value["type"] == "commit":
+                return value["sha"]
+            if value["type"] != "tag":
+                break
+            value = self.get("git/tags/" + value["sha"])["object"]
+        raise RuntimeError("Tag does not resolve to a commit")
+
+    def release(self, tag):
+        return self.get("releases/tags/" + urllib.parse.quote(tag, safe=""), missing=True)
+
+    def create_draft(self, tag, notes, prerelease):
+        args = ["create", tag, "--verify-tag", "--draft", "--title", tag, "--notes-file", notes]
+        if prerelease:
+            args.append("--prerelease")
+        self.run(*args)
+
+    def update_draft(self, tag, notes, prerelease):
+        self.run("edit", tag, "--draft=true", "--title", tag, "--notes-file", notes,
+                 "--prerelease=" + str(prerelease).lower())
+
+    def upload(self, tag, paths):
+        self.run("upload", tag, *paths, "--clobber")
+
+    def asset_sha256(self, tag, asset):
+        digest = asset.get("digest") or ""
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            return digest[7:]
+        with tempfile.TemporaryDirectory(prefix="agy-release-verify-") as temporary:
+            self.run("download", tag, "--pattern", asset["name"], "--dir", temporary)
+            return sha256_file(Path(temporary) / asset["name"])
+
+    def publish(self, tag, prerelease):
+        self.run("edit", tag, "--draft=false", "--prerelease=" + str(prerelease).lower())
+
+
+def verify_assets(github, tag, remote, paths):
+    assets = remote.get("assets", [])
+    expected = {path.name: path for path in paths}
+    if (len(assets) != len(expected)
+            or {asset.get("name") for asset in assets} != set(expected)):
+        raise RuntimeError("Remote release has missing, duplicated or unexpected assets")
+    for asset in assets:
+        path = expected[asset["name"]]
+        if (asset.get("state") != "uploaded" or asset.get("size") != path.stat().st_size
+                or github.asset_sha256(tag, asset) != sha256_file(path)):
+            raise RuntimeError("Remote release asset checksum differs: " + path.name)
+
+
+def publish(directory, version, tag, commit, github):
+    values = parse_version(version)
+    if not tag:
+        raise ValueError("Publishing requires an existing v-prefixed tag")
+    paths = assemble(directory, values["version"], tag, commit)
+    if github.tag_commit(tag) != commit:
+        raise RuntimeError("Remote tag moved or does not point to the built commit")
+    remote = github.release(tag)
+    if remote and not remote["draft"]:
+        verify_assets(github, tag, remote, paths)
+        print("Published release already matches; no assets were changed")
+        return
+    if remote and any(asset.get("name") not in {path.name for path in paths}
+                      for asset in remote.get("assets", [])):
+        raise RuntimeError("Existing draft has unrelated assets; nothing was changed")
+    manifest = json.loads((PROJECT_ROOT / "scripts/release-inputs.json").read_text(encoding="utf-8"))
+    notes = Path(directory) / "release-notes.md"
+    notes.write_text(
+        f'# AGY Lab {values["version"]}\n\n'
+        f'Commit: {commit}\n\n'
+        f'Based on Antigravity {manifest["antigravity_version"]} and Electron {manifest["electron_version"]}.\n\n'
+        '- Windows x64: run the setup EXE; installation is per user. The installer is not certificate-signed.\n'
+        '- Ubuntu 22.04 / 24.04 / 26.04 amd64: install the DEB with sudo apt install ./agy-lab-*.deb.\n'
+        '- macOS Apple Silicon: drag the application from the DMG to Applications. Ad-hoc signed; not notarized.\n\n'
+        'Upgrades and uninstallers preserve user settings, sessions and credentials. '
+        'Exit Lab before upgrading. Review the OS publisher/Gatekeeper prompts before opening.\n\n'
+        'Validate the downloaded package against SHA256SUMS.txt; build-info.json records the exact provenance.\n'
+        'CI validates packaging and unauthenticated startup; real-account sign-in is not claimed by this release.\n',
+        encoding="utf-8")
+    if remote:
+        github.update_draft(tag, notes, values["prerelease"])
+    else:
+        github.create_draft(tag, notes, values["prerelease"])
+    github.upload(tag, paths)
+    remote = github.release(tag)
+    if not remote or not remote["draft"]:
+        raise RuntimeError("Expected a draft release before publication")
+    verify_assets(github, tag, remote, paths)
+    if github.tag_commit(tag) != commit:
+        raise RuntimeError("Remote tag moved during upload; release remains a draft")
+    github.publish(tag, values["prerelease"])
+    remote = github.release(tag)
+    if not remote or remote["draft"]:
+        raise RuntimeError("Release did not become public")
+    verify_assets(github, tag, remote, paths)
+    print("Published verified release " + tag)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--tag")
+    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
+    parser.add_argument("--publish", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.publish:
+            publish(args.directory, args.version, args.tag, args.commit, GitHub(args.repository))
+        else:
+            for path in assemble(args.directory, args.version, args.tag, args.commit):
+                print(path)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()
