@@ -1,0 +1,2 @@
+# Patch bytes must match the LF addon checkout and provenance hash on every OS.
+plugins/*.patch text eol=lf

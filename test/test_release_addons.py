@@ -75,3 +75,18 @@ class AddonCheckoutTest(unittest.TestCase):
                       {'antigravity-zh': '0' * 40, 'agy-context-speed': 'b' * 40}]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_addon_revisions(value)
+
+    def test_lab_patch_stays_lf_when_windows_checkout_converts_other_files_to_crlf(self):
+        attributes = Path(__file__).resolve().parents[1] / '.gitattributes'
+        rules = attributes.read_text() if attributes.exists() else ''
+        patch_text = self.patch_file.read_text()
+        root = self.repository('release-rules', {'.gitattributes': rules,
+            'plugins/fixture.patch': patch_text, 'plain.txt': 'ordinary text\n'})
+        (root / 'plain.txt').unlink()
+        (root / 'plugins/fixture.patch').unlink()
+        self.git(root, '-c', 'core.autocrlf=true', 'checkout-index', '--force', '--all')
+        self.assertIn(b'\r\n', (root / 'plain.txt').read_bytes())
+        checked_out = root / 'plugins/fixture.patch'
+        self.assertEqual(checked_out.read_bytes(), patch_text.encode())
+        subprocess.run(['git', 'apply', '--check', str(checked_out)], cwd=self.context,
+                       check=True, capture_output=True, text=True)
