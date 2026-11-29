@@ -114,8 +114,16 @@ function Close-TestApplication {
 }
 function Invoke-Uninstall([string]$Step, [bool]$ExpectSuccess = $true) {
     $env:AGY_LAB_INSTALL_LOG = Join-Path $Logs ($Step + '.log')
-    $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait
+    $arguments = '/S'
+    if (-not $ExpectSuccess) {
+        # NSIS normally exits its launcher after starting a temporary copy.
+        # For refusal checks, keep the real uninstaller in place so its exit
+        # code is observed. _?= must be last and unquoted, including spaces.
+        $arguments += ' _?=' + $installDir
+    }
+    $process = Start-Process -FilePath $uninstaller -ArgumentList $arguments -PassThru -Wait
     $process.Refresh()
+    Write-Host "$Step uninstaller exit code: $($process.ExitCode)"
     if (-not $ExpectSuccess) {
         Assert ($process.ExitCode -ne 0) 'Uninstaller did not report refusal while the application was running.'
         Assert (Test-Path -LiteralPath $owner -PathType Leaf) 'Refused uninstall changed installation ownership.'
