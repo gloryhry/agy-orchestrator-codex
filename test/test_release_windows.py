@@ -35,7 +35,7 @@ class WindowsPackageTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.app = self.root / "built application"
         self.app.mkdir()
         fixture(self.app)
@@ -300,7 +300,7 @@ class WindowsSourceMappingTest(unittest.TestCase):
 class RealWindowsCompilerTest(unittest.TestCase):
     def test_maintenance_verifies_payload_without_the_hash_cmdlet(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             install = root / "Programs" / "AGY Lab"
             install.mkdir(parents=True)
             (install / "verified.bin").write_bytes(b"abc")
