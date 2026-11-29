@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from package_linux import APP_ID, TEMPLATES, desktop_entry, package_linux
-from verify_linux import verify_linux
+from verify_linux import protocol_evidence, verify_linux
 
 
 class FixtureTest(unittest.TestCase):
@@ -198,6 +198,16 @@ class LinuxMaintainerScriptsTest(FixtureTest):
 
 
 class LinuxVerificationSafetyTest(unittest.TestCase):
+    def test_deep_link_receipt_survives_electron_argv_rewrite_and_preserves_encoding(self):
+        uri = 'agy-lab://release-verification/?value=a%20b&literal=%25&state=not-an-auth-session'
+        actual = f'03:54:30.952 › Launched with deep link: {uri}\n'
+        self.assertEqual(protocol_evidence(uri, [b'agy-lab-bin'], actual), 'application-deep-link-log')
+        self.assertEqual(protocol_evidence(uri, [b'/opt/agy-lab/agy-lab-bin', uri.encode()], ''), 'process-arguments')
+        for changed in (uri.replace('%20', ' '), uri.replace('%25', '%'),
+                        uri.split('&state=')[0], uri + '&extra=unexpected'):
+            with self.subTest(received=changed):
+                self.assertIsNone(protocol_evidence(uri, [b'agy-lab-bin'], actual.replace(uri, changed)))
+
     def test_refuses_root_before_any_package_or_system_operation(self):
         with patch('verify_linux.os.geteuid', return_value=0), patch('verify_linux.subprocess.run') as run:
             with self.assertRaisesRegex(RuntimeError, 'non-root'):

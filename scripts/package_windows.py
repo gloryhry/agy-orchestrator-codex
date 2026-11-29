@@ -43,6 +43,17 @@ $transcribing = $false
 function FullPath([string]$Value) {
     return [IO.Path]::GetFullPath($Value).TrimEnd('\')
 }
+function Get-Sha256([string]$Path) {
+    # A Windows PowerShell child can inherit a PowerShell 7 PSModulePath that
+    # does not expose Get-FileHash. Hash the stream without a module dependency.
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $algorithm = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+        } finally { $algorithm.Dispose() }
+    } finally { $stream.Dispose() }
+}
 function Check-Path([string]$Relative) {
     if (-not $Relative -or [IO.Path]::IsPathRooted($Relative) -or $Relative.Contains('\')) {
         throw "Unsafe owned path: $Relative"
@@ -113,7 +124,7 @@ function Read-Owner {
     foreach ($entry in @($state.files)) {
         $path = Check-Path $entry.path
         if ([IO.Directory]::Exists($path)) { throw "Owned file was replaced by a directory: $path" }
-        if ([IO.File]::Exists($path) -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $entry.sha256) {
+        if ([IO.File]::Exists($path) -and (Get-Sha256 $path) -ine $entry.sha256) {
             throw "Installed file was modified; preserve it before continuing: $path"
         }
     }
@@ -258,17 +269,17 @@ try {
         foreach ($entry in @($incoming.files)) {
             $path = Check-Path $entry.path
             if (-not [IO.File]::Exists($path) -or
-                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $entry.sha256) {
+                (Get-Sha256 $path) -ine $entry.sha256) {
                 throw "Installed payload verification failed: $path"
             }
         }
         Set-ShortcutAppId
         $files = @($incoming.files)
         foreach ($name in $managedNames) {
-            $files += [pscustomobject]@{ path = $name; sha256 = (Get-FileHash -LiteralPath (Join-Path $InstallDir $name) -Algorithm SHA256).Hash.ToLowerInvariant() }
+            $files += [pscustomobject]@{ path = $name; sha256 = (Get-Sha256 (Join-Path $InstallDir $name)) }
         }
         $state = [ordered]@{ schema = 1; id = $appId; version = $incoming.version; installDir = $InstallDir;
-            files = $files; shortcut = $shortcut; shortcutSha256 = (Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash.ToLowerInvariant() }
+            files = $files; shortcut = $shortcut; shortcutSha256 = (Get-Sha256 $shortcut) }
         $temporary = Join-Path $InstallDir ($ownerName + '.new')
         $state | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporary -Encoding UTF8
         Move-Item -LiteralPath $temporary -Destination (Join-Path $InstallDir $ownerName) -Force

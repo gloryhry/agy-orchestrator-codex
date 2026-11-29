@@ -298,6 +298,46 @@ class WindowsSourceMappingTest(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Real NSIS/PE metadata acceptance requires Windows")
 class RealWindowsCompilerTest(unittest.TestCase):
+    def test_maintenance_verifies_payload_without_the_hash_cmdlet(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "Programs" / "AGY Lab"
+            install.mkdir(parents=True)
+            (install / "verified.bin").write_bytes(b"abc")
+            (install / "modified.bin").write_bytes(b"modified after packaging")
+            # Known SHA-256 of b"abc": the first file must pass before the
+            # second file proves that the ownership guard still fails closed.
+            digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            payload = {"schema": 1, "id": "com.local.agy-lab", "version": "1.2.3",
+                       "files": [{"path": name, "sha256": digest}
+                                 for name in ("verified.bin", "modified.bin")]}
+            (install / ".agy-lab-payload.json").write_text(json.dumps(payload), encoding="utf-8")
+            helper = root / "maintenance.ps1"
+            helper.write_text(MAINTENANCE, encoding="utf-8-sig")
+            command = r"""
+$ErrorActionPreference = 'Stop'
+# Never run this isolated helper check against an existing installation's
+# registrations. It writes only into the temporary LOCALAPPDATA below.
+foreach ($path in @('Software\Microsoft\Windows\CurrentVersion\Uninstall\com.local.agy-lab', 'Software\Classes\agy-lab')) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path)
+    if ($null -ne $key) { $key.Dispose(); exit 77 }
+}
+function Get-FileHash { throw 'Get-FileHash is unavailable in the installer host.' }
+& $env:AGY_TEST_HELPER -Action Commit -InstallDir $env:AGY_TEST_INSTALL
+exit $LASTEXITCODE
+"""
+            completed = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                                       env={**os.environ, "LOCALAPPDATA": str(root),
+                                            "AGY_TEST_HELPER": str(helper), "AGY_TEST_INSTALL": str(install),
+                                            "AGY_LAB_INSTALL_LOG": str(root / "maintenance.log")},
+                                       capture_output=True, text=True)
+            if completed.returncode == 77:
+                self.skipTest("An existing AGY Lab registration must be preserved")
+            self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+            self.assertIn("Installed payload verification failed: " + str(install / "modified.bin"), completed.stdout)
+            self.assertNotIn("Get-FileHash is unavailable", completed.stdout)
+            self.assertFalse((install / ".agy-lab-owner.json").exists())
+
     def test_native_powershell_scripts_parse(self):
         with tempfile.TemporaryDirectory() as temporary:
             helper = Path(temporary) / "maintenance.ps1"

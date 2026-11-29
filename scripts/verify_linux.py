@@ -106,6 +106,21 @@ def stop_smoke_processes(token):
             time.sleep(1)
 
 
+def protocol_evidence(uri, arguments, application_log):
+    """Require the complete URI at process entry or the app's deep-link handler.
+
+    Electron can rewrite the browser process title/argv before its first mapped
+    window. The application receipt is still available after that rewrite.
+    """
+    marker = 'Launched with deep link: '
+    if any(marker in line and line.split(marker, 1)[1].strip() == uri
+           for line in application_log.splitlines()):
+        return 'application-deep-link-log'
+    if uri.encode() in arguments:
+        return 'process-arguments'
+    return None
+
+
 def smoke_child(logs, home):
     """Run inside a fresh Xvfb/D-Bus session, as the ordinary runner user."""
     if os.geteuid() == 0:
@@ -124,6 +139,7 @@ def smoke_child(logs, home):
         process = subprocess.Popen(['gio', 'launch', str(DESKTOP), uri],
                                    env=env, stdout=stream, stderr=subprocess.STDOUT)
         found = None
+        candidate = None
         try:
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
@@ -142,17 +158,22 @@ def smoke_child(logs, home):
                         continue
                     name = subprocess.run(['xdotool', 'getwindowname', window], text=True, capture_output=True)
                     arguments = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+                    candidate = {'window': window, 'pid': pid, 'title': name.stdout.strip(), 'executable': executable,
+                                 'arguments': [value.decode(errors='replace') for value in arguments if value]}
+                    (logs / 'protocol-observation.json').write_text(json.dumps(candidate, indent=2) + '\n')
                     if b'--no-sandbox' in arguments:
                         raise RuntimeError('The application was launched without the Chromium sandbox')
-                    if uri.encode() not in arguments:
-                        raise RuntimeError('The installed desktop entry did not pass the complete protocol URI')
-                    found = {'window': window, 'pid': pid, 'title': name.stdout.strip(), 'executable': executable,
-                             'arguments': [value.decode(errors='replace') for value in arguments if value]}
+                    evidence = protocol_evidence(uri, arguments, (logs / 'application.log').read_text())
+                    if not evidence:
+                        continue
+                    found = {**candidate, 'protocol_evidence': evidence}
                     break
                 if found:
                     break
                 time.sleep(0.5)
             if not found:
+                if candidate:
+                    raise RuntimeError('Visible installed window has no complete protocol receipt; see protocol-observation.json')
                 raise RuntimeError('No visible installed application window appeared within 60 seconds')
             time.sleep(5)
             os.kill(found['pid'], 0)
