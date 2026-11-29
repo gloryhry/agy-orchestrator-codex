@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 from bundle_base import (
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, find_asar,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, bundle_context_speed, find_asar,
     install_lab, run, sha256_file, verified_electron_archive,
 )
 from bundle_context import patch_context_cap
@@ -202,7 +202,12 @@ def read_app_version(app_root):
     return package.get("version")
 
 
-def build(source, archive, checksums, output, installer=None, zh_project=None, wsl_server=None):
+def build(source, archive, checksums, output, installer=None, zh_project=None, wsl_server=None,
+          context_speed_project=None, edition='basic'):
+    if edition not in ('basic', 'enhanced'):
+        raise ValueError('edition must be basic or enhanced')
+    if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
+        raise ValueError('enhanced Windows builds require Chinese UI and context-speed sources')
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
@@ -261,7 +266,7 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
         (resources / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
 
-        install_lab(app_root, PROJECT_ROOT / "lab")
+        install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None, context_speed=context_speed_project is not None)
         if wsl_server is not None:
             bundle_wsl_server(wsl_server, version, resources, app_root)
         package_file = app_root / "package.json"
@@ -275,6 +280,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
         renderer_source = patch_renderer(server)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
+        if context_speed_project is not None:
+            bundle_context_speed(context_speed_project, app_root)
         strip_pe_signature(server)
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
         staged.rename(output)
@@ -293,6 +300,8 @@ def main():
         help="optional official Antigravity Windows installer whose Google LLC signature is also verified",
     )
     parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
+    parser.add_argument("--context-speed", type=Path, help="patched agy-context-speed checkout for enhanced builds")
+    parser.add_argument("--edition", choices=("basic", "enhanced"), default="basic")
     parser.add_argument(
         "--wsl-server", type=Path,
         help="official Linux x64 language server of the same version; enables WSL workspaces",
@@ -306,6 +315,8 @@ def main():
         arguments.installer,
         arguments.zh,
         arguments.wsl_server,
+        arguments.context_speed,
+        arguments.edition,
     )
 
 

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
-from release_common import parse_version, sha256_file
+from release_common import package_filename, parse_version, sha256_file
 
 
 APP_ID = "com.local.agy-lab"
@@ -450,7 +450,9 @@ def _compiler_source_root(app):
         yield app
 
 
-def package_windows(app: Path, version: str, output: Path, makensis: Path | None = None) -> Path:
+def package_windows(app: Path, version: str, output: Path, makensis: Path | None = None, edition='basic') -> Path:
+    if edition not in ('basic', 'enhanced'):
+        raise ValueError('edition must be basic or enhanced')
     info = parse_version(version)
     app = Path(app)
     files = payload_inventory(app)
@@ -459,14 +461,15 @@ def package_windows(app: Path, version: str, output: Path, makensis: Path | None
     if output == app or output.is_relative_to(app):
         raise ValueError("Installer output must be outside the application payload")
     output.mkdir(parents=True, exist_ok=True)
-    destination = output / f"agy-lab-{info['version']}-windows-x64-setup.exe"
+    destination = output / package_filename('windows', info['version'], edition)
     if destination.exists():
         raise FileExistsError(f"Installer output already exists: {destination}")
     compiler = find_makensis(makensis)
     with tempfile.TemporaryDirectory(prefix=".agy-nsis-", dir=output) as temporary, _compiler_source_root(app) as source_root:
         scratch = Path(temporary)
         manifest = scratch / "payload.json"
-        manifest.write_text(json.dumps({"schema": 1, "id": APP_ID, "version": info["version"], "files": files}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        manifest.write_text(json.dumps({"schema": 1, "id": APP_ID, "version": info["version"],
+                                        "edition": edition, "files": files}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         helper = scratch / "maintenance.ps1"
         helper.write_text(MAINTENANCE, encoding="utf-8-sig")
         payload = scratch / "payload.nsh"
@@ -527,6 +530,7 @@ def main():
     parser.add_argument("--version")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--makensis", type=Path)
+    parser.add_argument("--edition", choices=("basic", "enhanced"), default="basic")
     parser.add_argument("--upgrade-fixture", action="store_true", help="compile a synthetic old installer for CI upgrade acceptance; never launch its dummy payload")
     args = parser.parse_args()
     if args.upgrade_fixture:
@@ -536,7 +540,7 @@ def main():
     else:
         if args.app is None or args.version is None:
             parser.error("--app and --version are required unless --upgrade-fixture is used")
-        print(package_windows(args.app, args.version, args.output, args.makensis))
+        print(package_windows(args.app, args.version, args.output, args.makensis, args.edition))
 
 
 if __name__ == "__main__":

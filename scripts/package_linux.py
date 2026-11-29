@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from release_common import parse_version
+from release_common import package_filename, parse_version
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,13 +26,15 @@ DEPENDENCIES = (
 )
 
 
-def validate_app(app):
+def validate_app(app, edition='basic'):
     app = app.resolve(strict=True)
     if not app.is_dir():
         raise ValueError('Expected a built Linux app directory')
     metadata = json.loads((app / '.agy-lab-build.json').read_text())
     if (metadata.get('id'), metadata.get('platform'), metadata.get('arch')) != (APP_ID, 'linux', 'x64'):
         raise ValueError('Expected a verified Linux x64 Lab build')
+    if metadata.get('edition', 'basic') != edition:
+        raise ValueError(f'Expected a verified Linux {edition} Lab build')
     if (app / '.agy-lab-install.json').exists():
         raise ValueError('Package a clean build, not a user-managed installation')
     for name in ('agy-lab', 'agy-lab-bin', 'resources/bin/language_server', 'resources/app.asar', 'icon.png'):
@@ -60,14 +62,16 @@ def desktop_entry():
     )
 
 
-def package_linux(app: Path, version: str, output: Path) -> Path:
+def package_linux(app: Path, version: str, output: Path, edition='basic') -> Path:
+    if edition not in ('basic', 'enhanced'):
+        raise ValueError('edition must be basic or enhanced')
     parsed = parse_version(version)
-    app = validate_app(app)
+    app = validate_app(app, edition)
     output = output.resolve()
     if output == app or output.is_relative_to(app):
         raise ValueError('Package output must be outside the app directory')
     output.mkdir(parents=True, exist_ok=True)
-    artifact = output / f'agy-lab-{parsed["version"]}-linux-amd64.deb'
+    artifact = output / package_filename('linux', parsed['version'], edition)
     if artifact.exists() or artifact.is_symlink():
         raise FileExistsError(f'Refusing to overwrite {artifact}')
     if not shutil.which('dpkg-deb'):
@@ -127,9 +131,10 @@ def main():
     parser.add_argument('--app', required=True, type=Path)
     parser.add_argument('--version', required=True)
     parser.add_argument('--output', type=Path, default=ROOT / 'dist/release')
+    parser.add_argument('--edition', choices=('basic', 'enhanced'), default='basic')
     args = parser.parse_args()
     try:
-        print(package_linux(args.app, args.version, args.output))
+        print(package_linux(args.app, args.version, args.output, args.edition))
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

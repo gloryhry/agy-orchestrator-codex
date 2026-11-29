@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import plistlib
+import re
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,7 @@ from platform_windows import identify_verified_source as identify_windows_source
 
 
 MANIFEST_PATH = Path(__file__).with_name('release-inputs.json')
+ADDON_PATCH = Path(__file__).parents[1] / 'plugins' / 'agy-context-speed.lab.patch'
 
 
 def load_manifest():
@@ -278,13 +280,86 @@ def prepare_inputs(platform_key, directory):
         raise
 
 
+ADDON_KEYS = ('antigravity-zh', 'agy-context-speed')
+
+
+def addon_sources():
+    addons = load_manifest()['addons']
+    return dict(zip(ADDON_KEYS, (addons['antigravity_zh_url'], addons['context_speed_url'])))
+
+
+def validate_addon_revisions(revisions):
+    if (not isinstance(revisions, dict) or set(revisions) != set(ADDON_KEYS)
+            or any(not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{40}', value)
+                   or value == '0' * 40 for value in revisions.values())):
+        raise ValueError('Expected exact antigravity-zh and agy-context-speed commit SHAs')
+    return revisions
+
+
+def resolve_addon_revisions():
+    """Resolve latest default branches once per workflow, shared by all platforms."""
+    revisions = {}
+    for name, url in addon_sources().items():
+        result = subprocess.check_output(['git', 'ls-remote', '--exit-code', url, 'HEAD'],
+                                         text=True, timeout=90).splitlines()
+        if len(result) != 1:
+            raise RuntimeError(f'Expected one default-branch HEAD for {name}')
+        revisions[name] = result[0].split()[0]
+    return validate_addon_revisions(revisions)
+
+
+def _git_checkout(url, destination, revision):
+    destination = Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError(f'Addon checkout destination already exists: {destination}')
+    destination.mkdir(parents=True)
+    subprocess.run(['git', 'init', '--quiet', str(destination)], check=True)
+    subprocess.run(['git', 'fetch', '--quiet', '--depth=1', url, revision], cwd=destination,
+                   check=True, timeout=180)
+    # Do not let runner autocrlf settings change patch anchors or shipped bytes.
+    subprocess.run(['git', '-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', 'FETCH_HEAD'],
+                   cwd=destination, check=True, timeout=90)
+    actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=destination, text=True).strip()
+    if actual != revision:
+        raise RuntimeError('Addon checkout differs from the resolved default-branch commit')
+
+
+def prepare_addons(directory, revisions=None):
+    """Fetch the current run's addon revisions and apply the Lab patch strictly."""
+    revisions = validate_addon_revisions(revisions) if revisions is not None else resolve_addon_revisions()
+    directory = Path(directory).resolve()
+    for name, url in addon_sources().items():
+        _git_checkout(url, directory / name, revisions[name])
+    zh, context = directory / 'antigravity-zh', directory / 'agy-context-speed'
+    subprocess.run(['git', 'apply', '--check', str(ADDON_PATCH)], cwd=context, check=True)
+    subprocess.run(['git', 'apply', str(ADDON_PATCH)], cwd=context, check=True)
+    for path in (zh / 'src' / 'ui-compatibility.mjs', zh / 'src' / 'runtime-script.mjs',
+                 zh / 'src' / 'app-page.mjs', zh / 'LICENSE', context / 'plugin.json',
+                 context / 'README.md', context / 'sidecars/monitor/sidecar.json'):
+        if not path.is_file() or path.is_symlink():
+            raise RuntimeError(f'Addon checkout is missing a safe required path: {path}')
+    return {'zh_project': str(zh), 'context_speed_project': str(context), 'commits': revisions,
+            'context_speed_patch_sha256': sha256_file(ADDON_PATCH)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--platform', required=True, choices=['windows', 'linux', 'macos'])
-    parser.add_argument('--output', required=True, type=Path, help='download cache and fresh source directory')
+    parser.add_argument('--platform', choices=['windows', 'linux', 'macos'])
+    parser.add_argument('--output', type=Path, help='download cache and fresh source directory')
+    parser.add_argument('--resolve-addons', action='store_true')
+    parser.add_argument('--github-output', type=Path)
     args = parser.parse_args()
     try:
-        print(json.dumps(prepare_inputs(args.platform, args.output), indent=2))
+        if args.resolve_addons:
+            revisions = resolve_addon_revisions()
+            if args.github_output:
+                with args.github_output.open('a', encoding='utf-8') as stream:
+                    stream.write('revisions=' + json.dumps(revisions, separators=(',', ':')) + '\n')
+            print(json.dumps(revisions))
+        else:
+            if args.platform is None or args.output is None:
+                parser.error('--platform and --output are required to prepare native inputs')
+            print(json.dumps(prepare_inputs(args.platform, args.output), indent=2))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f'{error}\n')
 

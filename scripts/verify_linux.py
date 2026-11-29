@@ -16,6 +16,7 @@ import time
 import uuid
 
 from release_common import parse_version, sha256_file
+from verify_features import verify_payload, verify_profile
 
 
 PACKAGE = 'agy-lab'
@@ -121,7 +122,7 @@ def protocol_evidence(uri, arguments, application_log):
     return None
 
 
-def smoke_child(logs, home):
+def smoke_child(logs, home, edition='basic', expected_enabled=True):
     """Run inside a fresh Xvfb/D-Bus session, as the ordinary runner user."""
     if os.geteuid() == 0:
         raise RuntimeError('The GUI smoke test must run as a non-root desktop user')
@@ -177,6 +178,7 @@ def smoke_child(logs, home):
                 raise RuntimeError('No visible installed application window appeared within 60 seconds')
             time.sleep(5)
             os.kill(found['pid'], 0)
+            verify_profile(home / '.config/AGY Lab', edition, expected_enabled)
             result = {'uid': os.geteuid(), 'fresh_user_profile': str(home), 'visible_window': found,
                       'protocol_uri': uri, 'protocol_argument_preserved': True,
                       'sandbox_disabled': False, 'real_login_tested': False}
@@ -190,7 +192,7 @@ def smoke_child(logs, home):
                 process.wait()
 
 
-def verify_linux(package, version, logs):
+def verify_linux(package, version, logs, edition='basic', alternate=None):
     if os.geteuid() == 0:
         raise RuntimeError('Use a non-root account with passwordless sudo on a disposable native Ubuntu runner')
     release = platform.freedesktop_os_release()
@@ -213,6 +215,9 @@ def verify_linux(package, version, logs):
     fields = dict(line.split(': ', 1) for line in info.splitlines() if ': ' in line)
     if fields != {'Package': PACKAGE, 'Version': expected, 'Architecture': 'amd64'}:
         raise RuntimeError(f'Unexpected DEB metadata: {fields}')
+    if alternate is not None and edition != 'basic':
+        raise ValueError('Round-trip replacement starts from the basic edition')
+    alternate = Path(alternate).resolve(strict=True) if alternate else None
     if installed_version(commands) is not None:
         raise RuntimeError('Refusing to replace an existing agy-lab installation during acceptance')
     for path in (Path('/opt/agy-lab'), Path('/usr/bin/agy-lab'), DESKTOP, PROFILE):
@@ -225,7 +230,7 @@ def verify_linux(package, version, logs):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('synthetic acceptance data; contains no account credentials\n')
     sentinels = {path: sha256_file(path) for path in sentinel_files}
-    summary = {'package': str(package), 'sha256': sha256_file(package), 'version': expected,
+    summary = {'package': str(package), 'sha256': sha256_file(package), 'version': expected, 'edition': edition,
                'uid': os.geteuid(), 'ubuntu': release['VERSION_ID'], 'native_container_detected': False,
                'checks': [], 'real_login_tested': False,
                'real_keyring_credentials_tested': False}
@@ -269,10 +274,38 @@ def verify_linux(package, version, logs):
                 raise RuntimeError(f'Missing a dynamic library for {binary}')
         summary['apparmor'] = apparmor_state(commands)
         summary['checks'].append('desktop-file-dynamic-libraries-and-apparmor')
-        commands.run(['xvfb-run', '-a', '-s', '-screen 0 1280x900x24', 'dbus-run-session',
-                      sys.executable, str(Path(__file__).resolve()), '--smoke-child',
-                      '--logs', str(logs), '--home', str(home)])
+
+        def smoke(current_edition, name, enabled=True):
+            verify_payload(Path('/opt/agy-lab'), current_edition)
+            smoke_logs = logs / name
+            smoke_logs.mkdir()
+            command = ['xvfb-run', '-a', '-s', '-screen 0 1280x900x24', 'dbus-run-session',
+                       sys.executable, str(Path(__file__).resolve()), '--smoke-child',
+                       '--edition', current_edition, '--logs', str(smoke_logs), '--home', str(home)]
+            if not enabled:
+                command.append('--expect-disabled')
+            commands.run(command)
+            assert_preserved(sentinels)
+
+        smoke(edition, 'startup')
         summary['checks'].append('non-root-fresh-profile-window-and-real-desktop-protocol-argument')
+        if alternate:
+            apt(commands, 'install', '--reinstall', '--no-install-recommends', str(alternate))
+            smoke('enhanced', 'switch-to-enhanced')
+            config_file = home / '.config/AGY Lab/gemini/config/config.json'
+            config = json.loads(config_file.read_text())
+            config['sidecars']['agy-context-speed/monitor']['enabled'] = False
+            config_file.write_text(json.dumps(config) + '\n')
+            plugin = home / '.config/AGY Lab/gemini/config/plugins/agy-context-speed'
+            (plugin / 'user-added.sentinel').write_text('Retain user plugin changes across editions\n')
+            for path in [config_file, *(path for path in plugin.rglob('*') if path.is_file())]:
+                sentinels[path] = sha256_file(path)
+            smoke('enhanced', 'enhanced-disabled', enabled=False)
+            apt(commands, 'install', '--reinstall', '--no-install-recommends', str(package))
+            smoke('basic', 'switch-back-to-basic')
+            if installed_version(commands) != expected:
+                raise RuntimeError('Edition replacement changed the package version')
+            summary['checks'].append('basic-enhanced-basic-replacement-retains-plugin-files-and-disabled-setting')
     except Exception as error:
         failure = error
     finally:
@@ -306,6 +339,9 @@ def main():
     parser.add_argument('--package', type=Path)
     parser.add_argument('--version')
     parser.add_argument('--logs', required=True, type=Path)
+    parser.add_argument('--edition', choices=('basic', 'enhanced'), default='basic')
+    parser.add_argument('--alternate-package', type=Path)
+    parser.add_argument('--expect-disabled', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--smoke-child', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--home', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -313,11 +349,12 @@ def main():
         if args.smoke_child:
             if args.home is None:
                 parser.error('--home is required for the internal GUI smoke check')
-            smoke_child(args.logs.resolve(), args.home.resolve())
+            smoke_child(args.logs.resolve(), args.home.resolve(), args.edition, not args.expect_disabled)
         else:
             if args.package is None or args.version is None:
                 parser.error('--package and --version are required')
-            print(json.dumps(verify_linux(args.package, args.version, args.logs), indent=2))
+            print(json.dumps(verify_linux(args.package, args.version, args.logs, args.edition,
+                                         args.alternate_package), indent=2))
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

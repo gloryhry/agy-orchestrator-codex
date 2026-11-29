@@ -2,6 +2,7 @@
 """Shared steps for building the isolated AGY Lab app."""
 
 import hashlib
+import json
 import plistlib
 import re
 import shutil
@@ -58,6 +59,31 @@ def bundle_chinese(project, renderer_source, scratch, app_root):
     renderer.write_text(renderer_source, encoding="utf-8")
     run("node", PROJECT_ROOT / "scripts" / "zh_bundle.mjs", project, renderer,
         app_root / "dist" / "lab" / "zh-runtime.js")
+    shutil.copy2(project / 'LICENSE', app_root / 'dist' / 'lab' / 'antigravity-zh-LICENSE.txt')
+
+
+def bundle_context_speed(project, app_root):
+    """Copy the patched context panel payload into an enhanced Lab build."""
+    project = Path(project).resolve(strict=True)
+    payload = app_root / "dist" / "lab" / "context-speed-payload"
+    payload.mkdir(parents=True, exist_ok=False)
+    required = [project / "plugin.json", project / "README.md", project / "sidecars"]
+    if not all(path.exists() and not path.is_symlink() for path in required):
+        raise RuntimeError("The context-speed checkout is missing its plugin payload")
+    plugin = json.loads((project / 'plugin.json').read_text(encoding='utf-8'))
+    sidecar = json.loads((project / 'sidecars/monitor/sidecar.json').read_text(encoding='utf-8'))
+    if (plugin.get('name') != 'agy-context-speed' or sidecar.get('command') != 'node'
+            or not isinstance(sidecar.get('args'), list) or 'main.mjs' not in sidecar['args']):
+        raise RuntimeError('Unsupported Context & Speed plugin identity or startup command')
+    for entry in (project / 'sidecars').rglob('*'):
+        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+            raise RuntimeError(f'Unsupported context-speed payload entry: {entry}')
+    shutil.copy2(project / "plugin.json", payload / "plugin.json")
+    shutil.copy2(project / "README.md", payload / "README.md")
+    shutil.copytree(project / "sidecars", payload / "sidecars", symlinks=False)
+    shutil.copy2(PROJECT_ROOT / 'lab/context-speed-bootstrap.mjs', payload / 'sidecars/monitor/lab-bootstrap.mjs')
+    if (project / 'LICENSE').is_file():
+        shutil.copy2(project / 'LICENSE', payload / 'LICENSE')
 
 
 def find_asar():
@@ -285,10 +311,25 @@ def patch_updater(app_root):
     update_file(path, transform)
 
 
-def install_lab(app_root, lab_dir):
+def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False):
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
-    shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False)
+    excluded = ([] if chinese else ['zh.cjs', 'zh-runtime.js'])
+    # The sidecar bootstrap is copied into the payload, not the Electron module directory.
+    excluded.append('context-speed-bootstrap.mjs')
+    if not context_speed:
+        excluded += ['context-speed.cjs', 'context-speed-payload']
+    shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
+                    ignore=shutil.ignore_patterns(*excluded))
+    hooks = []
+    if chinese:
+        hooks.append("require('./zh.cjs').enableChinese(app, session);")
+    if context_speed:
+        hooks.append("try { require('./context-speed.cjs').install(app); }\n"
+                     "catch (error) { console.error('[agy-lab] Context & Speed setup failed:', error.message); }")
+    update_file(app_root / 'dist/lab/main.cjs', lambda source: replace_once(
+        source, '// Optional build features are initialized here before the language server starts.',
+        '\n'.join(hooks), 'optional Lab features'))
     patch_main(app_root)
     patch_paths(app_root)
     patch_language_server(app_root)

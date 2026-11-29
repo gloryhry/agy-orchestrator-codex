@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Package,
     [Parameter(Mandatory = $true)][string]$Version,
+    [ValidateSet('basic', 'enhanced')][string]$Edition = 'basic',
+    [string]$AlternatePackage,
     [Parameter(Mandatory = $true)][string]$Logs
 )
 $ErrorActionPreference = 'Stop'
@@ -52,15 +54,21 @@ function Invoke-Setup([string]$Step, [bool]$ExpectSuccess = $true, [string]$Inst
     if ($ExpectSuccess) { Assert ($process.ExitCode -eq 0) "$Step installer failed; see maintenance log." }
     else { Assert ($process.ExitCode -ne 0) "$Step unexpectedly replaced a protected installation." }
 }
-function Check-Installed([string]$ExpectedVersion = $Version, [string]$LogPrefix = 'installed') {
+function Check-Installed([string]$ExpectedVersion = $Version, [string]$LogPrefix = 'installed', [string]$ExpectedEdition = $Edition) {
     Assert (Test-Path -LiteralPath $executable -PathType Leaf) 'Installed application is missing.'
     Assert (Test-Path -LiteralPath $uninstaller -PathType Leaf) 'Installed uninstaller is missing.'
     $state = Get-Content -LiteralPath $owner -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert ($state.id -ceq 'com.local.agy-lab' -and $state.version -ceq $ExpectedVersion) 'Ownership/version metadata differs.'
+    $payload = Get-Content -LiteralPath (Join-Path $installDir '.agy-lab-payload.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert ($payload.edition -ceq $ExpectedEdition) "Installed package edition differs: expected $ExpectedEdition."
     Assert ($state.installDir -ieq $installDir) 'Installer used an unexpected destination.'
     foreach ($entry in @($state.files)) {
         $path = Join-Path $installDir $entry.path.Replace('/', '\')
         Assert ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ieq $entry.sha256) "Installed file hash differs: $path"
+    }
+    if ($LogPrefix -cne 'synthetic-old') {
+        & python (Join-Path $PSScriptRoot 'verify_features.py') --app $installDir --edition $ExpectedEdition
+        Assert ($LASTEXITCODE -eq 0) 'Installed release feature payload differs.'
     }
     $uninstall = Read-Registration $uninstallKey
     Assert ($null -ne $uninstall -and $uninstall['AGYLabOwner'] -ceq 'com.local.agy-lab') 'HKCU uninstall ownership is missing.'
@@ -111,6 +119,27 @@ function Close-TestApplication {
         }).Count -eq 0
     } 'the smoke-test application and language server to exit' 30
     $script:appProcess = $null
+}
+function Start-TestApplication([string]$Step, [string]$CurrentEdition, [bool]$ExpectDisabled = $false) {
+    $stdout = Join-Path $Logs ($Step + '-stdout.log')
+    $stderr = Join-Path $Logs ($Step + '-stderr.log')
+    $electronLog = Join-Path $Logs ($Step + '-electron.log')
+    $script:appProcess = Start-Process -FilePath $executable -ArgumentList @('--enable-logging=file', ('--log-file="' + $electronLog + '"')) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    Wait-Until {
+        $script:appProcess.Refresh()
+        Assert (-not $script:appProcess.HasExited) 'The application exited before displaying its unauthenticated window.'
+        $script:appProcess.MainWindowHandle -ne [IntPtr]::Zero
+    } 'the unauthenticated application window' 60
+    Start-Sleep -Seconds 8
+    $script:appProcess.Refresh()
+    Assert (-not $script:appProcess.HasExited) 'The application exited during the unauthenticated smoke check.'
+    Write-Host ('Smoke window title: ' + $script:appProcess.MainWindowTitle)
+    $arguments = @('--app', $installDir, '--edition', $CurrentEdition, '--profile', (Join-Path $env:APPDATA 'AGY Lab'))
+    if ($CurrentEdition -eq 'enhanced') {
+        $arguments += $(if ($ExpectDisabled) { '--expect-disabled' } else { '--expect-enabled' })
+    }
+    & python (Join-Path $PSScriptRoot 'verify_features.py') @arguments
+    Assert ($LASTEXITCODE -eq 0) 'Installed feature payload or first-start setup differs.'
 }
 function Invoke-Uninstall([string]$Step, [bool]$ExpectSuccess = $true) {
     $env:AGY_LAB_INSTALL_LOG = Join-Path $Logs ($Step + '.log')
@@ -180,7 +209,7 @@ try {
 
     Invoke-Setup 'install-synthetic-old-version' $true $fixturePackage
     Wait-Until { Test-Path -LiteralPath $owner -PathType Leaf } 'installation ownership commit'
-    Check-Installed $fixtureVersion 'synthetic-old'
+    Check-Installed $fixtureVersion 'synthetic-old' 'basic'
     Check-Sentinels
     $obsoleteOwned = Join-Path $installDir 'resources\upgrade-fixture\obsolete-owned.sentinel'
     Assert (Test-Path -LiteralPath $obsoleteOwned -PathType Leaf) 'Synthetic old installer did not install its obsolete owned file.'
@@ -203,19 +232,7 @@ try {
     Assert ((Get-FileHash -LiteralPath $extra -Algorithm SHA256).Hash -ceq $extraHash) 'Reinstall changed an unknown installation file.'
     Check-Sentinels
 
-    $stdout = Join-Path $Logs 'application-stdout.log'
-    $stderr = Join-Path $Logs 'application-stderr.log'
-    $electronLog = Join-Path $Logs 'electron.log'
-    $script:appProcess = Start-Process -FilePath $executable -ArgumentList @('--enable-logging=file', ('--log-file="' + $electronLog + '"')) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-    Wait-Until {
-        $script:appProcess.Refresh()
-        Assert (-not $script:appProcess.HasExited) 'The application exited before displaying its unauthenticated window.'
-        $script:appProcess.MainWindowHandle -ne [IntPtr]::Zero
-    } 'the unauthenticated application window' 60
-    Start-Sleep -Seconds 8
-    $script:appProcess.Refresh()
-    Assert (-not $script:appProcess.HasExited) 'The application exited during the unauthenticated smoke check.'
-    Write-Host ('Smoke window title: ' + $script:appProcess.MainWindowTitle)
+    Start-TestApplication 'startup' $Edition
     Invoke-Setup 'refuse-running-application' $false
     $script:appProcess.Refresh()
     Assert (-not $script:appProcess.HasExited) 'The installer terminated the running application.'
@@ -223,6 +240,31 @@ try {
     $script:appProcess.Refresh()
     Assert (-not $script:appProcess.HasExited) 'The uninstaller terminated the running application.'
     Close-TestApplication
+
+    if ($AlternatePackage) {
+        Assert ($Edition -ceq 'basic') 'Edition replacement starts from the basic edition.'
+        Invoke-Setup 'switch-to-enhanced' $true $AlternatePackage
+        Check-Installed $Version 'enhanced' 'enhanced'
+        Start-TestApplication 'enhanced-startup' 'enhanced'
+        Close-TestApplication
+        $configFile = Join-Path $env:APPDATA 'AGY Lab\gemini\config\config.json'
+        $config = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $config.sidecars.'agy-context-speed/monitor'.enabled = $false
+        $config | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath $configFile -Encoding UTF8
+        $pluginDirectory = Join-Path $env:APPDATA 'AGY Lab\gemini\config\plugins\agy-context-speed'
+        [IO.File]::WriteAllText((Join-Path $pluginDirectory 'user-added.sentinel'), 'Retain user changes across editions.')
+        foreach ($path in @($configFile) + @(Get-ChildItem -LiteralPath $pluginDirectory -File -Recurse | ForEach-Object FullName)) {
+            $sentinels += [pscustomobject]@{ path = $path; hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+        }
+        Start-TestApplication 'enhanced-disabled' 'enhanced' $true
+        Close-TestApplication
+        Check-Sentinels
+        Invoke-Setup 'switch-to-basic' $true $Package
+        Check-Installed $Version 'basic-after-enhanced' 'basic'
+        Start-TestApplication 'basic-after-enhanced' 'basic'
+        Close-TestApplication
+        Check-Sentinels
+    }
 
     # The unknown file inserted before the synthetic upgrade must still survive
     # uninstall, just like the external user data checked at every stage.
@@ -236,7 +278,7 @@ try {
     Check-Sentinels
     Remove-Item -LiteralPath $extra
     [IO.Directory]::Delete($installDir)
-    [ordered]@{ version = $Version; platform = 'windows-x64'; install = 'passed'; upgrade = 'passed'; reinstall = 'passed';
+    [ordered]@{ version = $Version; edition = $Edition; editionRoundTrip = [bool]$AlternatePackage; platform = 'windows-x64'; install = 'passed'; upgrade = 'passed'; reinstall = 'passed';
         syntheticUpgrade = $true; upgradeFromVersion = $fixtureVersion; obsoleteOwnedFileRemoved = 'passed';
         runningApplicationRefused = 'passed'; runningUninstallRefused = 'passed'; unauthenticatedWindow = 'passed'; protocol = 'passed';
         uninstall = 'passed'; userDataPreserved = 'passed'; unknownFilesPreserved = 'passed' } |
@@ -245,6 +287,7 @@ try {
 } finally {
     try { Close-TestApplication } catch { Write-Warning $_.Exception.Message }
     foreach ($sentinel in $sentinels) {
+        if ($sentinel.path -like '*\gemini\config\*') { continue }
         if (Test-Path -LiteralPath $sentinel.path -PathType Leaf) {
             if ((Get-FileHash -LiteralPath $sentinel.path -Algorithm SHA256).Hash -ceq $sentinel.hash) {
                 Remove-Item -LiteralPath $sentinel.path

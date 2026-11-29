@@ -1,0 +1,94 @@
+"""Check installed edition payloads and the enhanced first-start configuration."""
+
+import argparse
+import json
+from pathlib import Path
+import struct
+
+
+def asar_file(archive, name):
+    """Read a packed file without depending on Node on the acceptance runner."""
+    with Path(archive).open('rb') as stream:
+        prefix = stream.read(16)
+        if len(prefix) != 16:
+            raise ValueError('Incomplete application ASAR header')
+        size, header_size, _, json_size = struct.unpack('<4I', prefix)
+        if size != 4 or json_size > header_size or header_size > 64 * 1024 * 1024:
+            raise ValueError('Unexpected application ASAR header')
+        entry = json.loads(stream.read(json_size))
+        for part in name.split('/'):
+            entry = entry.get('files', {}).get(part)
+            if entry is None:
+                return None
+        if entry.get('unpacked') or 'offset' not in entry:
+            raise ValueError(f'Expected a packed ASAR file: {name}')
+        stream.seek(8 + header_size + int(entry['offset']))
+        data = stream.read(entry['size'])
+        if len(data) != entry['size']:
+            raise ValueError(f'Incomplete ASAR file: {name}')
+        return data
+
+
+def verify_payload(app, edition):
+    app = Path(app)
+    macos = (app / 'Contents/Resources').is_dir()
+    resources = app / 'Contents/Resources' if macos else app / 'resources'
+    metadata = resources / '.agy-lab-release.json' if macos else app / '.agy-lab-release.json'
+    identity = json.loads(metadata.read_text(encoding='utf-8'))
+    if identity.get('edition') != edition:
+        raise ValueError(f'Installed release edition differs; expected {edition}')
+    archive = resources / 'app.asar'
+    names = ['zh.cjs', 'zh-runtime.js', 'antigravity-zh-LICENSE.txt', 'context-speed.cjs',
+             'context-speed-payload/plugin.json', 'context-speed-payload/sidecars/monitor/main.mjs',
+             'context-speed-payload/sidecars/monitor/sidecar.json',
+             'context-speed-payload/sidecars/monitor/lab-bootstrap.mjs',
+             'context-speed-payload/sidecars/monitor/panel-controls.js']
+    for name in names:
+        value = asar_file(archive, 'dist/lab/' + name)
+        if (edition == 'enhanced') != bool(value):
+            raise ValueError(f'Unexpected {edition} payload: {name}')
+    main = asar_file(archive, 'dist/lab/main.cjs') or b''
+    for hook in (b"require('./zh.cjs').enableChinese", b"require('./context-speed.cjs').install"):
+        if (edition == 'enhanced') != (hook in main):
+            raise ValueError('Installed Lab startup hooks do not match the edition')
+    return identity
+
+
+def verify_profile(profile, edition, expected_enabled=None):
+    if edition == 'basic':
+        return  # Existing plugins intentionally remain active when switching back.
+    config_dir = Path(profile) / 'gemini/config'
+    plugin = config_dir / 'plugins/agy-context-speed'
+    if json.loads((plugin / 'plugin.json').read_text())['name'] != 'agy-context-speed':
+        raise ValueError('Context & Speed was not deployed to the Lab profile')
+    sidecar = json.loads((plugin / 'sidecars/monitor/sidecar.json').read_text())
+    if (not Path(sidecar['command']).is_absolute()
+            or sidecar.get('env', {}).get('ELECTRON_RUN_AS_NODE') != '1'
+            or 'lab-bootstrap.mjs' not in sidecar.get('args', [])):
+        raise ValueError('The bundled sidecar runtime was not configured')
+    config = json.loads((config_dir / 'config.json').read_text(encoding='utf-8-sig'))
+    enabled = config['sidecars']['agy-context-speed/monitor']['enabled']
+    if type(enabled) is not bool or (expected_enabled is not None and enabled != expected_enabled):
+        raise ValueError('Context & Speed default/retained enabled state differs')
+    if not (config_dir / '.agy-lab-context-speed.json').is_file():
+        raise ValueError('Enhanced first-start initialization did not finish')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--app', required=True, type=Path)
+    parser.add_argument('--edition', required=True, choices=('basic', 'enhanced'))
+    parser.add_argument('--profile', type=Path)
+    state = parser.add_mutually_exclusive_group()
+    state.add_argument('--expect-enabled', action='store_true')
+    state.add_argument('--expect-disabled', action='store_true')
+    args = parser.parse_args()
+    verify_payload(args.app, args.edition)
+    if args.profile:
+        enabled = True if args.expect_enabled else False if args.expect_disabled else None
+        verify_profile(args.profile, args.edition, enabled)
+    print(f'{args.edition} edition payload and requested profile checks passed')
+
+
+if __name__ == '__main__':
+    main()

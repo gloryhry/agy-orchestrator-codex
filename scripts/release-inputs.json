@@ -1,5 +1,9 @@
 {
   "schema_version": 1,
+  "addons": {
+    "antigravity_zh_url": "https://github.com/Fanch-hui/antigravity-zh.git",
+    "context_speed_url": "https://github.com/Fanch-hui/agy-context-speed.git"
+  },
   "antigravity_version": "2.36.0",
   "electron_version": "44.9.1",
   "electron_checksums_url": "https://github.com/electron/electron/releases/download/v44.9.1/SHASUMS256.txt",

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from bundle_base import (
     BUNDLE_ID, DEFAULT_CHECKSUMS, DISPLAY_NAME, OFFICIAL_REQUIREMENT, PROJECT_ROOT,
-    bundle_chinese, find_asar, install_lab, run,
+    bundle_chinese, bundle_context_speed, find_asar, install_lab, run,
     replace_once, sign_item, update_file, verified_electron_archive,
 )
 from bundle_context import patch_context_cap
@@ -130,7 +130,11 @@ def make_launcher(staged, version):
     )
 
 
-def build(source, archive, checksums, output, zh_project=None):
+def build(source, archive, checksums, output, zh_project=None, context_speed_project=None, edition='basic'):
+    if edition not in ('basic', 'enhanced'):
+        raise ValueError('edition must be basic or enhanced')
+    if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
+        raise ValueError('enhanced macOS builds require Chinese UI and context-speed sources')
     if platform.machine().lower() not in {"arm64", "aarch64"}:
         raise RuntimeError("The macOS build requires an Apple Silicon host")
     source = source.resolve(strict=True)
@@ -176,7 +180,7 @@ def build(source, archive, checksums, output, zh_project=None):
         shutil.copy2(original_resources / "Assets.car", resources / "Assets.car")
         app_root = scratch / "app"
         run(*asar, "extract", original_resources / "app.asar", app_root)
-        install_lab(app_root, PROJECT_ROOT / "lab")
+        install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None, context_speed=context_speed_project is not None)
         make_launcher(staged, version)
         server = resources / "bin" / "language_server"
         patch_login(server)
@@ -184,6 +188,8 @@ def build(source, archive, checksums, output, zh_project=None):
         renderer_source = patch_renderer(server)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
+        if context_speed_project is not None:
+            bundle_context_speed(context_speed_project, app_root)
         patch_development_runtime(app_root)
         package_file = app_root / "package.json"
         package = json.loads(package_file.read_text(encoding="utf-8"))
@@ -205,8 +211,11 @@ def main():
     parser.add_argument("--electron-checksums", type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
+    parser.add_argument("--context-speed", type=Path, help="patched agy-context-speed checkout for enhanced builds")
+    parser.add_argument("--edition", choices=("basic", "enhanced"), default="basic")
     arguments = parser.parse_args()
-    build(arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output, arguments.zh)
+    build(arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output,
+          arguments.zh, arguments.context_speed, arguments.edition)
 
 
 if __name__ == "__main__":

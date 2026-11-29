@@ -6,7 +6,15 @@
 
 ## 安装包与自动发布
 
-GitHub Release 的目标产物为 Windows x64 安装程序、Linux amd64 DEB、macOS Apple Silicon DMG。自动发行固定使用 Antigravity **2.36.0**、Electron **44.9.1** 和 NSIS **3.13**，来源与校验信息登记在 `scripts/release-inputs.json`，不会随上游 `latest` 自动升级。AGY Lab 的发行版本来自 tag，与原版 Antigravity 版本分别记录。
+每次 GitHub Release 提供 **6 个安装包**：Windows x64 安装程序、Linux amd64 DEB、macOS Apple Silicon DMG，各有基础版和增强版。基础版保留目前的界面；增强版额外内置中文界面及「上下文与用量面板」。两个版本使用相同的应用标识、安装目录和数据目录，二选一替换安装，共享配置、会话和凭据。自动发行固定使用 Antigravity **2.36.0**、Electron **44.9.1** 和 NSIS **3.13**，来源与校验信息登记在 `scripts/release-inputs.json`，不会随上游 `latest` 自动升级。AGY Lab 的发行版本来自 tag，与原版 Antigravity 版本分别记录。
+
+| 平台 | 基础版 | 增强版 |
+| --- | --- | --- |
+| Windows x64 | `agy-lab-<version>-windows-x64-setup.exe` | `agy-lab-<version>-enhanced-windows-x64-setup.exe` |
+| Linux amd64 | `agy-lab-<version>-linux-amd64.deb` | `agy-lab-<version>-enhanced-linux-amd64.deb` |
+| macOS Apple Silicon | `agy-lab-<version>-macos-arm64.dmg` | `agy-lab-<version>-enhanced-macos-arm64.dmg` |
+
+增强版首次启动将 Lab 适配后的面板部署到当前用户的 Lab 数据目录，仅在该扩展没有配置时默认启用；不会自动展开，入口为对话右上角 **⋮ → Extensions → Context & Speed**。用户之后关闭面板，升级和重启不会重新启用。已有插件文件与配置保留，不强制更新用户的插件副本。换回基础版时也保留插件和启用项，因此之前安装的面板可以继续工作；干净安装基础版不会部署面板。面板复用随应用打包的 Electron Node 运行时，无需额外安装系统 Node.js。
 
 - **Windows：** 运行 `agy-lab-<version>-windows-x64-setup.exe`，按当前用户安装到 `%LOCALAPPDATA%\Programs\AGY Lab`，不需要管理员权限。安装器注册开始菜单、`agy-lab://` 和卸载入口；支持 `/S` 静默安装与卸载。升级前退出 Lab；未知目录、被修改的受管文件或仍在运行的应用会使安装停止，不会强制结束应用。卸载保留配置、会话、凭据和非安装器所有的文件。
 - **Ubuntu 22.04 / 24.04 / 26.04 amd64：** 使用下方命令安装 DEB；应用位于 `/opt/agy-lab`。安装器注册系统桌面入口和协议处理器，不修改用户的默认协议设置；支持 ABI4 的 AppArmor 主机自动加载仅绑定 Lab 可执行文件的独立策略，不关闭 Chromium 沙箱或全局安全设置。`apt remove` / `apt purge` 均保留用户配置与凭据。
@@ -14,12 +22,14 @@ GitHub Release 的目标产物为 Windows x64 安装程序、Linux amd64 DEB、m
 
 ```sh
 sudo apt install ./agy-lab-<version>-linux-amd64.deb
+# 同一版本切换为增强版（换回基础版时使用对应基础版文件名）
+sudo apt install --reinstall ./agy-lab-<version>-enhanced-linux-amd64.deb
 sudo apt remove agy-lab
 ```
 
 若从 Linux 用户级目录版迁移，请先运行原目录版的 `install.py --uninstall`；否则 `~/.local/bin/agy-lab` 或用户桌面入口可能优先于系统包。该卸载操作保留用户数据；DEB 不会自动删除已有用户级安装。
 
-**签名与校验：** Windows 安装程序没有发行证书签名；macOS 应用只有临时签名，未通过 Apple 公证，首次打开可能出现系统提示。请先确认下载来源，并用 `Get-FileHash -Algorithm SHA256`（Windows）、`sha256sum`（Linux）或 `shasum -a 256`（macOS）核对 `SHA256SUMS.txt`。`build-info.json` 记录提交 SHA、来源版本、架构、文件大小和哈希；不要关闭全局安全检查来绕过单个应用的提示。
+**签名与校验：** Windows 安装程序没有发行证书签名；macOS 应用只有临时签名，未通过 Apple 公证，首次打开可能出现系统提示。请先确认下载来源，并用 `Get-FileHash -Algorithm SHA256`（Windows）、`sha256sum`（Linux）或 `shasum -a 256`（macOS）核对 `SHA256SUMS.txt`。`build-info.json` 记录提交 SHA、来源版本、架构、变体、外部项目提交 SHA、文件大小和哈希；不要关闭全局安全检查来绕过单个应用的提示。
 
 ### 构建与发布流程
 
@@ -32,7 +42,7 @@ git tag v0.3.0
 git push origin v0.3.0
 ```
 
-三个平台构建与安装验证、三套 Ubuntu 的 DEB 验证全部成功后，工作流汇总三个安装包、`SHA256SUMS.txt` 和 `build-info.json`。仅发布 job 使用内置 `GITHUB_TOKEN` 的写权限；它核对远端 tag 的提交 SHA，先上传到草稿并验证完整资产，再公开 Release。预发布 tag 自动标为 Prerelease；失败不会公开半套安装包，重跑可补全草稿，但不会覆盖内容不同的已公开版本。
+两个变体的三平台构建、安装与启动验证，以及三套 Ubuntu 的 DEB 验证全部成功后，工作流汇总六个安装包、`SHA256SUMS.txt` 和 `build-info.json`。仅发布 job 使用内置 `GITHUB_TOKEN` 的写权限；它核对远端 tag 的提交 SHA，先上传到草稿并验证完整资产，再公开 Release。预发布 tag 自动标为 Prerelease；失败不会公开半套安装包，重跑可补全草稿，但不会覆盖内容不同的已公开版本。
 
 在对应原生平台也可运行同一发行入口：
 
@@ -41,7 +51,7 @@ npm ci
 python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 ```
 
-入口自动下载、校验原包并打包，输出已存在时停止。本地未提交修改会记录为 `source_dirty: true`，不能汇总为可发布资产。自动发行使用基础客户端；WSL、中文界面及插件的可选本机构建方式保持不变。CI 的未登录启动冒烟不代表真实账号登录、Google/ChatGPT 切换或模型交接已经通过验收。
+入口自动下载、校验一次原包，并连续构建基础版和增强版，输出已存在时停止。本地未提交修改会记录为 `source_dirty: true`，不能汇总为可发布资产。增强版依赖的 `antigravity-zh` 与 `agy-context-speed` 每次跟随其默认分支：CI 在开始时解析一次最新提交，三个平台按同一组 SHA 检出。中文兼容性检查或 Lab 插件补丁无法干净应用时，整次发行失败；具体外部提交和补丁哈希写入每个增强包的构建记录。WSL 不纳入自动发行；以下可选中文界面和插件的本机构建方式继续可用。CI 的未登录启动冒烟不代表真实账号登录、Google/ChatGPT 切换或模型交接已经通过验收。
 
 ## 连接第三方模型
 
@@ -166,7 +176,7 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/agy-lab/install.py" --uninstall
 
 ### 可选：中文界面
 
-中文界面来自同一作者的 [antigravity-zh](https://github.com/Fanch-hui/antigravity-zh) 项目（MIT 许可证）。本仓库只包含集成代码，不附带它的源码或词库，构建时指向一份它的检出目录即可。构建会执行该目录中的代码，如果使用其他来源的副本，请先确认来源可信：
+增强版已内置中文界面。单独构建中文目录版时，中文界面来自同一作者的 [antigravity-zh](https://github.com/Fanch-hui/antigravity-zh) 项目（MIT 许可证）。本仓库只包含集成代码，不附带它的源码或词库，构建时指向一份它的检出目录即可。构建会执行该目录中的代码，如果使用其他来源的副本，请先确认来源可信：
 
 ```sh
 git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-zh
@@ -177,7 +187,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 
 ### 可选：上下文与用量面板
 
-[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 是同一作者的 Antigravity 侧边面板插件，显示上下文占用、生成速度、缓存命中和用量。它的安装脚本面向原版应用；Lab 的数据目录是独立的，所以本仓库提供一份补丁 `plugins/agy-context-speed.lab.patch`，让插件只读取 Lab 自己的会话，并增加第三方模型的统计（本会话、本周、本月的用量和等价 API 费用估算，不是订阅账单）。补丁对应上游提交 `58ea9dd`：
+增强版已内置 Lab 适配的面板，以下步骤供基础版用户手动安装。[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 是同一作者的 Antigravity 侧边面板插件，显示上下文占用、生成速度、缓存命中和用量。它的安装脚本面向原版应用；Lab 的数据目录是独立的，所以本仓库提供一份补丁 `plugins/agy-context-speed.lab.patch`，让插件只读取 Lab 自己的会话，并增加第三方模型的统计（本会话、本周、本月的用量和等价 API 费用估算，不是订阅账单）。补丁对应上游提交 `58ea9dd`：
 
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git

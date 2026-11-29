@@ -32,6 +32,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      addons: ${{ steps.addons.outputs.revisions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +46,9 @@ jobs:
           if [ -n "$VERSION_INPUT" ]; then args+=(--version "$VERSION_INPUT"); fi
           if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
           python3 scripts/release.py "${args[@]}"
+      - id: addons
+        name: Resolve current default-branch addon revisions
+        run: python3 scripts/release_inputs.py --resolve-addons --github-output "$GITHUB_OUTPUT"
 
   tests:
     needs: prepare
@@ -69,6 +73,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      ADDON_REVISIONS: ${{ needs.prepare.outputs.addons }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,22 +94,31 @@ jobs:
       - name: Build verified native installer
         run: |
           mkdir -p dist/logs
-          args=(--version "$RELEASE_VERSION" --output dist/release)
+          args=(--version "$RELEASE_VERSION" --output dist/release --addon-revisions "$ADDON_REVISIONS")
           if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
           python scripts/release.py "${args[@]}" 2>&1 | tee dist/logs/build.log
       - name: Windows installer acceptance
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          $package = (Get-ChildItem dist/release/*-setup.exe).FullName
           $env:AGY_NSIS_COMPILER = (Get-ChildItem build/release-inputs/windows -Filter makensis.exe -Recurse | Where-Object FullName -NotMatch '\\Bin\\' | Select-Object -First 1).FullName
-          ./scripts/verify_windows.ps1 -Package $package -Version $env:RELEASE_VERSION -Logs dist/logs
+          foreach ($edition in @('enhanced', 'basic')) {
+            $suffix = if ($edition -eq 'basic') { '' } else { '-enhanced' }
+            $package = (Get-ChildItem (Join-Path dist/release ('agy-lab-' + $env:RELEASE_VERSION + $suffix + '-windows-x64-setup.exe'))).FullName
+            $extra = @{}
+            if ($edition -eq 'basic') {
+              $extra['AlternatePackage'] = (Get-ChildItem (Join-Path dist/release ('agy-lab-' + $env:RELEASE_VERSION + '-enhanced-windows-x64-setup.exe'))).FullName
+            }
+            ./scripts/verify_windows.ps1 -Package $package -Version $env:RELEASE_VERSION -Edition $edition -Logs (Join-Path dist/logs $edition) @extra
+          }
           python -m unittest discover -s test -p test_release_windows.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: macOS DMG acceptance
         if: matrix.platform == 'macos'
         run: |
-          python scripts/verify_macos.py --package dist/release/*.dmg --version "$RELEASE_VERSION" --logs dist/logs
+          python scripts/verify_macos.py --package "dist/release/agy-lab-${RELEASE_VERSION}-macos-arm64.dmg" \
+            --alternate-package "dist/release/agy-lab-${RELEASE_VERSION}-enhanced-macos-arm64.dmg" \
+            --version "$RELEASE_VERSION" --edition basic --logs dist/logs/macos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.platform }}
@@ -146,7 +160,12 @@ jobs:
           path: dist/release
       - name: Native DEB lifecycle and startup
         run: |
-          python scripts/verify_linux.py --package dist/release/*.deb --version "$RELEASE_VERSION" --logs dist/logs
+          for edition in basic enhanced; do
+            if [ "$edition" = basic ]; then suffix=""; else suffix="-enhanced"; fi
+            extra=()
+            if [ "$edition" = basic ]; then extra=(--alternate-package "dist/release/agy-lab-${RELEASE_VERSION}-enhanced-linux-amd64.deb"); fi
+            python scripts/verify_linux.py --package "dist/release/agy-lab-${RELEASE_VERSION}${suffix}-linux-amd64.deb" --version "$RELEASE_VERSION" --edition "$edition" --logs "dist/logs/$edition" "${extra[@]}"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

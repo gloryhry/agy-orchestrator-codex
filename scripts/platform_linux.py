@@ -13,7 +13,7 @@ from pathlib import Path
 
 from bundle_base import (PROJECT_ROOT, DISPLAY_NAME, DEFAULT_CHECKSUMS, find_asar,
                          verified_electron_archive, sha256_file, install_lab, run,
-                         bundle_chinese, update_file, replace_once)
+                         bundle_chinese, bundle_context_speed, update_file, replace_once)
 from bundle_linux import VERSIONS, ELF64Image
 from bundle_login import patch_login
 from bundle_context import patch_context_cap
@@ -114,7 +114,11 @@ def patch_linux_runtime(app_root):
 
 
 
-def build(source, archive, checksums, output, zh_project=None):
+def build(source, archive, checksums, output, zh_project=None, context_speed_project=None, edition='basic'):
+    if edition not in ('basic', 'enhanced'):
+        raise ValueError('edition must be basic or enhanced')
+    if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
+        raise ValueError('enhanced Linux builds require Chinese UI and context-speed sources')
     if platform.machine().lower() not in ('x86_64', 'amd64'):
         raise RuntimeError('Linux builds currently require x86_64')
     source = (source or discover_source()).resolve(strict=True)
@@ -144,7 +148,7 @@ def build(source, archive, checksums, output, zh_project=None):
             raise RuntimeError('Verified source package metadata mismatch')
         package['name'] = 'agy-lab'; package['productName'] = 'AGY Lab'
         package_file.write_text(json.dumps(package, indent=2) + '\n')
-        install_lab(app_root, PROJECT_ROOT / 'lab')
+        install_lab(app_root, PROJECT_ROOT / 'lab', chinese=zh_project is not None, context_speed=context_speed_project is not None)
         patch_linux_runtime(app_root)
         (resources / 'bin').mkdir(exist_ok=True)
         server = resources / 'bin/language_server'
@@ -155,13 +159,17 @@ def build(source, archive, checksums, output, zh_project=None):
         renderer = patch_renderer(server)
         if zh_project:
             bundle_chinese(zh_project.resolve(strict=True), renderer, scratch, app_root)
+        if context_speed_project:
+            bundle_context_speed(context_speed_project, app_root)
         shutil.copy2(app_root / 'icon.png', staged / 'icon.png')
         run(*asar, 'pack', app_root, resources / 'app.asar', '--unpack-dir', 'node_modules/chrome-devtools-mcp')
         shutil.copy2(PROJECT_ROOT / 'scripts/install_linux.py', staged / 'install.py')
         launcher = staged / 'agy-lab'
         launcher.write_text('#!/bin/sh\nset -eu\nAGY_LAB_DIR=$(dirname -- "$(readlink -f -- "$0")")\nexec "$AGY_LAB_DIR/agy-lab-bin" "$@"\n')
         launcher.chmod(0o755)
-        (staged / '.agy-lab-build.json').write_text(json.dumps({'id': 'com.local.agy-lab', 'version': version, 'platform': 'linux', 'arch': 'x64'}) + '\n')
+        (staged / '.agy-lab-build.json').write_text(json.dumps({
+            'id': 'com.local.agy-lab', 'version': version, 'platform': 'linux', 'arch': 'x64', 'edition': edition,
+        }) + '\n')
         staged.rename(output)
     print(f'Built {output}\nInstall: python3 "{output / "install.py"}"')
 
@@ -173,9 +181,12 @@ def main():
     parser.add_argument('--electron-checksums', type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument('--zh', type=Path)
+    parser.add_argument('--context-speed', type=Path)
+    parser.add_argument('--edition', choices=('basic', 'enhanced'), default='basic')
     args = parser.parse_args()
     try:
-        build(args.source, args.electron_archive, args.electron_checksums, args.output, args.zh)
+        build(args.source, args.electron_archive, args.electron_checksums, args.output, args.zh,
+              args.context_speed, args.edition)
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

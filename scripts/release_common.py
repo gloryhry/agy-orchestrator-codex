@@ -5,6 +5,12 @@ import re
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+EDITIONS = ('basic', 'enhanced')
+PACKAGES = {
+    'linux': ('amd64', 'linux-amd64.deb'),
+    'macos': ('arm64', 'macos-arm64.dmg'),
+    'windows': ('x64', 'windows-x64-setup.exe'),
+}
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _IDENTIFIER = r"[0-9A-Za-z-]+"
 _VERSION = re.compile(
@@ -40,3 +46,11 @@ def sha256_file(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def package_filename(target, version, edition='basic'):
+    if target not in PACKAGES or edition not in EDITIONS:
+        raise ValueError('Expected a release platform and basic or enhanced edition')
+    version = parse_version(version)['version']
+    suffix = '-enhanced' if edition == 'enhanced' else ''
+    return f'agy-lab-{version}{suffix}-{PACKAGES[target][1]}'

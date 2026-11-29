@@ -12,13 +12,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from release_common import PROJECT_ROOT, parse_version, sha256_file
-
-PACKAGES = {
-    "linux": ("amd64", "linux-amd64.deb"),
-    "macos": ("arm64", "macos-arm64.dmg"),
-    "windows": ("x64", "windows-x64-setup.exe"),
-}
+from release_common import EDITIONS, PACKAGES, PROJECT_ROOT, package_filename, parse_version, sha256_file
+from release_inputs import ADDON_PATCH, validate_addon_revisions
 
 
 def assemble(directory, version, tag, commit):
@@ -30,18 +25,29 @@ def assemble(directory, version, tag, commit):
     directory = Path(directory).resolve(strict=True)
     manifest = json.loads((PROJECT_ROOT / "scripts/release-inputs.json").read_text(encoding="utf-8"))
     records, packages = [], []
-    for target, (arch, suffix) in PACKAGES.items():
-        record_file = directory / f"build-info-{target}.json"
+    addons = None
+    for target, edition in ((target, edition) for target in PACKAGES for edition in EDITIONS):
+        arch = PACKAGES[target][0]
+        record_file = directory / f"build-info-{target}-{edition}.json"
         if record_file.is_symlink():
             raise ValueError("Build records must be regular files")
         record = json.loads(record_file.read_text(encoding="utf-8"))
-        expected = {"schema_version": 1, "version": values["version"], "tag": tag,
+        expected = {"schema_version": 2, "version": values["version"], "tag": tag,
                     "commit": commit, "source_dirty": False, "platform": target, "arch": arch,
                     "antigravity_version": manifest["antigravity_version"],
                     "electron_version": manifest["electron_version"],
-                    "filename": f'agy-lab-{values["version"]}-{suffix}'}
+                    "edition": edition, "filename": package_filename(target, values['version'], edition)}
         if any(record.get(key) != value for key, value in expected.items()):
-            raise ValueError(f"{target} build provenance does not match the release")
+            raise ValueError(f"{target}/{edition} build provenance does not match the release")
+        if edition == 'enhanced':
+            revisions = validate_addon_revisions(record.get('addons'))
+            if addons is not None and addons != revisions:
+                raise ValueError('Enhanced packages were built from different addon commits')
+            addons = revisions
+            if record.get('context_speed_patch_sha256') != sha256_file(ADDON_PATCH):
+                raise ValueError('Context & Speed Lab patch does not match the release')
+        elif record.get('addons') != {}:
+            raise ValueError('Basic packages must not contain addon provenance')
         package = directory / expected["filename"]
         if (package.is_symlink() or not package.is_file()
                 or type(record.get("size")) is not int or record["size"] <= 0
@@ -51,7 +57,7 @@ def assemble(directory, version, tag, commit):
             raise ValueError(f"{target} package is missing or has an invalid size/checksum")
         records.append(record)
         packages.append(package)
-    info = {"schema_version": 1, "version": values["version"], "tag": tag, "commit": commit,
+    info = {"schema_version": 2, "version": values["version"], "tag": tag, "commit": commit,
             "antigravity_version": manifest["antigravity_version"],
             "electron_version": manifest["electron_version"], "artifacts": records}
     info_file = directory / "build-info.json"
@@ -177,11 +183,17 @@ def publish(directory, version, tag, commit, github):
         f'# AGY Lab {values["version"]}\n\n'
         f'Commit: {commit}\n\n'
         f'Based on Antigravity {manifest["antigravity_version"]} and Electron {manifest["electron_version"]}.\n\n'
+        'Basic packages keep the current AGY Lab UI. Enhanced packages add the Chinese UI and the Context & Speed usage panel; both editions replace each other and share the same data directory.\n\n'
         '- Windows x64: run the setup EXE; installation is per user. The installer is not certificate-signed.\n'
-        '- Ubuntu 22.04 / 24.04 / 26.04 amd64: install the DEB with sudo apt install ./agy-lab-*.deb.\n'
+        f'- Ubuntu 22.04 / 24.04 / 26.04 amd64: choose one DEB; for basic use `sudo apt install ./agy-lab-{values["version"]}-linux-amd64.deb`. '
+        f'To switch to enhanced at the same version use `sudo apt install --reinstall ./agy-lab-{values["version"]}-enhanced-linux-amd64.deb`; '
+        'use the basic filename with `--reinstall` to switch back.\n'
         '- macOS Apple Silicon: drag the application from the DMG to Applications. Ad-hoc signed; not notarized.\n\n'
         'Upgrades and uninstallers preserve user settings, sessions and credentials. '
         'Exit Lab before upgrading. Review the OS publisher/Gatekeeper prompts before opening.\n\n'
+        'The enhanced panel is enabled on first startup without opening automatically. '
+        'Later user disable settings and edited plugin files are retained. Switching back to basic leaves the deployed panel and its settings in place. '
+        'Panel costs are equivalent API estimates, not subscription bills.\n\n'
         'Validate the downloaded package against SHA256SUMS.txt; build-info.json records the exact provenance.\n'
         'CI validates packaging and unauthenticated startup; real-account sign-in is not claimed by this release.\n',
         encoding="utf-8")
