@@ -2,9 +2,11 @@
 """Create the current-user Windows x64 installer with the pinned NSIS compiler."""
 
 import argparse
+from contextlib import contextmanager
 import json
+import ntpath
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -354,6 +356,89 @@ def find_makensis(executable=None):
     return compiler
 
 
+def _logical_drive_mask():
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetLogicalDrives.restype = wintypes.DWORD
+    mask = kernel.GetLogicalDrives()
+    if not mask:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return mask
+
+
+def _query_dos_device(drive):
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.QueryDosDeviceW.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    kernel.QueryDosDeviceW.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not kernel.QueryDosDeviceW(drive, buffer, len(buffer)):
+        error = ctypes.get_last_error()
+        if error in {2, 3, 15}:
+            return None
+        raise ctypes.WinError(error)
+    return buffer.value
+
+
+def _normalise_subst_target(target):
+    if target is None:
+        return None
+    if target.startswith("\\??\\") or target.startswith("\\\\?\\"):
+        target = target[4:]
+    return ntpath.normcase(ntpath.normpath(target))
+
+
+@contextmanager
+def _temporary_subst(app):
+    """Expose the verified payload through an owned short compiler-only path."""
+    native_app = PureWindowsPath(app)
+    if not native_app.is_absolute() or native_app.drive.startswith('\\\\'):
+        raise ValueError("The Windows compiler source must be a local absolute directory")
+    expected = _normalise_subst_target(str(native_app))
+    subst = ntpath.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'subst.exe')
+    occupied = _logical_drive_mask()
+    drive = None
+    last_error = ''
+    for ordinal in range(ord('Z'), ord('D') - 1, -1):
+        if occupied & (1 << (ordinal - ord('A'))):
+            continue
+        candidate = chr(ordinal) + ':'
+        result = subprocess.run([subst, candidate, str(native_app)], capture_output=True, text=True)
+        if result.returncode == 0:
+            drive = candidate
+            break
+        # SUBST refuses an already occupied drive; never delete one to retry.
+        last_error = (result.stderr or result.stdout or '').strip()
+    if drive is None:
+        raise RuntimeError('Could not reserve a free temporary NSIS source drive' + (': ' + last_error if last_error else ''))
+    try:
+        if _normalise_subst_target(_query_dos_device(drive)) != expected:
+            raise RuntimeError('The temporary NSIS source drive does not point to the verified payload')
+        print(f'NSIS compiler source: temporary {drive} mapping to the verified payload', flush=True)
+        yield PureWindowsPath(drive + '\\')
+    finally:
+        target = _query_dos_device(drive)
+        if target is None:
+            # Another process has already removed our mapping. Do not recreate it.
+            pass
+        elif _normalise_subst_target(target) == expected:
+            subprocess.run([subst, drive, '/D'], check=True, capture_output=True, text=True)
+            print(f'Removed temporary NSIS source mapping {drive}', flush=True)
+        else:
+            raise RuntimeError(f'Refusing to remove {drive}: its mapping no longer belongs to this packaging operation')
+
+
+@contextmanager
+def _compiler_source_root(app):
+    if os.name == 'nt':
+        with _temporary_subst(app) as source:
+            yield source
+    else:
+        yield app
+
+
 def package_windows(app: Path, version: str, output: Path, makensis: Path | None = None) -> Path:
     info = parse_version(version)
     app = Path(app)
@@ -367,7 +452,7 @@ def package_windows(app: Path, version: str, output: Path, makensis: Path | None
     if destination.exists():
         raise FileExistsError(f"Installer output already exists: {destination}")
     compiler = find_makensis(makensis)
-    with tempfile.TemporaryDirectory(prefix=".agy-nsis-", dir=output) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".agy-nsis-", dir=output) as temporary, _compiler_source_root(app) as source_root:
         scratch = Path(temporary)
         manifest = scratch / "payload.json"
         manifest.write_text(json.dumps({"schema": 1, "id": APP_ID, "version": info["version"], "files": files}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -377,7 +462,7 @@ def package_windows(app: Path, version: str, output: Path, makensis: Path | None
         lines = []
         current = None
         for entry in files:
-            path = app / entry["path"]
+            path = source_root / entry["path"]
             relative_parent = Path(entry["path"]).parent
             parent = "" if relative_parent == Path(".") else "\\" + str(relative_parent).replace("/", "\\")
             if parent != current:

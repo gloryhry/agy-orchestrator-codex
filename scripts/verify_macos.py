@@ -91,7 +91,7 @@ def verify(package, version, logs):
                 for name in ["Contents/MacOS/AGYLabLauncher",
                              "Contents/Resources/Electron.app/Contents/MacOS/Electron",
                              "Contents/Resources/bin/language_server"]:
-                    run("lipo", "-verify_arch", "arm64", app / name)
+                    run("lipo", app / name, "-verify_arch", "arm64")
                 installed = root / "Installed" / app.name
                 installed.parent.mkdir()
                 run("ditto", app, installed)

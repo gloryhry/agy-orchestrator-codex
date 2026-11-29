@@ -124,6 +124,7 @@ jobs:
 
   linux-install:
     needs: [prepare, build]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:

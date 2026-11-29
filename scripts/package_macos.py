@@ -48,7 +48,7 @@ def package_macos(app, version, output):
         for executable in [staged / "Contents/MacOS/AGYLabLauncher",
                            staged / "Contents/Resources/Electron.app/Contents/MacOS/Electron",
                            staged / "Contents/Resources/bin/language_server"]:
-            run("lipo", "-verify_arch", "arm64", executable)
+            run("lipo", executable, "-verify_arch", "arm64")
         image = scratch / "release.dmg"
         run("hdiutil", "create", "-volname", DISPLAY_NAME, "-srcfolder", volume,
             "-format", "UDZO", image)
