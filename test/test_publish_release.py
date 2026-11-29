@@ -3,10 +3,12 @@ import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from publish_release import PACKAGES, assemble, publish
+from publish_release import GitHub, PACKAGES, assemble, publish
 
 COMMIT = "a" * 40
 VERSION = "0.3.0-rc.1"
@@ -50,6 +52,66 @@ class FakeGitHub:
     def publish(self, tag, prerelease):
         self.actions.append("publish")
         self.state.update(draft=False, prerelease=prerelease)
+
+
+class DraftListingGitHub(FakeGitHub):
+    """Model REST tag lookup hiding drafts while authenticated listings include them."""
+
+    release = GitHub.release
+
+    def get(self, route, missing=False):
+        release = ({**self.state, "id": 42, "tag_name": TAG}
+                   if self.state is not None else None)
+        if route.startswith("releases/tags/"):
+            return release if release and not release["draft"] else None
+        if route == "releases?per_page=100&page=1":
+            return [{"id": 42, "tag_name": TAG, "draft": True}] if release else []
+        if route == "releases/42":
+            return release
+        raise AssertionError("Unexpected REST route: " + route)
+
+
+class ReleaseLookupTest(unittest.TestCase):
+    def setUp(self):
+        token = mock.patch.dict("os.environ", {"GH_TOKEN": "test-token"})
+        token.start()
+        self.addCleanup(token.stop)
+        self.github = GitHub("owner/repository")
+        self.github.get = mock.Mock()
+
+    def test_published_release_uses_the_tag_endpoint_only(self):
+        release = {"id": 42, "tag_name": TAG, "draft": False, "assets": []}
+        self.github.get.return_value = release
+        self.assertIs(self.github.release(TAG), release)
+        self.github.get.assert_called_once_with("releases/tags/" + TAG, missing=True)
+
+    def test_draft_hidden_from_tag_endpoint_is_loaded_by_id(self):
+        release = {"id": 42, "tag_name": TAG, "draft": True, "assets": [{"name": "asset"}]}
+        self.github.get.side_effect = [None, [{"id": 42, "tag_name": TAG}], release]
+        self.assertIs(self.github.release(TAG), release)
+        self.assertEqual(self.github.get.call_args_list, [
+            mock.call("releases/tags/" + TAG, missing=True),
+            mock.call("releases?per_page=100&page=1"), mock.call("releases/42")])
+
+    def test_draft_lookup_paginates_and_requires_an_exact_tag(self):
+        unrelated = [{"id": i, "tag_name": TAG + ".other"} for i in range(100)]
+        release = {"id": 101, "tag_name": TAG, "draft": True, "assets": []}
+        self.github.get.side_effect = [None, unrelated, [{"id": 101, "tag_name": TAG}], release]
+        self.assertIs(self.github.release(TAG), release)
+        self.assertIn(mock.call("releases?per_page=100&page=2"), self.github.get.call_args_list)
+        self.assertEqual(self.github.get.call_args, mock.call("releases/101"))
+
+    def test_absent_release_returns_none_after_an_empty_listing(self):
+        self.github.get.side_effect = [None, []]
+        self.assertIsNone(self.github.release(TAG))
+        self.assertEqual(self.github.get.call_count, 2)
+
+    def test_permission_failure_is_not_treated_as_a_missing_release(self):
+        self.github.get.side_effect = urllib.error.HTTPError("https://api.github.com", 403,
+                                                            "Forbidden", {}, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.github.release(TAG)
+        self.assertEqual(self.github.get.call_count, 1)
 
 
 class ReleasePublicationTest(unittest.TestCase):
@@ -112,6 +174,19 @@ class ReleasePublicationTest(unittest.TestCase):
         self.assertTrue(github.state["prerelease"])
         self.assertEqual(len(github.state["assets"]), 5)
         self.assertEqual(github.actions, ["create", "upload", "publish"])
+
+    def test_publish_finds_the_uploaded_draft_when_tag_lookup_returns_404(self):
+        github = DraftListingGitHub()
+        publish(self.directory, VERSION, TAG, COMMIT, github)
+        self.assertFalse(github.state["draft"])
+        self.assertEqual(github.actions, ["create", "upload", "publish"])
+
+    def test_resume_finds_an_existing_draft_when_tag_lookup_returns_404(self):
+        github = DraftListingGitHub()
+        github.state = {"draft": True, "assets": []}
+        publish(self.directory, VERSION, TAG, COMMIT, github)
+        self.assertFalse(github.state["draft"])
+        self.assertEqual(github.actions, ["update", "upload", "publish"])
 
     def test_upload_integrity_failure_leaves_a_draft(self):
         github = FakeGitHub()

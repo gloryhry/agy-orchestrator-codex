@@ -103,7 +103,20 @@ class GitHub:
         raise RuntimeError("Tag does not resolve to a commit")
 
     def release(self, tag):
-        return self.get("releases/tags/" + urllib.parse.quote(tag, safe=""), missing=True)
+        release = self.get("releases/tags/" + urllib.parse.quote(tag, safe=""), missing=True)
+        if release is not None:
+            return release
+        # The tag endpoint only returns published releases. Authenticated release
+        # listings also include drafts, which must remain recoverable after upload.
+        page = 1
+        while True:
+            releases = self.get(f"releases?per_page=100&page={page}")
+            for release in releases:
+                if release.get("tag_name") == tag:
+                    return self.get(f"releases/{release['id']}")
+            if len(releases) < 100:
+                return None
+            page += 1
 
     def create_draft(self, tag, notes, prerelease):
         args = ["create", tag, "--verify-tag", "--draft", "--title", tag, "--notes-file", notes]
