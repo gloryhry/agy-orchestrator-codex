@@ -63,6 +63,11 @@ class MacReleaseMetadataTest(unittest.TestCase):
             self.assertEqual(actual["CFBundleVersion"], "0.3.0")
             self.assertEqual(actual["AGYLabReleaseVersion"], "0.3.0-rc.1")
             self.assertEqual(actual["CFBundleURLTypes"], original["CFBundleURLTypes"])
+            set_release_version(app, 'v0.3.0-rc.1', 'enhanced')
+            enhanced = plistlib.loads(info_file.read_bytes())
+            self.assertEqual(enhanced['AGYLabEdition'], 'enhanced')
+            self.assertEqual(enhanced['CFBundleIdentifier'], actual['CFBundleIdentifier'])
+            self.assertEqual(enhanced['CFBundleURLTypes'], actual['CFBundleURLTypes'])
 
     def test_other_bundles_are_not_modified(self):
         with tempfile.TemporaryDirectory() as temporary:

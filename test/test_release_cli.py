@@ -34,3 +34,62 @@ class ReleaseCommandTest(unittest.TestCase):
                                      "--github-output", str(outputs)], capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(result.stdout)["version"], "1.2.3-rc.2")
             self.assertEqual(outputs.read_text(), "version=1.2.3-rc.2\nprerelease=true\ntag=v1.2.3-rc.2\n")
+
+
+class DualReleaseBuildTest(unittest.TestCase):
+    def test_each_native_build_reuses_inputs_and_records_both_editions(self):
+        from unittest.mock import patch
+        from release import build_release
+        from release_common import package_filename
+        for target, arch in [('linux', 'amd64'), ('windows', 'x64'), ('macos', 'arm64')]:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / 'scripts').mkdir()
+                (root / 'scripts/release-inputs.json').write_bytes((ROOT / 'scripts/release-inputs.json').read_bytes())
+                (root / 'LICENSE').write_text('license')
+                output = root / 'release'
+                prepared = {'source': 'verified-source', 'electron_archive': 'electron.zip', 'checksums': 'checksums',
+                            'installer': 'official.exe', 'makensis': 'makensis.exe'}
+                revisions = {'antigravity-zh': 'c' * 40, 'agy-context-speed': 'd' * 40}
+                addons = {'zh_project': 'zh-project', 'context_speed_project': 'context-project',
+                          'commits': revisions, 'context_speed_patch_sha256': 'e' * 64}
+                commands = []
+
+                def build(command, **kwargs):
+                    if command[0] == 'node':
+                        return
+                    commands.append(command)
+                    app = Path(command[command.index('--output') + 1])
+                    (app / 'Contents/Resources' if target == 'macos' else app).mkdir(parents=True)
+
+                def package(app, version, destination, *args):
+                    edition = args[-1]
+                    resources = app / 'Contents/Resources' if target == 'macos' else app
+                    identity = json.loads((resources / '.agy-lab-release.json').read_text())
+                    self.assertEqual(identity['edition'], edition)
+                    self.assertTrue((resources / 'AGY-Lab-LICENSE.txt').is_file())
+                    path = destination / package_filename(target, version, edition)
+                    path.write_bytes(f'{target}-{edition}'.encode())
+                    return path
+
+                with patch('release.PROJECT_ROOT', root), patch('release.native_target', return_value=(target, arch)), \
+                     patch('release.subprocess.check_output', side_effect=['a' * 40, '']), \
+                     patch.dict('os.environ', {'GITHUB_ACTIONS': 'true', 'GITHUB_SHA': 'a' * 40}), \
+                     patch('release_inputs.prepare_inputs', return_value=prepared) as inputs, \
+                     patch('release_inputs.prepare_addons', return_value=addons) as prepare_addons, \
+                     patch('release.subprocess.run', side_effect=build), \
+                     patch(f'package_{target}.package_{target}', side_effect=package):
+                    packages = build_release('0.2.0', output, 'v0.2.0', revisions)
+                self.assertEqual(len(packages), 2)
+                inputs.assert_called_once()
+                prepare_addons.assert_called_once()
+                self.assertEqual(prepare_addons.call_args.args[1], revisions)
+                self.assertNotIn('--zh', commands[0])
+                self.assertNotIn('--context-speed', commands[0])
+                self.assertIn('--zh', commands[1])
+                self.assertIn('--context-speed', commands[1])
+                for edition in ('basic', 'enhanced'):
+                    record = json.loads((output / f'build-info-{target}-{edition}.json').read_text())
+                    self.assertEqual(record['edition'], edition)
+                    self.assertEqual(record['addons'], revisions if edition == 'enhanced' else {})
+                    self.assertEqual(record['filename'], package_filename(target, '0.2.0', edition))

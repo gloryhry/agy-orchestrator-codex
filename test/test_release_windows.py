@@ -97,6 +97,15 @@ class WindowsPackageTest(unittest.TestCase):
             package_windows(self.app, "1.2.3", self.output, self.compiler)
         self.assertEqual(existing.read_bytes(), b"preserve existing installer")
 
+    def test_enhanced_installer_keeps_the_same_app_identity_and_install_inventory(self):
+        captured = {}
+        with patch('package_windows.subprocess.run', side_effect=self.compiler_run(captured)):
+            result = package_windows(self.app, '1.2.3', self.output, self.compiler, 'enhanced')
+        self.assertEqual(result.name, 'agy-lab-1.2.3-enhanced-windows-x64-setup.exe')
+        self.assertEqual(captured['manifest']['id'], 'com.local.agy-lab')
+        self.assertEqual(captured['manifest']['edition'], 'enhanced')
+        self.assertEqual(captured['manifest']['files'], payload_inventory(self.app))
+
     def test_accepts_release_metadata_as_owned_payload(self):
         metadata = self.app / ".agy-lab-release.json"
         metadata.write_text(json.dumps({"version": "1.2.3", "platform": "windows", "arch": "x64"}) + "\n", encoding="utf-8")

@@ -41,6 +41,19 @@ class LinuxPackageTest(FixtureTest):
     def package(self, version='v1.2.3'):
         return package_linux(self.app, version, self.root / 'release')
 
+    def test_enhanced_package_uses_the_same_debian_identity_and_install_path(self):
+        metadata = json.loads(self.metadata.read_text())
+        metadata['edition'] = 'enhanced'
+        self.metadata.write_text(json.dumps(metadata))
+        artifact = package_linux(self.app, '1.2.3', self.root / 'release', 'enhanced')
+        self.assertEqual(artifact.name, 'agy-lab-1.2.3-enhanced-linux-amd64.deb')
+        for field, expected in [('Package', 'agy-lab'), ('Version', '1.2.3'), ('Architecture', 'amd64')]:
+            self.assertEqual(subprocess.check_output(['dpkg-deb', '--field', str(artifact), field], text=True).strip(), expected)
+        listed = subprocess.check_output(['dpkg-deb', '--contents', str(artifact)], text=True)
+        self.assertIn('./opt/agy-lab/', listed)
+        with self.assertRaisesRegex(ValueError, 'basic'):
+            package_linux(self.app, '1.2.4', self.root / 'release')
+
     def test_metadata_layout_and_root_owned_unprivileged_modes(self):
         # Privileged and world-writable source bits must not leak into the package.
         (self.app / 'agy-lab-bin').chmod(0o4777)

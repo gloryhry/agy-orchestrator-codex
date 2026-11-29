@@ -3,10 +3,20 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from release_common import parse_version
+from release_common import PACKAGES, package_filename, parse_version
 
 
 class ReleaseVersionTest(unittest.TestCase):
+    def test_six_unique_filenames_preserve_the_basic_download_names(self):
+        names = []
+        for target, (_, suffix) in PACKAGES.items():
+            self.assertEqual(package_filename(target, 'v1.2.3'), 'agy-lab-1.2.3-' + suffix)
+            self.assertEqual(package_filename(target, '1.2.3', 'enhanced'), 'agy-lab-1.2.3-enhanced-' + suffix)
+            names.extend(package_filename(target, '1.2.3', edition) for edition in ('basic', 'enhanced'))
+        self.assertEqual(len(set(names)), 6)
+        with self.assertRaises(ValueError):
+            package_filename('linux', '1.2.3', 'unknown')
+
     def test_stable_native_package_versions(self):
         self.assertEqual(parse_version("v1.2.3"), {
             "version": "1.2.3", "core": "1.2.3", "windows": "1.2.3.0",

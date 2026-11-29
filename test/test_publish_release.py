@@ -9,6 +9,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from publish_release import GitHub, PACKAGES, assemble, publish
+from release_common import EDITIONS, package_filename, sha256_file
+from release_inputs import ADDON_PATCH
 
 COMMIT = "a" * 40
 VERSION = "0.3.0-rc.1"
@@ -119,32 +121,58 @@ class ReleasePublicationTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
-        for target, (arch, suffix) in PACKAGES.items():
-            package = self.directory / f"agy-lab-{VERSION}-{suffix}"
-            package.write_bytes(b"fixture-" + target.encode())
-            record = {"schema_version": 1, "version": VERSION, "tag": TAG,
-                      "commit": COMMIT, "source_dirty": False, "platform": target, "arch": arch,
-                      "antigravity_version": "2.36.0", "electron_version": "44.9.1",
-                      "filename": package.name, "size": package.stat().st_size,
-                      "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}
-            (self.directory / f"build-info-{target}.json").write_text(json.dumps(record))
+        for target, (arch, _) in PACKAGES.items():
+            for edition in EDITIONS:
+                package = self.directory / package_filename(target, VERSION, edition)
+                package.write_bytes(f'fixture-{target}-{edition}'.encode())
+                record = {"schema_version": 2, "version": VERSION, "tag": TAG,
+                          "commit": COMMIT, "source_dirty": False, "platform": target, "arch": arch,
+                          'edition': edition, 'addons': {},
+                          "antigravity_version": "2.36.0", "electron_version": "44.9.1",
+                          "filename": package.name, "size": package.stat().st_size,
+                          "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}
+                if edition == 'enhanced':
+                    record['addons'] = {'antigravity-zh': 'c' * 40, 'agy-context-speed': 'd' * 40}
+                    record['context_speed_patch_sha256'] = sha256_file(ADDON_PATCH)
+                (self.directory / f"build-info-{target}-{edition}.json").write_text(json.dumps(record))
 
-    def test_assembly_requires_all_three_targets_and_hashes_every_asset(self):
+    def test_assembly_requires_both_editions_of_all_three_targets_and_hashes_every_asset(self):
         paths = assemble(self.directory, VERSION, TAG, COMMIT)
-        self.assertEqual(len(paths), 5)
+        self.assertEqual(len(paths), 8)
         info = json.loads((self.directory / "build-info.json").read_text())
         self.assertEqual({row["platform"] for row in info["artifacts"]}, {"linux", "macos", "windows"})
+        self.assertEqual({(row['platform'], row['edition']) for row in info['artifacts']},
+                         {(platform, edition) for platform in PACKAGES for edition in EDITIONS})
         checksums = (self.directory / "SHA256SUMS.txt").read_text().splitlines()
-        self.assertEqual(len(checksums), 4)
+        self.assertEqual(len(checksums), 7)
         for line in checksums:
             digest, name = line.split("  ")
             self.assertEqual(digest, hashlib.sha256((self.directory / name).read_bytes()).hexdigest())
 
     def test_incomplete_build_has_no_publishable_manifest(self):
-        (self.directory / "build-info-windows.json").unlink()
+        (self.directory / "build-info-windows-basic.json").unlink()
         with self.assertRaises(FileNotFoundError):
             assemble(self.directory, VERSION, TAG, COMMIT)
         self.assertFalse((self.directory / "build-info.json").exists())
+
+    def test_all_enhanced_records_missing_cannot_fall_back_to_a_basic_only_release(self):
+        for path in self.directory.glob('build-info-*-enhanced.json'):
+            path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            assemble(self.directory, VERSION, TAG, COMMIT)
+        self.assertFalse((self.directory / 'build-info.json').exists())
+
+    def test_addon_commits_and_lab_patch_are_required_and_identical_across_platforms(self):
+        path = self.directory / 'build-info-macos-enhanced.json'
+        original = json.loads(path.read_text())
+        for field, value in [('addons', {}), ('addons', {'antigravity-zh': 'e' * 40, 'agy-context-speed': 'd' * 40}),
+                             ('context_speed_patch_sha256', '0' * 64), ('edition', 'basic')]:
+            with self.subTest(field=field, value=value):
+                record = {**original, field: value}
+                path.write_text(json.dumps(record))
+                with self.assertRaises(ValueError):
+                    assemble(self.directory, VERSION, TAG, COMMIT)
+        path.write_text(json.dumps(original))
 
     def test_corrupted_package_is_rejected(self):
         next(self.directory.glob("*.deb")).write_bytes(b"broken")
@@ -152,7 +180,7 @@ class ReleasePublicationTest(unittest.TestCase):
             assemble(self.directory, VERSION, TAG, COMMIT)
 
     def test_mixed_source_commits_are_rejected(self):
-        record_file = self.directory / "build-info-macos.json"
+        record_file = self.directory / "build-info-macos-basic.json"
         value = json.loads(record_file.read_text())
         value["commit"] = "b" * 40
         record_file.write_text(json.dumps(value))
@@ -160,19 +188,19 @@ class ReleasePublicationTest(unittest.TestCase):
             assemble(self.directory, VERSION, TAG, COMMIT)
 
     def test_uncommitted_source_cannot_be_assembled_as_a_release(self):
-        record_file = self.directory / "build-info-linux.json"
+        record_file = self.directory / "build-info-linux-basic.json"
         record = json.loads(record_file.read_text())
         record["source_dirty"] = True
         record_file.write_text(json.dumps(record))
         with self.assertRaises(ValueError):
             assemble(self.directory, VERSION, TAG, COMMIT)
 
-    def test_success_publishes_only_after_the_five_remote_assets_match(self):
+    def test_success_publishes_only_after_the_eight_remote_assets_match(self):
         github = FakeGitHub()
         publish(self.directory, VERSION, TAG, COMMIT, github)
         self.assertFalse(github.state["draft"])
         self.assertTrue(github.state["prerelease"])
-        self.assertEqual(len(github.state["assets"]), 5)
+        self.assertEqual(len(github.state["assets"]), 8)
         self.assertEqual(github.actions, ["create", "upload", "publish"])
 
     def test_publish_finds_the_uploaded_draft_when_tag_lookup_returns_404(self):
