@@ -7,10 +7,11 @@
 // file stay Lab-only: the language server rebuilds its summaries from the conversations
 // directory at startup, and replaces the legacy file on every write, which would break a link.
 // `presence` holds the per-conversation locks, so sharing it keeps the two apps from working
-// in one conversation at once. Applied before the language server starts.
+// in one conversation at once. The project registry lives in the sibling config tree.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mergeProjects } = require('./history-projects.cjs');
 
 const HISTORY = ['conversations', 'brain', 'annotations', 'chapter_titles', 'presence'];
 const MODES = ['separate', 'shared'];
@@ -37,8 +38,14 @@ function writeMode(userData, mode) {
 
 function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
   const changes = [];
-  for (const rel of HISTORY) {
-    const target = path.join(labAppDir, rel);
+  const entries = HISTORY.map(rel => ({
+    rel, target: path.join(labAppDir, rel), source: path.join(originalAppDir, rel),
+  }));
+  entries.push({
+    rel: 'projects', target: path.join(path.dirname(labAppDir), 'config', 'projects'),
+    source: path.join(path.dirname(originalAppDir), 'config', 'projects'),
+  });
+  for (const { rel, target, source } of entries) {
     const current = fs.lstatSync(target, { throwIfNoEntry: false });
     const backup = `${target}.lab-local`;
     const savedLink = path.join(staging, `${rel}.previous`);
@@ -49,8 +56,6 @@ function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
       }
       continue;
     }
-    const source = path.join(originalAppDir, rel);
-    // Only empty directories are created on the original side; histories are never merged.
     fs.mkdirSync(source, { recursive: true });
     if (current?.isSymbolicLink() &&
         path.resolve(path.dirname(target), fs.readlinkSync(target)) === path.resolve(source)) continue;
@@ -58,9 +63,10 @@ function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
       throw new Error(`无法保留 ${target}：${backup} 已存在。`);
     }
     const replacement = path.join(staging, `${rel}.link`);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.symlinkSync(source, replacement, platform === 'win32' ? 'junction' : 'dir');
     changes.push({ rel, target, previous: current ? (current.isSymbolicLink() ? savedLink : backup) : null,
-      replacement, backup });
+      replacement, backup, source });
   }
   return changes;
 }
@@ -83,10 +89,10 @@ function rollbackChanges(changes, mode) {
 
 function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.platform, log = console } = {}) {
   if (!MODES.includes(mode)) throw new Error('对话记录模式无效。');
-  if (mode === 'separate' && !fs.existsSync(labAppDir)) return;
   fs.mkdirSync(labAppDir, { recursive: true });
   const staging = fs.mkdtempSync(path.join(labAppDir, '.agy-history-'));
   let changes = [];
+  const addedProjects = [];
   let keepStaging = false;
   try {
     changes = prepareChanges(labAppDir, originalAppDir, mode, staging, platform);
@@ -95,6 +101,9 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
         fs.renameSync(change.target, change.previous);
         change.moved = true;
       }
+      if (mode === 'shared' && change.rel === 'projects' && fs.existsSync(change.backup)) {
+        mergeProjects(change.backup, change.source, addedProjects);
+      }
       if (change.replacement) {
         fs.renameSync(change.replacement, change.target);
         change.installed = true;
@@ -102,6 +111,9 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
     }
   } catch (error) {
     const failures = rollbackChanges(changes, mode);
+    for (const file of addedProjects) {
+      try { fs.unlinkSync(file); } catch (undoError) { failures.push(`${file}: ${undoError.message}`); }
+    }
     keepStaging = failures.length > 0;
     const recovery = keepStaging ? ` 回滚未完成：${failures.join('; ')}。中间文件保留在 ${staging}。` : '';
     throw new Error(`无法切换对话记录：${error.message}${recovery}`, { cause: error });
@@ -128,17 +140,13 @@ function originalRunning(platform = process.platform, run = spawnSync) {
   return result.status === 0;
 }
 
-// Registered before the original app's ready handlers, so the language server waits for the answer.
-function warnIfOriginalRunning(app, dialog) {
-  app.on('ready', () => {
-    if (!originalRunning()) return;
-    const choice = dialog.showMessageBoxSync({
-      type: 'warning', buttons: ['退出 Lab', '仍然打开'], defaultId: 0, cancelId: 0,
-      message: '原版 Antigravity 正在运行',
-      detail: 'Lab 与原版共用对话记录，同时运行可能导致对话列表缺失。建议先退出原版，再打开 Lab。',
-    });
-    if (choice === 0) app.exit(0);
-  });
+function confirmSharedStartup(dialog) {
+  if (!originalRunning()) return true;
+  return dialog.showMessageBoxSync({
+    type: 'warning', buttons: ['退出 Lab', '仍然打开'], defaultId: 0, cancelId: 0,
+    message: '原版 Antigravity 正在运行',
+    detail: 'Lab 与原版共用对话和项目，同时编辑可能覆盖对方的更改。建议先退出原版，再打开 Lab。',
+  }) === 1;
 }
 
-module.exports = { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, warnIfOriginalRunning };
+module.exports = { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, confirmSharedStartup };

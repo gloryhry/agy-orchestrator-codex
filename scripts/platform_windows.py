@@ -94,18 +94,24 @@ def validate_installer(installer, version):
         raise RuntimeError(f"Installer version {product_version!r} does not match installed Antigravity {version!r}")
 
 
-def identify_verified_source(source):
-    resources = source / "resources"
-    archive_digest = sha256_file(resources / "app.asar")
+def identify_source_version(source):
+    archive_digest = sha256_file(source / "resources" / "app.asar")
     versions = [
         version for version, hashes in WINDOWS_INPUT_SHA256.items()
         if hashes["app.asar"] == archive_digest
     ]
     if len(versions) != 1:
         raise RuntimeError("resources\\app.asar does not match a supported official Windows x64 SHA-256")
-    version = versions[0]
+    return versions[0]
+
+
+def identify_verified_source(source):
+    resources = source / "resources"
+    version = identify_source_version(source)
     expected = WINDOWS_INPUT_SHA256[version]
     for relative, expected_hash in expected.items():
+        if relative == "app.asar":
+            continue
         path = resources.joinpath(*relative.split("/"))
         display_path = relative.replace("/", "\\")
         if not path.is_file():

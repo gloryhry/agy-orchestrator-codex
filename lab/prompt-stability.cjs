@@ -7,9 +7,10 @@
 // mode, which re-bills the whole history. Following OpenAI's guidance, this module:
 // - sends one stable tool list per connection (every tool AGY has offered, in first-seen
 //   order) and names the tools AGY offers this time, for `allowed_tools`;
-// - keeps the first system prompt of a session as the system message and states later
-//   changes in a developer message appended after the history.
+// - sends a one-off prompt change after the history. When the host repeats the new
+//   instructions, they become the prefix so subsequent history can grow past it.
 const fs = require('node:fs');
+const { isDeepStrictEqual } = require('node:util');
 
 const TOOL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 100;
@@ -47,6 +48,44 @@ function systemDifference(base, current) {
   return { removed, added };
 }
 
+function stableSystem(session, systemInstruction) {
+  if (!session) return { systemInstruction };
+  const current = paragraphs(systemInstruction);
+  // A second consecutive copy of a changed prompt is cheaper to adopt than to keep
+  // appending the same delta. A return to the base cancels the pending change.
+  if (session.base && !isDeepStrictEqual(current, session.pending)) {
+    const difference = systemDifference(session.base.paragraphs, current);
+    if (difference) {
+      const { removed, added } = difference;
+      const changed = removed.length > 0 || added.length > 0;
+      session.pending = changed ? current : undefined;
+      return {
+        systemInstruction: session.base.systemInstruction,
+        update: changed ? updateText(removed, added) : undefined,
+      };
+    }
+  }
+  session.base = { systemInstruction, paragraphs: current };
+  session.pending = undefined;
+  return { systemInstruction };
+}
+
+// Compatible APIs cannot restrict the stable tool catalogue with allowed_tools. Put a
+// repeated restriction before the history; discard it immediately when the tools return.
+function describeToolAvailability(session, stable, unavailable) {
+  const note = unavailable.length
+    ? `These tools are not available at this step; do not call them: ${unavailable.join(', ')}.` : undefined;
+  const repeated = !session || note === session.toolNote;
+  if (session) session.toolNote = note;
+  if (!note) return;
+  if (repeated) {
+    const instruction = stable.systemInstruction;
+    stable.systemInstruction = { ...instruction, parts: [...(instruction?.parts || []), { text: '\n\n' + note }] };
+  } else {
+    stable.update = stable.update ? `${stable.update}\n\n${note}` : `Note from the host application. ${note}`;
+  }
+}
+
 class PromptStability {
   constructor(file) {
     this.file = file;
@@ -78,48 +117,39 @@ class PromptStability {
     return kept.map(item => item.declaration);
   }
 
-  // Returns the system instruction to send and, when the prompt changed within the session,
-  // the developer message that states the change.
-  stableSystem(sessionId, systemInstruction) {
-    if (!sessionId || !systemInstruction) return { systemInstruction };
-    const current = paragraphs(systemInstruction);
-    const base = this.sessions.get(sessionId);
-    if (base) {
-      const difference = systemDifference(base.paragraphs, current);
-      if (difference) {
-        this.touch(sessionId, base);
-        if (!difference.removed.length && !difference.added.length) return { systemInstruction: base.systemInstruction };
-        return { systemInstruction: base.systemInstruction, update: updateText(difference.removed, difference.added) };
-      }
-    }
-    this.touch(sessionId, { systemInstruction, paragraphs: current });
-    return { systemInstruction };
-  }
-
   // Rewrites a Gemini-format request for OpenAI's cache and returns what the provider
   // request needs: the tool names AGY offered and the optional system update.
-  apply(connectionId, request) {
+  apply(connectionId, request, { describeUnavailable = false } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
     const tools = this.stableTools(connectionId, offered);
-    const { systemInstruction, update } = this.stableSystem(request.sessionId, request.systemInstruction);
+    const session = this.sessionFor(connectionId, request.sessionId);
+    const stable = stableSystem(session, request.systemInstruction);
+    const allowedTools = offered.map(declaration => declaration.name);
+    let offeredNames;
+    if (describeUnavailable) {
+      const allowed = new Set(allowedTools);
+      const unavailable = tools.map(tool => tool.name).filter(name => !allowed.has(name));
+      if (unavailable.length) offeredNames = allowed;
+      describeToolAvailability(session, stable, unavailable);
+    }
     return {
-      request: { ...request, systemInstruction, tools: tools.length ? [{ functionDeclarations: tools }] : undefined },
-      allowedTools: offered.map(declaration => declaration.name),
-      systemUpdate: update,
+      request: {
+        ...request, systemInstruction: stable.systemInstruction,
+        tools: tools.length ? [{ functionDeclarations: tools }] : undefined,
+      },
+      allowedTools, systemUpdate: stable.update, offered: offeredNames,
     };
   }
 
-  // For providers without `allowed_tools`: the tools of the stable list AGY did not offer now.
-  static unavailableTools(request, offered) {
-    const names = (request.tools || []).flatMap(group => group.functionDeclarations || []).map(item => item.name);
-    return names.filter(name => !offered.includes(name));
-  }
-
-  touch(sessionId, value) {
-    this.sessions.delete(sessionId);
-    this.sessions.set(sessionId, value);
+  sessionFor(connectionId, sessionId) {
+    if (!sessionId) return;
+    const key = JSON.stringify([connectionId, sessionId]);
+    const session = this.sessions.get(key) || {};
+    this.sessions.delete(key);
+    this.sessions.set(key, session);
     if (this.sessions.size > MAX_SESSIONS) this.sessions.delete(this.sessions.keys().next().value);
+    return session;
   }
 
   save() {
@@ -135,11 +165,4 @@ class PromptStability {
   }
 }
 
-// Adds the tools that may not be called now to the update appended after the history.
-function withUnavailableTools(update, unavailable) {
-  if (!unavailable.length) return update;
-  const note = `These tools are not available at this step; do not call them: ${unavailable.join(', ')}.`;
-  return update ? `${update}\n\n${note}` : `Note from the host application. ${note}`;
-}
-
-module.exports = { PromptStability, systemDifference, withUnavailableTools };
+module.exports = { PromptStability };

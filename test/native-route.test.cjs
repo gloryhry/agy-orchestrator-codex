@@ -440,3 +440,69 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   const row = proxy.inventory.snapshot().find(item => item.path === '/agy-lab-external/v1internal:streamGenerateContent');
   assert.equal(row.recentCalls.at(-1).unofferedCalls, 1);
 });
+
+for (const wireApi of ['chat', 'responses']) {
+  test(`${wireApi} requests recover a growing cached prefix after plugins and rules change`, async context => {
+    const textReply = number => wireApi === 'chat'
+      ? { events: [{ choices: [{ index: 0, delta: { content: `reply ${number}` }, finish_reason: 'stop' }] }] }
+      : { events: [
+        { type: 'response.output_text.delta', delta: `reply ${number}` },
+        { type: 'response.completed', response: { status: 'completed', output: [] } },
+      ] };
+    const toolReply = id => wireApi === 'chat'
+      ? { events: [
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id,
+          function: { name: 'plugin_tool', arguments: '{}' } }] } }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      ] }
+      : { events: [{ type: 'response.completed', response: { status: 'completed', output: [
+        { type: 'function_call', call_id: id, name: 'plugin_tool', arguments: '{}' },
+      ] } }] };
+    const { proxy, provider, connections } = await nativeFixture(context, [
+      textReply(1), textReply(2), textReply(3), textReply(4), toolReply('blocked'),
+      textReply(5), toolReply('restored'),
+    ], false, new PromptStability());
+    if (wireApi === 'responses') connections[0].wireApi = 'responses';
+
+    const tool = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
+    const allTools = [tool('read_file'), tool('plugin_tool')];
+    const activeTools = [tool('read_file')];
+    const system = changed => ({ parts: [{ text: [
+      'You are AGY.', 'Use tools.', changed, 'Cite files.', 'Be brief.', 'Finish the task.',
+    ].join('\n\n') }] });
+    const before = '<skills>existing skill</skills>\nGlobal rule: old';
+    const after = '<skills>new skill</skills>\nGlobal rule: updated';
+    const contents = [{ role: 'user', parts: [{ text: 'Work on the task.' }] }];
+    const results = [];
+    for (let turn = 1; turn <= 5; turn++) {
+      const response = await generation(proxy, { model: GROUP, request: {
+        sessionId: 's1', contents: structuredClone(contents),
+        systemInstruction: system(turn === 1 ? before : after),
+        tools: [{ functionDeclarations: turn === 1 ? allTools : activeTools }],
+      } });
+      assert.equal(response.status, 200);
+      const parts = events(await response.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
+      results.push(parts);
+      contents.push({ role: 'model', parts: [{ text: `reply ${turn}` }] },
+        { role: 'user', parts: [{ text: `Continue ${turn}.` }] });
+    }
+
+    const entries = payload => wireApi === 'chat' ? payload.messages : payload.input;
+    const fourth = entries(provider[3].payload);
+    const fifth = entries(provider[4].payload);
+    assert.deepEqual(fifth.slice(0, fourth.length), fourth,
+      'a stable instruction change and tool removal must stop moving the prefix');
+    assert.match(JSON.stringify(entries(provider[1].payload)), /Global rule: updated/,
+      'changed rules must apply immediately');
+    assert.deepEqual(results[4].filter(part => part.functionCall), []);
+    assert.match(JSON.stringify(provider[5].payload), /Tool plugin_tool is not available at this step/);
+
+    const restored = await generation(proxy, { model: GROUP, request: {
+      sessionId: 's1', contents, systemInstruction: system(after), tools: [{ functionDeclarations: allTools }],
+    } });
+    assert.equal(restored.status, 200);
+    const restoredParts = events(await restored.text())
+      .flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
+    assert.deepEqual(restoredParts.filter(part => part.functionCall).map(part => part.functionCall.name), ['plugin_tool']);
+  });
+}

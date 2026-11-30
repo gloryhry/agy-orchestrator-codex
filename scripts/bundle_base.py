@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import plistlib
 import re
 import shutil
@@ -13,6 +14,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+INSTALLER_OAUTH_CONFIG = Path("build/source/google-oauth-client.json")
 DEFAULT_CHECKSUMS = PROJECT_ROOT / "build" / "source" / "electron-44.9.1-SHASUMS256.txt"
 ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
@@ -125,16 +127,16 @@ def bundle_context_speed(project, app_root):
         shutil.copy2(project / 'LICENSE', payload / 'LICENSE')
 
 
-def find_asar():
+def find_asar(search_path=None):
     local_mjs = PROJECT_ROOT / "node_modules" / "@electron" / "asar" / "bin" / "asar.mjs"
     if local_mjs.is_file():
-        node = shutil.which("node")
+        node = shutil.which("node", path=search_path)
         if node:
             return [node, str(local_mjs)]
     local_bin = PROJECT_ROOT / "node_modules" / ".bin" / "asar"
     if local_bin.is_file():
         return [str(local_bin)]
-    executable = shutil.which("asar")
+    executable = shutil.which("asar", path=search_path)
     if executable:
         return [executable]
     raise RuntimeError(
@@ -392,18 +394,53 @@ def patch_updater(app_root):
     update_file(path, transform)
 
 
+def read_google_oauth_client():
+    config_file = os.environ.get("AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE")
+    if config_file is None:
+        config_file = PROJECT_ROOT / INSTALLER_OAUTH_CONFIG
+        if not config_file.exists():
+            return None
+    try:
+        config = json.loads(Path(config_file).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        raise RuntimeError("Could not read the Google OAuth client configuration") from None
+
+    installed = config.get("installed") if isinstance(config, dict) and "web" not in config else None
+    if not isinstance(installed, dict):
+        raise RuntimeError("Google OAuth configuration must contain an installed client")
+    client_id = installed.get("client_id")
+    client_secret = installed.get("client_secret")
+    if not isinstance(client_id, str) or not client_id.strip():
+        raise RuntimeError("Google OAuth configuration has an invalid client ID")
+    if "client_secret" in installed and (not isinstance(client_secret, str) or not client_secret.strip()):
+        raise RuntimeError("Google OAuth configuration has an invalid client secret")
+
+    client = {"client_id": client_id}
+    if client_secret is not None:
+        client["client_secret"] = client_secret
+    return client
+
+
+def bundle_google_oauth_client(lab_root):
+    client = read_google_oauth_client()
+    if client is not None:
+        (lab_root / "google-oauth-client.json").write_text(json.dumps(client), encoding="utf-8")
+
+
 def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_desktop=False, ssh=True):
     from bundle_ssh import patch_ssh  # bundle_ssh builds on this module's helpers
 
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
     excluded = ([] if chinese else ['zh.cjs', 'zh-runtime.js'])
+    excluded += ['google-oauth-client.json', '__pycache__', '*.pyc']
     # The sidecar bootstrap is copied into the payload, not the Electron module directory.
     excluded.append('context-speed-bootstrap.mjs')
     if not context_speed:
         excluded += ['context-speed.cjs', 'context-speed-payload']
     shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
                     ignore=shutil.ignore_patterns(*excluded))
+    bundle_google_oauth_client(app_root / "dist" / "lab")
     hooks = []
     if chinese:
         hooks.append("require('./zh.cjs').enableChinese(app, session);")

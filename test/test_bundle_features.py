@@ -1,3 +1,5 @@
+from contextlib import ExitStack
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -9,6 +11,33 @@ from bundle_base import PROJECT_ROOT, install_lab
 
 
 class BundleFeaturesTest(unittest.TestCase):
+    def test_oauth_configuration_and_cache_exclusions_survive_optional_feature_bundling(self):
+        for chinese, panel in [(False, False), (True, False), (True, True)]:
+            for client in (None, {'client_id': 'fixture-client', 'client_secret': 'fixture-secret'}):
+                with self.subTest(chinese=chinese, panel=panel, configured=client is not None), \
+                        tempfile.TemporaryDirectory() as temporary, ExitStack() as contexts:
+                    root = Path(temporary)
+                    lab = root / 'lab'
+                    lab.mkdir()
+                    (lab / 'main.cjs').write_bytes((PROJECT_ROOT / 'lab/main.cjs').read_bytes())
+                    (lab / 'google-oauth-client.json').write_text('stale source configuration')
+                    (lab / '__pycache__').mkdir()
+                    (lab / '__pycache__/cached.pyc').touch()
+                    (lab / 'cached.pyc').touch()
+                    for name in ('patch_main', 'patch_paths', 'patch_language_server', 'patch_wsl', 'patch_menu', 'patch_updater'):
+                        contexts.enter_context(patch('bundle_base.' + name))
+                    contexts.enter_context(patch('bundle_ssh.patch_ssh'))
+                    contexts.enter_context(patch('bundle_base.read_google_oauth_client', return_value=client))
+                    app = root / 'app'
+                    install_lab(app, lab, chinese=chinese, context_speed=panel)
+                    bundled = app / 'dist/lab'
+                    config = bundled / 'google-oauth-client.json'
+                    self.assertEqual(config.is_file(), client is not None)
+                    if client is not None:
+                        self.assertEqual(json.loads(config.read_text()), client)
+                    self.assertFalse((bundled / '__pycache__').exists())
+                    self.assertFalse((bundled / 'cached.pyc').exists())
+
     def test_basic_excludes_optional_startup_code_and_local_zh_builds_still_work(self):
         for chinese, panel in [(False, False), (True, False), (True, True)]:
             with self.subTest(chinese=chinese, panel=panel), tempfile.TemporaryDirectory() as temporary:

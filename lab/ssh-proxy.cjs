@@ -220,7 +220,6 @@ module.exports = {
   UNKNOWN_STATUS,
   createGate,
   createSshProxy,
-  proxyToken,
   prepare: (hostId, route, existing) => sshProxy().prepare(hostId, route, existing),
   statusLine: (hostId, text, lab, route) => sshProxy().statusLine(hostId, text, lab, route),
 };

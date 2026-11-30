@@ -6,6 +6,17 @@ const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { createKeychainSlot, createWindowsCredentialSlot } = require('../lab/google-credential-slot.cjs');
 
+test('credential payload encoding follows each platform format', () => {
+  const payload = JSON.stringify({ id_token_email: '测试@example.test', token: { refresh_token: 'fixture' } });
+  const mac = createKeychainSlot({ service: 'test', account: 'test' });
+  const windows = createWindowsCredentialSlot({ target: 'test', user: 'test' });
+  const linux = createLinuxCredentialSlot({ service: 'test', account: 'test' });
+
+  assert.equal(mac.payloadOf(mac.valueFromPayload(payload)), payload);
+  assert.equal(windows.valueFromPayload(payload), payload);
+  assert.equal(linux.valueFromPayload(payload), payload);
+});
+
 test('rejects unsafe credential values without starting security', async t => {
   const spawn = t.mock.method(childProcess, 'spawn', () => { throw new Error('unexpected spawn'); });
   const slot = createKeychainSlot({ service: 'agy-lab-test', account: 'invalid-test' });

@@ -5,6 +5,8 @@ own. The Windows x64 2.35.1 and 2.35.2 servers share one PE64 layout; 2.36.0
 has its own.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
 import plistlib

@@ -12,14 +12,34 @@ const quiet = { info() {}, error(message) { throw new Error(message); } };
 function fixture(context) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-history-'));
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const original = path.join(root, 'original');
-  const lab = path.join(root, 'lab');
+  const originalGemini = path.join(root, 'original-gemini');
+  const labGemini = path.join(root, 'lab-gemini');
+  const original = path.join(originalGemini, 'antigravity');
+  const lab = path.join(labGemini, 'agy-lab');
+  const originalProjects = path.join(originalGemini, 'config', 'projects');
+  const labProjects = path.join(labGemini, 'config', 'projects');
   fs.mkdirSync(path.join(original, 'conversations'), { recursive: true });
   fs.writeFileSync(path.join(original, 'conversations', 'o.db'), 'original');
   fs.mkdirSync(path.join(lab, 'conversations'), { recursive: true });
   fs.writeFileSync(path.join(lab, 'conversations', 'l.db'), 'lab');
   fs.writeFileSync(path.join(lab, 'conversation_summaries.db'), 'lab index');
-  return { root, original, lab };
+  return { root, original, lab, originalProjects, labProjects };
+}
+
+function writeProject(directory, project) {
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, `${project.id}.json`), JSON.stringify(project));
+}
+
+function readProject(directory, id) {
+  return JSON.parse(fs.readFileSync(path.join(directory, `${id}.json`), 'utf8'));
+}
+
+function replaceProject(directory, project) {
+  const file = path.join(directory, `${project.id}.json`);
+  const temporary = `${file}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(project));
+  fs.renameSync(temporary, file);
 }
 
 test('defaults to separate history and rejects unknown modes', context => {
@@ -62,6 +82,102 @@ function populateHistories(lab, original) {
     }
   }
 }
+
+test('upgrades shared history to share complete projects and restores the Lab projects on separation', context => {
+  const { lab, original, labProjects, originalProjects } = fixture(context);
+  populateHistories(lab, original);
+  for (const rel of HISTORY) {
+    fs.renameSync(path.join(lab, rel), path.join(lab, `${rel}.lab-local`));
+    fs.symlinkSync(path.join(original, rel), path.join(lab, rel), 'dir');
+  }
+
+  const originalProject = {
+    id: 'original-project',
+    name: 'Shared name',
+    projectResources: { resources: [{ folderUri: 'file:///tmp/original-project' }] },
+    settings: { shellSetupScript: 'export ORIGINAL=1', fileAccessPolicy: 'AGENT_SETTING_POLICY_ASK' },
+  };
+  const labProject = {
+    id: 'lab-project',
+    name: 'Shared name',
+    projectResources: { resources: [{ folderUri: 'file:///tmp/lab-project' }] },
+    settings: { shellSetupScript: 'export LAB=1', internetPolicy: 'AGENT_SETTING_POLICY_DENY' },
+  };
+  const originalDuplicate = { id: 'same-id', name: 'Original copy', settings: { shellSetupScript: 'original' } };
+  const labDuplicate = { id: 'same-id', name: 'Lab copy', settings: { shellSetupScript: 'lab' } };
+  writeProject(originalProjects, originalProject);
+  writeProject(originalProjects, originalDuplicate);
+  writeProject(labProjects, labProject);
+  writeProject(labProjects, labDuplicate);
+
+  applyHistoryMode(lab, original, 'shared', { log: quiet });
+  applyHistoryMode(lab, original, 'shared', { log: quiet });
+
+  assert.deepEqual(fs.readdirSync(originalProjects).sort(), ['lab-project.json', 'original-project.json', 'same-id.json']);
+  assert.deepEqual(readProject(labProjects, 'original-project'), originalProject);
+  assert.deepEqual(readProject(labProjects, 'same-id'), originalDuplicate);
+  const mergedLabProject = readProject(originalProjects, 'lab-project');
+  assert.notEqual(mergedLabProject.name.toLowerCase(), originalProject.name.toLowerCase());
+  assert.deepEqual({ ...mergedLabProject, name: labProject.name }, labProject);
+  for (const rel of HISTORY) assert.ok(fs.lstatSync(path.join(lab, rel)).isSymbolicLink());
+
+  const changedInLab = {
+    ...mergedLabProject,
+    name: 'Changed in Lab',
+    settings: { ...mergedLabProject.settings, shellSetupScript: 'export LAB=2' },
+  };
+  replaceProject(labProjects, changedInLab);
+  assert.deepEqual(readProject(originalProjects, changedInLab.id), changedInLab);
+  const changedInOriginal = {
+    ...originalProject,
+    name: 'Changed in original',
+    settings: { ...originalProject.settings, shellSetupScript: 'export ORIGINAL=2' },
+  };
+  replaceProject(originalProjects, changedInOriginal);
+  assert.deepEqual(readProject(labProjects, changedInOriginal.id), changedInOriginal);
+  const createdInLab = { id: 'new-lab', name: 'New in Lab' };
+  const createdInOriginal = { id: 'new-original', name: 'New in original' };
+  writeProject(labProjects, createdInLab);
+  writeProject(originalProjects, createdInOriginal);
+  assert.deepEqual(readProject(originalProjects, createdInLab.id), createdInLab);
+  assert.deepEqual(readProject(labProjects, createdInOriginal.id), createdInOriginal);
+
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+  assert.deepEqual(fs.readdirSync(labProjects).sort(), ['lab-project.json', 'same-id.json']);
+  assert.deepEqual(readProject(labProjects, 'lab-project'), labProject);
+  assert.deepEqual(readProject(labProjects, 'same-id'), labDuplicate);
+  assert.deepEqual(readProject(originalProjects, changedInLab.id), changedInLab);
+  assert.deepEqual(readProject(originalProjects, changedInOriginal.id), changedInOriginal);
+  assert.deepEqual(readProject(originalProjects, createdInLab.id), createdInLab);
+  assert.deepEqual(readProject(originalProjects, createdInOriginal.id), createdInOriginal);
+});
+
+test('rolls back a partially merged project library when its link cannot be installed', context => {
+  const { lab, original, labProjects, originalProjects } = fixture(context);
+  populateHistories(lab, original);
+  const originalProject = { id: 'original-project', name: 'Original' };
+  const labProject = { id: 'lab-project', name: 'Lab' };
+  writeProject(originalProjects, originalProject);
+  writeProject(labProjects, labProject);
+
+  const rename = fs.renameSync;
+  const mock = context.mock.method(fs, 'renameSync', (from, to) => {
+    if (String(from).endsWith('projects.link') && to === labProjects) throw new Error('fixture project link denied');
+    return rename(from, to);
+  });
+  assert.throws(() => applyHistoryMode(lab, original, 'shared', { log: quiet }), /fixture project link denied/);
+  mock.mock.restore();
+
+  assert.deepEqual(fs.readdirSync(originalProjects), ['original-project.json']);
+  assert.deepEqual(readProject(originalProjects, originalProject.id), originalProject);
+  assert.deepEqual(fs.readdirSync(labProjects), ['lab-project.json']);
+  assert.deepEqual(readProject(labProjects, labProject.id), labProject);
+  assert.equal(fs.existsSync(`${labProjects}.lab-local`), false);
+  for (const rel of HISTORY) {
+    assert.equal(fs.lstatSync(path.join(lab, rel)).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(path.join(lab, rel, 'fixture'), 'utf8'), `lab-${rel}`);
+  }
+});
 
 test('rolls back every directory when sharing fails partway through', context => {
   const { lab, original } = fixture(context);

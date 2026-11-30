@@ -105,5 +105,4 @@ module.exports = {
   proxyReachable,
   prepareServer,
   isActive: () => active,
-  warnUnreachable,
 };

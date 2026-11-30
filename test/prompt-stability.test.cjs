@@ -58,6 +58,22 @@ test('starts a new base when the system prompt changes too much', () => {
   assert.match(result.request.systemInstruction.parts[0].text, /^A different agent\./);
 });
 
+test('adopts repeated rule changes per connection and cancels a transient change on return', () => {
+  const stability = new PromptStability();
+  const changed = [...BASE.slice(0, -1), 'Always ask before editing.'];
+  const send = (connection, paragraphs) => stability.apply(connection, agyRequest(paragraphs, ['read_file']));
+  send('first', BASE);
+  assert.ok(send('first', changed).systemUpdate);
+  assert.equal(send('first', BASE).systemUpdate, undefined);
+  assert.equal(send('second', changed).systemUpdate, undefined);
+  assert.ok(send('first', changed).systemUpdate);
+  const adopted = send('first', changed);
+  assert.equal(adopted.systemUpdate, undefined);
+  assert.equal(adopted.request.systemInstruction.parts[0].text, changed.join('\n\n'));
+  assert.ok(send('first', BASE).systemUpdate);
+  assert.equal(send('first', BASE).request.systemInstruction.parts[0].text, BASE.join('\n\n'));
+});
+
 test('limits callable tools with allowed_tools and appends the update last', () => {
   const stability = new PromptStability();
   stability.apply('c1', agyRequest(BASE, ['read_file', 'enter_plan_mode']));

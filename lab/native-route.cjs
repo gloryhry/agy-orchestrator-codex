@@ -7,7 +7,6 @@ const { once } = require('node:events');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
-const { PromptStability, withUnavailableTools } = require('./prompt-stability.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 
 // How often one generation may continue after calls to tools AGY did not offer.
@@ -45,13 +44,12 @@ function cacheFor(connection, request, effort, stability) {
   }
   // A request without tools would be handed the whole list with nothing to restrict it.
   if (!request.tools?.length) return plain;
-  const stable = stability.apply(connection.id, request);
+  const stable = stability.apply(connection.id, request, { describeUnavailable: true });
   if (!stable.allowedTools) return plain;
-  const unavailable = PromptStability.unavailableTools(stable.request, stable.allowedTools);
   return {
     request: stable.request,
-    cache: { key, session, systemUpdate: withUnavailableTools(stable.systemUpdate, unavailable) },
-    offered: unavailable.length ? new Set(stable.allowedTools) : undefined,
+    cache: { key, session, systemUpdate: stable.systemUpdate },
+    offered: stable.offered,
   };
 }
 

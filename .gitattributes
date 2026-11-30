@@ -1,2 +1,5 @@
 # Patch bytes must match the LF addon checkout and provenance hash on every OS.
 plugins/*.patch text eol=lf
+Install.cmd text eol=crlf
+Install.command text eol=lf
+scripts/linux_python.sh text eol=lf

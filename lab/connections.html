@@ -18,20 +18,27 @@
       <div class="card">
         <ul id="googleAccounts"></ul>
         <p id="googleEmpty" class="row muted">在主窗口登录 Google 后，账号会显示在这里。</p>
-        <form id="googleImport" class="row" hidden>
-          <input id="googleToken" type="password" autocomplete="off" required placeholder="Refresh Token 或导出的 JSON" aria-label="Refresh Token 或导出的 JSON">
-          <input id="googleImportEmail" type="email" autocomplete="off" placeholder="邮箱" aria-label="Google 邮箱">
-          <button id="googleImportSubmit" class="primary" type="submit">导入</button>
-        </form>
         <div class="row end">
-          <button id="googleImportOpen" type="button">导入 Refresh Token</button>
+          <button id="googleImportOpen" type="button" aria-controls="googleImport" aria-expanded="false">导入 RT / JSON…</button>
           <button id="googleAdd" type="button">添加 Google 账号</button>
+        </div>
+        <div id="googleImport" hidden>
+          <label for="googleBackupText">Refresh Token 或账号 JSON</label>
+          <textarea id="googleBackupText" rows="3" spellcheck="false" autocomplete="off" placeholder="粘贴 Refresh Token、Cockpit 导出的账号 JSON，或选择文件"></textarea>
+          <input id="googleBackupFile" type="file" accept=".json,.txt,application/json,text/plain" hidden>
+          <div id="googleBackupRows" role="group" aria-label="要导入的账号"></div>
+          <p id="googleBackupStatus" role="status" class="muted"></p>
+          <div class="row end">
+            <button id="googleBackupChoose" type="button">选择文件…</button>
+            <button id="googleBackupCancel" type="button">关闭</button>
+            <button id="googleBackupSubmit" type="button" class="primary">验证并导入</button>
+          </div>
         </div>
       </div>
     </section>
 
     <section aria-labelledby="historyTitle">
-      <h2 id="historyTitle">对话记录</h2>
+      <h2 id="historyTitle">对话记录与项目</h2>
       <div class="card">
         <label class="row field">与原版 Antigravity
           <select id="historyMode">

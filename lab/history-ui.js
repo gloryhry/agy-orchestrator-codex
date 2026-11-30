@@ -2,8 +2,9 @@
 
 // The language server keeps the history open, so the choice applies on the next start.
 function historyNote(mode, active) {
-  if (mode !== active) return '重启 Lab 后生效。';
-  return mode === 'shared' ? '与原版共用对话记录，请不要同时运行两个应用。' : '';
+  if (mode !== active) return mode === 'shared'
+    ? '重启后同步对话和项目，包括项目权限和启动脚本。' : '重启后恢复 Lab 自己的对话和项目。';
+  return mode === 'shared' ? '与原版共用对话和项目，包括项目权限和启动脚本。请勿同时运行两个应用。' : '';
 }
 
 function renderHistoryMode({ mode, active }) {

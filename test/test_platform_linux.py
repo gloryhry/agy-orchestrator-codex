@@ -15,7 +15,8 @@ import build_app  # noqa: E402
 from bundle_base import extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux import VERSIONS  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
-from platform_linux import identify_verified_source  # noqa: E402
+from package_installer import package_installer  # noqa: E402
+from platform_linux import identify_source_version, identify_verified_source  # noqa: E402
 from test_linux import elf_fixture  # noqa: E402
 
 
@@ -40,6 +41,23 @@ class BuildDispatchTest(unittest.TestCase):
                     ):
                         build_app.main()
                     main.assert_called_once_with()
+
+
+class InstallerPackageTest(unittest.TestCase):
+    def test_packages_the_installer(self):
+        client = {"client_id": "fixture-client", "client_secret": "fixture-secret"}
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "installer.zip"
+            with patch("package_installer.read_google_oauth_client", return_value=client):
+                package_installer(output)
+            with zipfile.ZipFile(output) as archive:
+                names = set(archive.namelist())
+                config = json.loads(archive.read("Antigravity-Lab-Installer/build/source/google-oauth-client.json"))
+            prefix = "Antigravity-Lab-Installer/"
+            self.assertIn(prefix + "Install.command", names)
+            self.assertIn(prefix + "scripts/install.py", names)
+            self.assertEqual(config, {"installed": client})
+            self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
 
 
 class DesktopMainPatchTest(unittest.TestCase):
@@ -161,6 +179,12 @@ class LinuxSourceTest(unittest.TestCase):
 
     def test_accepts_exact_official_inputs(self):
         self.assertEqual(identify_verified_source(self.source), "2.36.0")
+
+    def test_installer_can_identify_each_supported_source_version(self):
+        entry = VERSIONS['2.36.0']
+        for version in ('2.35.2', '2.36.0'):
+            with self.subTest(version=version), patch.dict(VERSIONS, {version: entry}, clear=True):
+                self.assertEqual(identify_source_version(self.source), version)
 
     def test_rejects_changed_asar(self):
         self.archive.write_bytes(b"tampered")

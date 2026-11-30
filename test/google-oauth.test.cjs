@@ -1,0 +1,141 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { configureClient, exchangeGoogleRefreshToken } = require('../lab/google-oauth.cjs');
+
+const DESKTOP_CLIENT = { client_id: 'test-client-id', client_secret: 'test-client-secret' };
+configureClient(DESKTOP_CLIENT);
+const refreshToken = '1//refresh-token-fixture';
+const accessToken = 'access-token-fixture';
+const aicode = 'https://www.googleapis.com/auth/aicode';
+const tokenResponse = {
+  access_token: accessToken, token_type: 'Bearer', expires_in: 3600, scope: `openid email ${aicode}`,
+};
+const userinfo = { email: ' User@Example.test ', email_verified: true };
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+
+test('renews an RT with the public desktop client and verifies the email', async () => {
+  const calls = [];
+  const started = Date.now();
+  const result = await exchangeGoogleRefreshToken(refreshToken, {
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      return calls.length === 1 ? json(tokenResponse) : json(userinfo);
+    },
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, 'https://oauth2.googleapis.com/token');
+  const form = Object.fromEntries(calls[0].options.body);
+  assert.equal(form.grant_type, 'refresh_token');
+  assert.equal(form.refresh_token, refreshToken);
+  assert.equal(form.client_id, DESKTOP_CLIENT.client_id);
+  assert.equal(form.client_secret, DESKTOP_CLIENT.client_secret);
+  assert.equal(calls[1].url, 'https://openidconnect.googleapis.com/v1/userinfo');
+  assert.equal(calls[1].options.headers.authorization, `Bearer ${accessToken}`);
+  for (const call of calls) {
+    assert.equal(call.options.redirect, 'error');
+    assert.ok(call.options.signal instanceof AbortSignal);
+  }
+  assert.deepEqual(result, {
+    token: {
+      access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer',
+      expiry: result.token.expiry,
+    },
+    auth_method: 'consumer', id_token_email: 'user@example.test',
+  });
+  const remaining = Date.parse(result.token.expiry) - started;
+  assert.ok(remaining > 3595000 && remaining < 3605000);
+});
+
+test('keeps a rotated refresh token and identity token', async () => {
+  const result = await exchangeGoogleRefreshToken(refreshToken, {
+    fetchImpl: async url => url.endsWith('/token')
+      ? json({ ...tokenResponse, token_type: 'bearer', refresh_token: '1//rotated', id_token: 'identity' })
+      : json(userinfo),
+  });
+  assert.equal(result.token.refresh_token, '1//rotated');
+  assert.equal(result.token.token_type, 'Bearer');
+  assert.equal(result.id_token, 'identity');
+});
+
+test('checks the aicode grant at Google when the token response omits scopes', async () => {
+  for (const scope of [aicode, 'openid email', undefined]) {
+    let calls = 0;
+    const result = exchangeGoogleRefreshToken(refreshToken, { fetchImpl: async url => {
+      if (url.endsWith('/token')) return json({ ...tokenResponse, scope: undefined });
+      if (url.endsWith('/tokeninfo')) {
+        assert.equal(++calls, 1);
+        return json({ scope });
+      }
+      return json(userinfo);
+    } });
+    if (scope === aicode) assert.equal((await result).id_token_email, 'user@example.test');
+    else await assert.rejects(result, scope === undefined ? /未返回账号授权范围/ : /缺少.*aicode/);
+  }
+});
+
+test('checkpoints a saved account rotation before a subsequent verification request can fail', async () => {
+  const events = [];
+  const rotated = '1//rotated-fixture';
+  await assert.rejects(exchangeGoogleRefreshToken(refreshToken, {
+    client: { client_id: 'fixture' },
+    fetchImpl: async url => {
+      if (url.endsWith('/token')) return json({ ...tokenResponse, scope: undefined, refresh_token: rotated });
+      events.push('verification');
+      throw new Error('offline');
+    },
+    onRotation: async next => {
+      assert.equal(next, rotated);
+      await Promise.resolve();
+      events.push('checkpoint');
+    },
+  }), /无法连接 Google/);
+  assert.deepEqual(events, ['checkpoint', 'verification']);
+});
+
+test('distinguishes revoked grants, missing desktop permission, and outages', async () => {
+  const cases = [
+    [() => json({ error: 'invalid_grant', error_description: refreshToken }, 400), /已撤销或需要重新登录/],
+    [() => json({ error: 'invalid_client' }, 401), /客户端配置/],
+    [() => json({ error: 'temporarily_unavailable' }, 503), /暂时不可用/],
+    [() => json({ ...tokenResponse, scope: 'openid email' }), /缺少.*aicode/],
+  ];
+  for (const [respond, message] of cases) {
+    await assert.rejects(exchangeGoogleRefreshToken(refreshToken, { fetchImpl: async () => respond() }), error => {
+      assert.match(error.message, message);
+      assert.doesNotMatch(error.message, /refresh-token-fixture|access-token-fixture/);
+      return true;
+    });
+  }
+});
+
+test('rejects malformed token responses and unverified identities', async () => {
+  for (const patch of [
+    { access_token: '' }, { token_type: 'mac' }, { expires_in: 0 }, { expires_in: '3600' },
+    { refresh_token: '' },
+  ]) {
+    await assert.rejects(exchangeGoogleRefreshToken(refreshToken, {
+      fetchImpl: async () => json({ ...tokenResponse, ...patch }),
+    }), /访问令牌格式无效/);
+  }
+  for (const info of [
+    { email: 'user@example.test', email_verified: false },
+    { email: 'user@example.test' },
+    { email: 'not-an-email', email_verified: true },
+  ]) {
+    let calls = 0;
+    await assert.rejects(exchangeGoogleRefreshToken(refreshToken, {
+      fetchImpl: async () => calls++ === 0 ? json(tokenResponse) : json(info),
+    }), /未返回已验证的邮箱/);
+  }
+});
+
+test('reports network failures without copying credentials or the fetch error', async () => {
+  await assert.rejects(exchangeGoogleRefreshToken(refreshToken, {
+    fetchImpl: async () => { throw new Error(`failed with ${refreshToken}`); },
+  }), error => {
+    assert.equal(error.message, '无法连接 Google 或读取响应，请检查网络后重试。');
+    assert.doesNotMatch(error.message, /refresh-token-fixture/);
+    return true;
+  });
+});

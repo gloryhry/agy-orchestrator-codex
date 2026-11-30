@@ -15,9 +15,18 @@ require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
 const history = require('./history-sync.cjs');
 const historyMode = history.readMode(app.getPath('userData'));
-history.applyHistoryMode(
-  path.join(app.getPath('userData'), 'gemini', 'agy-lab'), path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
-if (historyMode === 'shared') history.warnIfOriginalRunning(app, dialog);
+// Registered before the host's whenReady handler starts the language server.
+app.once('ready', () => {
+  if (historyMode === 'shared' && !history.confirmSharedStartup(dialog)) return app.exit(0);
+  try {
+    history.applyHistoryMode(
+      path.join(app.getPath('userData'), 'gemini', 'agy-lab'),
+      path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
+  } catch (error) {
+    try { dialog.showErrorBox('AGY Lab 无法启动', error.message); }
+    finally { app.exit(1); }
+  }
+});
 // Optional build features are initialized here before the language server starts.
 const connections = require('./connections.cjs');
 const { generate } = require('./provider.cjs');
@@ -32,7 +41,8 @@ let pendingSignIn;
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
-const { parseGoogleImport } = require('./google-import.cjs');
+const googleBackup = require('./google-backup.cjs');
+let pendingRestore;
 let discovery;
 
 function register(command, fn) {
@@ -78,7 +88,31 @@ function googleEmail(email) {
 register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
-register('google-import', (text, email) => google.importAccounts(parseGoogleImport(text, email)));
+register('google-backup-preview', googleBackup.preview);
+register('google-backup-import', async (text, indexes) => {
+  if (pendingRestore) throw new Error('正在导入 Google 账号。');
+  if (!Array.isArray(indexes) || !indexes.length || !indexes.every(Number.isInteger)) {
+    throw new Error('请选择要导入的账号。');
+  }
+  const operation = new AbortController();
+  pendingRestore = operation;
+  try {
+    const results = [];
+    for (const index of [...new Set(indexes)]) {
+      try {
+        const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(20000)]);
+        const profile = await googleBackup.verifyBackup(text, index, { signal });
+        signal.throwIfAborted();
+        const saved = await google.restore(profile);
+        results.push({ index, email: saved.email, current: saved.current });
+      } catch (error) {
+        if (operation.signal.aborted) throw error;
+        results.push({ index, error: error.message });
+      }
+    }
+    return { ...await google.list(), results };
+  } finally { pendingRestore = undefined; }
+});
 register('google-remove', email => google.remove(googleEmail(email)));
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(secureStorageAvailable(safeStorage), app.getPath('userData')) : undefined);
@@ -150,6 +184,7 @@ function openConnections() {
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.webContents.on('will-navigate', event => event.preventDefault());
   settingsWindow.on('closed', () => {
+    pendingRestore?.abort();
     pendingTest?.abort();
     pendingSignIn?.abort();
     discovery?.abort();

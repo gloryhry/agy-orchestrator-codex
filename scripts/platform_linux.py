@@ -19,6 +19,7 @@ from renderer_patch import patch_renderer
 
 DEFAULT_ARCHIVE = PROJECT_ROOT / 'build/source/electron-v44.9.1-linux-x64.zip'
 DEFAULT_OUTPUT = PROJECT_ROOT / 'dist' / DISPLAY_NAME
+DEFAULT_SOURCE = PROJECT_ROOT / 'build/source/Antigravity-x64'
 
 
 def discover_source():
@@ -43,7 +44,7 @@ def tree_sha256(root):
     return digest.hexdigest()
 
 
-def identify_verified_source(source):
+def identify_source_version(source):
     resources = source / 'resources'
     if resources.is_symlink() or (resources / 'app.asar').is_symlink():
         raise RuntimeError('Linked source resources are unsupported')
@@ -51,7 +52,12 @@ def identify_verified_source(source):
     versions = [v for v, entry in VERSIONS.items() if entry['files']['app.asar'] == digest]
     if len(versions) != 1:
         raise RuntimeError('app.asar does not match a supported official Linux x86_64 SHA-256; use an unmodified official App archive')
-    version = versions[0]
+    return versions[0]
+
+
+def identify_verified_source(source):
+    version = identify_source_version(source)
+    resources = source / 'resources'
     entry = VERSIONS[version]
     for name, expected in entry['files'].items():
         path = resources / name

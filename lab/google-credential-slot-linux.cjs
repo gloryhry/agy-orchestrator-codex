@@ -53,7 +53,7 @@ function createLinuxCredentialSlot({ service, account, run = runCommand }) {
   async function remove() {
     await execute('remove', '无法移除系统密钥环中的 Google 登录。');
   }
-  return { isAvailable, read, write, remove, payloadOf, valueOf: payload => payload };
+  return { isAvailable, read, write, remove, payloadOf, valueFromPayload: payload => payload };
 }
 
 module.exports = { createLinuxCredentialSlot };

@@ -107,4 +107,4 @@ function linkSharedConfig(labDir, originalDir, { platform = process.platform, lo
   }
 }
 
-module.exports = { linkSharedConfig, replaceWithLink, SHARED };
+module.exports = { linkSharedConfig, replaceWithLink };
