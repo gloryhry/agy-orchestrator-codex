@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { readMode, writeMode, applyHistoryMode, originalRunning } = require('../lab/history-sync.cjs');
+const { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning } = require('../lab/history-sync.cjs');
 
 const quiet = { info() {}, error(message) { throw new Error(message); } };
 
@@ -52,6 +52,99 @@ test('shares the history directories, keeps the Lab history aside and restores i
   assert.equal(fs.existsSync(path.join(lab, 'conversations.lab-local')), false);
   assert.equal(fs.existsSync(path.join(lab, 'brain')), false);
   assert.deepEqual(fs.readdirSync(path.join(original, 'conversations')).sort(), ['new.db', 'o.db']);
+});
+
+function populateHistories(lab, original) {
+  for (const rel of HISTORY) {
+    for (const [directory, text] of [[lab, 'lab'], [original, 'original']]) {
+      fs.mkdirSync(path.join(directory, rel), { recursive: true });
+      fs.writeFileSync(path.join(directory, rel, 'fixture'), `${text}-${rel}`);
+    }
+  }
+}
+
+test('rolls back every directory when sharing fails partway through', context => {
+  const { lab, original } = fixture(context);
+  populateHistories(lab, original);
+  const rename = fs.renameSync;
+  const destination = path.join(lab, 'presence');
+  const mock = context.mock.method(fs, 'renameSync', (from, to) => {
+    if (String(from).endsWith('presence.link') && to === destination) throw new Error('fixture access denied');
+    return rename(from, to);
+  });
+  assert.throws(() => applyHistoryMode(lab, original, 'shared', { log: quiet }), /fixture access denied/);
+  mock.mock.restore();
+  for (const rel of HISTORY) {
+    const target = path.join(lab, rel);
+    assert.equal(fs.lstatSync(target).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(path.join(target, 'fixture'), 'utf8'), `lab-${rel}`);
+    assert.equal(fs.existsSync(`${target}.lab-local`), false);
+  }
+  assert.equal(fs.readdirSync(lab).some(name => name.startsWith('.agy-history-')), false);
+});
+
+test('rolls back every directory when separating fails partway through', context => {
+  const { lab, original } = fixture(context);
+  populateHistories(lab, original);
+  applyHistoryMode(lab, original, 'shared', { log: quiet });
+  const rename = fs.renameSync;
+  const backup = path.join(lab, 'presence.lab-local');
+  const destination = path.join(lab, 'presence');
+  const mock = context.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === backup && to === destination) throw new Error('fixture access denied');
+    return rename(from, to);
+  });
+  assert.throws(() => applyHistoryMode(lab, original, 'separate', { log: quiet }), /fixture access denied/);
+  mock.mock.restore();
+  for (const rel of HISTORY) {
+    const target = path.join(lab, rel);
+    assert.equal(fs.lstatSync(target).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(path.join(target, 'fixture'), 'utf8'), `original-${rel}`);
+    assert.equal(fs.readFileSync(path.join(`${target}.lab-local`, 'fixture'), 'utf8'), `lab-${rel}`);
+  }
+  assert.equal(fs.readdirSync(lab).some(name => name.startsWith('.agy-history-')), false);
+});
+
+test('preserves the backup and reports its location when rollback also fails', context => {
+  const { lab, original } = fixture(context);
+  populateHistories(lab, original);
+  const rename = fs.renameSync;
+  const backup = path.join(lab, 'conversations.lab-local');
+  const target = path.join(lab, 'conversations');
+  const mock = context.mock.method(fs, 'renameSync', (from, to) => {
+    if ((String(from).endsWith('presence.link') && to === path.join(lab, 'presence')) ||
+        (from === backup && to === target)) throw new Error('fixture access denied');
+    return rename(from, to);
+  });
+  assert.throws(() => applyHistoryMode(lab, original, 'shared', { log: quiet }), /回滚未完成.*中间文件保留在/);
+  mock.mock.restore();
+  assert.equal(fs.readFileSync(path.join(backup, 'fixture'), 'utf8'), 'lab-conversations');
+  assert.equal(fs.readdirSync(lab).some(name => name.startsWith('.agy-history-')), true);
+});
+
+test('refuses to overwrite an existing Lab history backup', context => {
+  const { lab, original } = fixture(context);
+  const backup = path.join(lab, 'conversations.lab-local');
+  fs.mkdirSync(backup);
+  fs.writeFileSync(path.join(backup, 'existing'), 'previous history');
+  assert.throws(() => applyHistoryMode(lab, original, 'shared', { log: quiet }), /已存在/);
+  assert.equal(fs.readFileSync(path.join(lab, 'conversations', 'l.db'), 'utf8'), 'lab');
+  assert.equal(fs.readFileSync(path.join(backup, 'existing'), 'utf8'), 'previous history');
+});
+
+test('restores a backup left after an interrupted switch to separate history', context => {
+  const { lab, original } = fixture(context);
+  populateHistories(lab, original);
+  applyHistoryMode(lab, original, 'shared', { log: quiet });
+  const interrupted = path.join(lab, 'presence.interrupted-link');
+  fs.renameSync(path.join(lab, 'presence'), interrupted);
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+  for (const rel of HISTORY) {
+    const target = path.join(lab, rel);
+    assert.equal(fs.lstatSync(target).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(path.join(target, 'fixture'), 'utf8'), `lab-${rel}`);
+    assert.equal(fs.existsSync(`${target}.lab-local`), false);
+  }
 });
 
 test('detects the original app by its own executable only', () => {

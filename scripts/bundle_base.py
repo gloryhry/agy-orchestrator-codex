@@ -171,11 +171,33 @@ def patch_main(app_root, *, linux_desktop=False):
     app.setPath("userData", profile);
     app.setPath("sessionData", session);
     app.setPath("logs", logs);
-    require("./lab/main.cjs");
 }
 '''
     def transform(source):
         source = replace_once(source, '"use strict";\n', bootstrap, "main strict directive")
+        lock_guard = '''if (!gotTheLock) {
+    electron_1.app.quit();
+    process.exit(0);
+}'''
+        source = replace_once(
+            source,
+            lock_guard,
+            lock_guard + '''
+try {
+    require("./lab/main.cjs");
+} catch (error) {
+    console.error('[agy-lab] startup failed:', error);
+    electron_1.app.once('ready', () => {
+        try {
+            electron_1.dialog.showErrorBox('AGY Lab 无法启动', error.message);
+        } finally {
+            electron_1.app.exit(1);
+        }
+    });
+    return;
+}''',
+            "Lab initialization after single-instance lock",
+        )
         source = replace_once(
             source,
             "        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);",

@@ -13,6 +13,7 @@ const { SlotTable, injectCatalogue, variantsFor } = require('../lab/native-model
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
+const { requestFor } = require('../lab/responses.cjs');
 
 const CONNECTION_ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 const GROUP = 'agy-ext-0f1e2d3c4b5a';
@@ -73,24 +74,80 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
 });
 
-test('conceals provider signatures and restores them for the provider', () => {
-  const store = new SignatureStore();
-  const parts = [{ text: 'reading' }, { functionCall: { id: 'call_1', name: 'read_file', args: { Path: 'a' } }, thoughtSignature: 'provider-state' },
-    { functionCall: { id: 'call_2', name: 'run_command', args: {} } }];
-  store.conceal(parts);
-  assert.equal(parts[1].thoughtSignature, PLACEHOLDER_SIGNATURE);
-  assert.equal(parts[2].thoughtSignature, PLACEHOLDER_SIGNATURE);
-  assert.equal(parts[0].thoughtSignature, undefined);
-  // The language server may drop call ids; the call itself still identifies the state.
-  const history = [{ role: 'model', parts: [
-    { functionCall: { name: 'read_file', args: { Path: 'a' } }, thoughtSignature: PLACEHOLDER_SIGNATURE },
-    { functionCall: { id: 'call_2', name: 'run_command', args: {} }, thoughtSignature: PLACEHOLDER_SIGNATURE },
-    { functionCall: { id: 'gemini', name: 'read_file', args: {} }, thoughtSignature: 'gemini-signature' },
-  ] }];
-  store.reveal(history);
-  assert.equal(history[0].parts[0].thoughtSignature, 'provider-state');
-  assert.equal(history[0].parts[1].thoughtSignature, undefined);
-  assert.equal(history[0].parts[2].thoughtSignature, 'gemini-signature');
+test('reclaims retired placeholders while preserving live models and the last complete catalogue', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const retired = Array.from({ length: 450 }, (_, i) => ['retired-' + i, 1200 + i]);
+  fs.writeFileSync(file, JSON.stringify(Object.fromEntries([...retired, ['still-active', 1650]])));
+  const table = new SlotTable(file);
+  const expected = { 'new-effort': 1201, 'still-active': 1650 };
+  assert.deepEqual(table.assign(['new-effort', 'still-active'], [1200]), expected);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
+  assert.throws(() => table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), /编号已用完/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
+  assert.deepEqual(table.assign(Object.keys(expected), [1200]), expected);
+
+  const original = officialCatalogue();
+  assert.deepEqual(injectCatalogue(original, [], new SlotTable(file)).catalogue, original);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), {});
+});
+
+test('keeps signatures scoped to the call history, connection and session', context => {
+  const file = path.join(temporaryDirectory(context), 'signatures.json');
+  const scope = { connectionId: 'connection', sessionId: 'session' };
+  let store = new SignatureStore(file);
+  const user = { role: 'user', parts: [{ text: 'Read this file twice.' }] };
+  const call = (id, signature) => ({ functionCall: { id, name: 'read_file', args: { Path: 'a', offset: 0 } }, thoughtSignature: signature });
+  const first = call('first', 'first-state');
+  store.track(scope, [user]).conceal([first]);
+  assert.equal(first.thoughtSignature, PLACEHOLDER_SIGNATURE);
+
+  const firstHistory = { role: 'model', parts: [{ functionCall: { name: 'read_file', args: { offset: 0, Path: 'a' } },
+    thoughtSignature: PLACEHOLDER_SIGNATURE }] };
+  const result = { functionResponse: { name: 'read_file', response: { output: 'sample' } } };
+  const firstTurn = [user, firstHistory, { role: 'model', parts: [result] }];
+  const second = call('second', 'second-state');
+  store.track(scope, structuredClone(firstTurn)).conceal([second]);
+  store = new SignatureStore(file);
+  const history = [...structuredClone(firstTurn), { role: 'model', parts: [{
+    functionCall: { name: 'read_file', args: { Path: 'a', offset: 0 } }, thoughtSignature: PLACEHOLDER_SIGNATURE,
+  }] }, { role: 'user', parts: [result] }];
+  history[2].role = 'user';
+  store.track(scope, history);
+  assert.equal(history[1].parts[0].thoughtSignature, 'first-state');
+  assert.equal(history[3].parts[0].thoughtSignature, 'second-state');
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Read this file twice|sample/);
+
+  for (const other of [{ ...scope, sessionId: 'other' }, { ...scope, connectionId: 'other' },
+    { connectionId: scope.connectionId }]) {
+    const unrelated = structuredClone(firstTurn);
+    store.track(other, unrelated);
+    assert.equal(unrelated[1].parts[0].thoughtSignature, undefined);
+  }
+});
+
+test('does not guess between regenerated calls or unscoped legacy signatures', context => {
+  const file = path.join(temporaryDirectory(context), 'signatures.json');
+  fs.writeFileSync(file, JSON.stringify([['id:call', 'legacy-state']]));
+  const store = new SignatureStore(file);
+  const scope = { connectionId: 'connection', sessionId: 'session' };
+  const user = { role: 'user', parts: [{ text: 'Read the file.' }] };
+  const createCall = (id, signature) => ({ functionCall: { id, name: 'read_file', args: {} }, thoughtSignature: signature });
+  store.track(scope, [user]).conceal([createCall('first', 'first-state')]);
+  store.track(scope, [user]).conceal([createCall('second', 'second-state')]);
+  const history = [user, { role: 'model', parts: [createCall(undefined, PLACEHOLDER_SIGNATURE)] }];
+  store.track(scope, history);
+  assert.equal(history[1].parts[0].thoughtSignature, undefined);
+  history.push({ role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { output: 'sample' } } }] });
+  const payload = requestFor({ model: 'fixture', wireApi: 'responses' }, { contents: history });
+  assert.equal(payload.input.find(item => item.type === 'function_call').call_id, 'call_history_1');
+  assert.equal(payload.input.find(item => item.type === 'function_call_output').call_id, 'call_history_1');
+
+  const withId = [user, { role: 'model', parts: [createCall('first', PLACEHOLDER_SIGNATURE)] }];
+  store.track(scope, withId);
+  assert.equal(withId[1].parts[0].thoughtSignature, 'first-state');
+  const legacy = [user, { role: 'model', parts: [createCall('call', PLACEHOLDER_SIGNATURE)] }];
+  store.track({ connectionId: 'another', sessionId: 'session' }, legacy);
+  assert.equal(legacy[1].parts[0].thoughtSignature, undefined);
 });
 
 async function nativeFixture(context, providerReplies, siwc = false, stability = undefined) {
@@ -123,11 +180,12 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
   });
   const origin = await listen(upstream);
   const providerUrl = await listen(providerServer);
-  const directory = temporaryDirectory(context);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-route-test-'));
   const connection = siwc ? { id: CONNECTION_ID, model: 'gpt-5.4', baseUrl: 'https://api.openai.com/v1', authType: 'siwc' }
     : { id: CONNECTION_ID, model: 'local-coder', baseUrl: providerUrl + '/v1' };
+  const connections = [connection];
   const external = createNativeRoute({
-    listConnections: () => [connection],
+    listConnections: () => connections,
     getConnection: siwc ? async (_, signal) => {
       assert.ok(signal instanceof AbortSignal);
       await new Promise(resolve => setImmediate(resolve));
@@ -145,8 +203,9 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
     }
+    fs.rmSync(directory, { recursive: true, force: true });
   });
-  return { proxy, google, provider, providerUrl };
+  return { proxy, google, provider, providerUrl, connections };
 }
 
 function generation(proxy, envelope) {
@@ -160,6 +219,24 @@ function generation(proxy, envelope) {
 function events(text) {
   return text.split('\r\n\r\n').filter(Boolean).map(event => JSON.parse(event.slice(6)));
 }
+
+test('rejects a cached external model locally after its effort or connection is removed', async context => {
+  const { proxy, connections, google, provider } = await nativeFixture(context, []);
+  connections[0].effortOverride = ['low', 'high'];
+  const catalogue = await (await fetch(proxy.url + '/v1internal:fetchAvailableModels')).json();
+  assert.ok(catalogue.models[GROUP + '-high']);
+
+  const request = { contents: [{ role: 'user', parts: [{ text: 'continue' }] }] };
+  connections[0].effortOverride = ['low'];
+  const disabled = await generation(proxy, { model: GROUP + '-high', request });
+  assert.equal(disabled.status, 400);
+  assert.match((await disabled.json()).error.message, /重新选择/);
+  connections.pop();
+  const removed = await generation(proxy, { model: GROUP + '-low', request });
+  assert.equal(removed.status, 400);
+  assert.deepEqual(google.map(call => call.url), ['/v1internal:fetchAvailableModels']);
+  assert.equal(provider.length, 0);
+});
 
 test('serves external models natively and keeps Google traffic unchanged', async context => {
   const { proxy, google, provider, providerUrl } = await nativeFixture(context, [
@@ -285,6 +362,45 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await (await generation(proxy, official)).text();
   assert.equal(google.find(row => row.url.startsWith('/v1internal:streamGenerateContent')).body.toString(), JSON.stringify(official));
   await proxy.close();
+});
+
+test('replays distinct Responses states for repeated calls after AGY strips their IDs', async context => {
+  const { proxy } = await nativeFixture(context, [], true);
+  const upstreamFetch = globalThis.fetch;
+  const sent = [];
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') return upstreamFetch(url, options);
+    sent.push(JSON.parse(options.body));
+    const number = sent.length;
+    const text = `Reading ${number}.`;
+    const output = number <= 2 ? [
+      { type: 'reasoning', id: `reason_${number}`, encrypted_content: `state_${number}`, summary: [] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+      { type: 'function_call', call_id: `call_${number}`, name: 'read_file', arguments: '{"path":"a.txt"}' },
+    ] : [];
+    const stream = number <= 2 ? [`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\n`] : [];
+    stream.push(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`);
+    return new Response(stream.join(''));
+  });
+
+  const model = `${GROUP}-medium`;
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const contents = [{ role: 'user', parts: [{ text: 'Read a.txt twice.' }] }];
+  for (let i = 1; i <= 2; i++) {
+    const response = await generation(proxy, { model, request: { sessionId: 's1', tools, contents } });
+    assert.equal(response.status, 200);
+    const parts = events(await response.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
+    const call = parts.find(part => part.functionCall);
+    delete call.functionCall.id;
+    contents.push({ role: 'model', parts: parts.filter(part => part.text) }, { role: 'model', parts: [call] },
+      { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { output: 'sample' } } }] });
+  }
+  const response = await generation(proxy, { model, request: { sessionId: 's1', tools, contents } });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'function_call').map(item => item.call_id), ['call_1', 'call_2']);
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'function_call_output').map(item => item.call_id), ['call_1', 'call_2']);
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content), ['state_1', 'state_2']);
 });
 
 test('keeps third-party prefixes stable and answers calls to tools AGY did not offer', async context => {

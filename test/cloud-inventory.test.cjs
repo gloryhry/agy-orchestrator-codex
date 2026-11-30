@@ -9,7 +9,7 @@ const json = { 'content-type': 'application/json' };
 
 test('keeps generation structure, enums and tool names but not text', () => {
   const inventory = new Inventory();
-  const body = Buffer.from(JSON.stringify({
+  const body = {
     model: 'gemini-4-neon-medium', project: 'secret-project',
     request: {
       contents: [{ role: 'user', parts: [{ text: 'secret prompt' }] },
@@ -17,8 +17,8 @@ test('keeps generation structure, enums and tool names but not text', () => {
       tools: [{ functionDeclarations: [{ name: 'run_command', description: 'secret description' }] }],
       toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
     },
-  }));
-  inventory.sampleRequest('POST', '/v1internal:streamGenerateContent?alt=sse', body, 'application/json');
+  };
+  inventory.sampleRequest('POST', '/v1internal:streamGenerateContent?alt=sse', body);
   const [row] = inventory.snapshot();
   const saved = JSON.stringify(row);
   assert.doesNotMatch(saved, /secret/);
@@ -64,14 +64,34 @@ test('merges every event of a streamed response', () => {
   assert.doesNotMatch(JSON.stringify(row), /secret/);
 });
 
-test('counts model names in unsampled requests and reports unreadable bodies', () => {
+test('counts explicit model fields in unsampled requests and reports unreadable bodies', () => {
   const inventory = new Inventory();
-  inventory.sampleRequest('POST', '/v1internal:loadCodeAssist', Buffer.from('{"note":"uses gemini-3.5-flash-lite"}'), 'application/json');
-  inventory.sampleRequest('POST', '/v1internal:writeTrajectoryAcls', Buffer.from('not json'), 'application/json');
+  inventory.sampleRequest('POST', '/v1internal:loadCodeAssist', { request: { model: 'gemini-3.5-flash-lite' }, note: 'gpt-private-project' });
+  inventory.sampleRequest('POST', '/v1internal:writeTrajectoryAcls', undefined);
   const rows = Object.fromEntries(inventory.snapshot().map(row => [row.path, row]));
   assert.deepEqual(rows['/v1internal:loadCodeAssist'].modelNamesInBody, { 'gemini-3.5-flash-lite': 1 });
   assert.equal(rows['/v1internal:loadCodeAssist'].requestShape, undefined);
   assert.equal(rows['/v1internal:writeTrajectoryAcls'].sampleErrors, 1);
+});
+
+test('records only types for conversation text and tool payloads that resemble protocol metadata', () => {
+  const inventory = new Inventory();
+  const url = '/v1internal:streamGenerateContent';
+  const request = { contents: [{ role: 'user', parts: [
+    { text: 'PROJECT_ALPHA' }, { text: 'gpt-private-project' }, { text: 'tool' },
+    { functionCall: { name: 'read_file', args: { name: 'private-file-name', mode: 'PRIVATE_MODE' } } },
+    { functionResponse: { name: 'read_file', response: { 'private-file-path': 'PRIVATE_CONTENT' } } },
+  ] }] };
+  inventory.sampleRequest('POST', url, { request });
+  inventory.sampleResponse('POST', url, Buffer.from(JSON.stringify({ response: { candidates: [
+    { finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'PRIVATE_REPLY' }] } },
+  ] } })), json);
+  const [row] = inventory.snapshot();
+  const parts = row.requestShape.fields.request.fields.contents.items.fields.parts.items.fields;
+  assert.equal(parts.text, 'string');
+  assert.equal(parts.functionResponse.fields.response, 'object');
+  assert.deepEqual(row.modelNamesInBody, {});
+  assert.doesNotMatch(JSON.stringify(row), /private|PROJECT_ALPHA|PRIVATE_/i);
 });
 
 test('outlines a history without its text or arguments', () => {

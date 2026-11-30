@@ -15,81 +15,12 @@
 // until it restarts. A port our own stale session still holds is left alone.
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
+const { ForwardStore } = require('./ssh-forward-store.cjs');
 const http = require('node:http');
 
 const CLOUD_HOST = 'agy-lab-cloud.invalid';
 const CHECK_PREFIX = '/agy-lab-ssh-check/';
 const CHECK_TTL_MS = 10 * 60 * 1000;
-const PORT_MIN = 20000;
-const PORT_SPAN = 40000;
-
-function digest(token) {
-  return crypto.createHash('sha256').update(token).digest('hex');
-}
-
-class ForwardStore {
-  constructor({ file, encryption, randomBytes = crypto.randomBytes }) {
-    this.file = file;
-    this.encryption = encryption;
-    this.randomBytes = randomBytes;
-    this.hosts = null;
-  }
-
-  load() {
-    if (this.hosts) return this.hosts;
-    this.hosts = new Map();
-    let saved;
-    try {
-      saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-    } catch (error) {
-      if (error.code === 'ENOENT') return this.hosts;
-      throw error;
-    }
-    for (const [hostId, row] of Object.entries(saved.hosts || {})) {
-      const token = this.encryption.decrypt(Buffer.from(row.token, 'base64'));
-      this.hosts.set(hostId, { port: row.port, token });
-    }
-    return this.hosts;
-  }
-
-  save() {
-    const hosts = {};
-    for (const [hostId, { port, token }] of this.hosts) {
-      hosts[hostId] = { port, token: this.encryption.encrypt(token).toString('base64') };
-    }
-    const temp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify({ version: 1, hosts }), { mode: 0o600 });
-    fs.renameSync(temp, this.file);
-  }
-
-  has(hostId) {
-    return this.load().has(hostId);
-  }
-
-  get(hostId) {
-    const hosts = this.load();
-    if (!hosts.has(hostId)) this.rotate(hostId);
-    return hosts.get(hostId);
-  }
-
-  rotate(hostId) {
-    if (!this.encryption.isAvailable()) throw new Error('系统密钥存储不可用。');
-    const bytes = this.randomBytes(34);
-    const port = PORT_MIN + (bytes.readUInt16BE(32) % PORT_SPAN);
-    this.load().set(hostId, { port, token: bytes.subarray(0, 32).toString('hex') });
-    this.save();
-  }
-
-  knows(token) {
-    if (!token) return false;
-    const wanted = digest(token);
-    for (const entry of this.load().values()) {
-      if (crypto.timingSafeEqual(Buffer.from(digest(entry.token)), Buffer.from(wanted))) return true;
-    }
-    return false;
-  }
-}
 
 function proxyToken(header) {
   const match = /^Basic ([A-Za-z0-9+/=]+)$/.exec(header || '');
@@ -174,24 +105,31 @@ function createGate({ store, handle }) {
 }
 
 const FOREIGN_STATUS = 'agy-lab-forward-foreign';
+const ALIAS_STATUS = 'agy-lab-forward-port:';
+const UNKNOWN_STATUS = 'agy-lab-forward-unknown';
 
-function createSshProxy({ store, gate, hasConnections, warn = () => {}, log = console.error }) {
+function createSshProxy({ store, gate, hasConnections, warn = () => {}, warnAlias = () => {}, log = console.error }) {
   return {
     // What one connection to `hostId` forwards, checks and offers a new server, or null.
-    async prepare(hostId) {
+    async prepare(hostId, route, existing) {
       if (!hostId) return null;
       const enable = hasConnections();
       try {
-        // A host that had a forward keeps it: its running server may use it.
-        if (!enable && !store.has(hostId)) return null;
+        const known = store.has(hostId, route);
+        if (existing && !store.knowsMarker(existing.marker, existing.port)) {
+          throw new Error('远端服务的转发记录已变化。');
+        }
+        if (!existing && !enable && !known) return null;
         const gatePort = await gate.port();
-        const { port, token } = store.get(hostId);
+        const forward = existing ? { ...existing, token: '' } : store.get(hostId, route);
+        const { port, token, marker } = forward;
         return {
           forward: `127.0.0.1:${port}:127.0.0.1:${gatePort}`,
           port,
           token,
+          marker,
           check: gate.expectCheck(),
-          offer: enable,
+          offer: enable && !existing,
         };
       } catch (error) {
         log('[agy-lab] SSH 主机无法使用第三方模型：' + error.message);
@@ -199,12 +137,28 @@ function createSshProxy({ store, gate, hasConnections, warn = () => {}, log = co
       }
     },
     // Whether `text` was the bootstrap's report for Lab; acts on it if so.
-    statusLine(hostId, text) {
+    statusLine(hostId, text, lab, route) {
+      if (text === UNKNOWN_STATUS) {
+        warnAlias();
+        return true;
+      }
+      if (text.startsWith(ALIAS_STATUS)) {
+        const match = /^agy-lab-forward-port:([0-9]{1,5}):([0-9a-f-]{36})$/.exec(text);
+        const port = Number(match?.[1]);
+        const marker = match?.[2];
+        if (!marker || !store.knowsMarker(marker, port)) {
+          warnAlias();
+          return true;
+        }
+        return { port, marker };
+      }
       if (text !== FOREIGN_STATUS) return false;
-      if (!hostId || !store.has(hostId)) return true;
+      if (lab && !store.knowsMarker(lab.marker, lab.port)) return true;
+      if (!lab && (!hostId || !store.has(hostId, route))) return true;
       log('[agy-lab] SSH 主机上的转发端口被其他用户占用，更换端口和令牌。');
       try {
-        store.rotate(hostId);
+        if (lab) store.rotateMarker(lab.marker, lab.port);
+        else store.rotate(hostId, route);
       } catch (error) {
         log('[agy-lab] 无法更换 SSH 转发端口：' + error.message);
         return true;
@@ -228,10 +182,22 @@ function sshProxy() {
     encryption: require('./credential-storage.cjs').credentialStorage(safeStorage),
   });
   let warned = false;
+  let warnedAlias = false;
   shared = createSshProxy({
     store,
     gate: createGate({ store, handle: async () => (await sharedProxy(LS_CLOUD_CODE_ENDPOINT)).handle }),
     hasConnections: () => require('./connections.cjs').listConnections().length > 0,
+    warnAlias() {
+      if (warnedAlias) return;
+      warnedAlias = true;
+      void dialog.showMessageBox({
+        type: 'warning',
+        title: 'SSH 模型转发未能接续',
+        message: '远端现有服务的模型转发无法确认属于这台电脑。',
+        detail: '可使用原来的 SSH 地址重新连接，或在远端窗口停止服务器后重新连接。',
+        buttons: ['知道了'],
+      });
+    },
     warn() {
       if (warned) return;
       warned = true;
@@ -250,10 +216,11 @@ function sshProxy() {
 module.exports = {
   CLOUD_HOST,
   FOREIGN_STATUS,
-  ForwardStore,
+  ALIAS_STATUS,
+  UNKNOWN_STATUS,
   createGate,
   createSshProxy,
   proxyToken,
-  prepare: hostId => sshProxy().prepare(hostId),
-  statusLine: (hostId, text) => sshProxy().statusLine(hostId, text),
+  prepare: (hostId, route, existing) => sshProxy().prepare(hostId, route, existing),
+  statusLine: (hostId, text, lab, route) => sshProxy().statusLine(hostId, text, lab, route),
 };

@@ -1,5 +1,7 @@
 import hashlib
+import json
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,6 +45,13 @@ class BuildDispatchTest(unittest.TestCase):
 class DesktopMainPatchTest(unittest.TestCase):
     def test_linux_installer_owns_protocol_registration_and_deep_links_still_dispatch(self):
         original = """\"use strict\";
+const electron_1 = require("electron");
+const gotTheLock = electron_1.app.requestSingleInstanceLock();
+if (!gotTheLock) {
+    electron_1.app.quit();
+    process.exit(0);
+}
+// RUN_REST
         await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);
 const PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());
 if (!electron_1.app.isDefaultProtocolClient(PROTOCOL, ...protocolClientArgs)) {
@@ -63,6 +72,7 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
                     main.write_text(original, encoding="utf-8")
                     patch_main(app, linux_desktop=linux_desktop)
                     patched = main.read_text(encoding="utf-8")
+                    self.assertLess(patched.index("process.exit(0);"), patched.index('require("./lab/main.cjs");'))
                     self.assertIn("const PROTOCOL = 'agy-lab';", patched)
                     self.assertIn("    handleDeepLink(url);", patched)
                     if linux_desktop:
@@ -73,6 +83,55 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
                     else:
                         self.assertIn("setAsDefaultProtocolClient(PROTOCOL, ...protocolClientArgs);", patched)
                         self.assertNotIn("linuxDesktopAction", patched)
+
+                    # Exercise the patched startup prefix with a simulated Electron process.
+                    # A second instance must exit before Lab can change history directories.
+                    script = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(process.argv[1], 'utf8').split('// RUN_REST')[0] +
+  "\nevents.push('start-language-server');";
+function run(hasLock, fail) {
+  const events = [];
+  const exit = Symbol('exit');
+  let ready;
+  const app = {
+    getPath() { return '/tmp'; }, setName() {}, setPath() {},
+    requestSingleInstanceLock() { events.push('lock'); return hasLock; },
+    quit() { events.push('quit'); }, exit(code) { events.push('app.exit:' + code); },
+    once(event, callback) { events.push('once:' + event); ready = callback; },
+  };
+  const electron = { app, dialog: { showErrorBox(title, message) { events.push('dialog:' + message); } } };
+  const fakeRequire = name => {
+    if (name === 'electron') return electron;
+    if (name === 'node:fs') return { mkdirSync() {} };
+    if (name === 'node:path') return require(name);
+    if (name === './lab/main.cjs') {
+      events.push('init');
+      if (fail) throw new Error('fixture failure');
+      return {};
+    }
+    throw new Error('unexpected import: ' + name);
+  };
+  try {
+    vm.runInNewContext('(function() {\n' + source + '\n})()', {
+      require: fakeRequire,
+      process: { platform: 'linux', exit(code) { events.push('exit:' + code); throw exit; } },
+      console: { error() { events.push('error'); } },
+      events,
+    });
+  } catch (error) { if (error !== exit) throw error; }
+  if (ready) { events.push('ready'); ready(); }
+  return events;
+}
+process.stdout.write(JSON.stringify([run(false, false), run(true, false), run(true, true)]));
+"""
+                    result = subprocess.run(["node", "-e", script, str(main)], check=True, capture_output=True, text=True)
+                    self.assertEqual(json.loads(result.stdout), [
+                        ["lock", "quit", "exit:0"],
+                        ["lock", "init", "start-language-server"],
+                        ["lock", "init", "error", "once:ready", "ready", "dialog:fixture failure", "app.exit:1"],
+                    ])
 
 
 class LinuxSourceTest(unittest.TestCase):

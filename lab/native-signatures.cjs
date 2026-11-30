@@ -1,18 +1,20 @@
 'use strict';
 
-// Keeps provider-specific reasoning state out of the language server's history.
-// The language server (and therefore Google) only ever sees Google's documented placeholder
-// signature on external tool calls; the provider's own signature is kept here and restored
-// when the history is sent back to the same provider.
+// Provider reasoning stays local; AGY and Google receive the documented placeholder.
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
 const MAX_ENTRIES = 5000;
 
-function callKeys(call) {
-  const digest = createHash('sha256').update(JSON.stringify([call.name, call.args ?? {}])).digest('hex');
-  return [call.id && `id:${call.id}`, `call:${digest}`].filter(Boolean);
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+}
+
+function update(hash, value) {
+  hash.update(JSON.stringify(canonical(value)) + '\n');
 }
 
 class SignatureStore {
@@ -21,30 +23,60 @@ class SignatureStore {
     this.entries = new Map(file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
   }
 
-  // Replaces provider signatures on outgoing tool calls with the placeholder.
-  conceal(parts) {
-    let changed = false;
-    for (const part of parts) {
-      if (!part.functionCall) continue;
-      if (part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
-        for (const key of callKeys(part.functionCall)) this.entries.set(key, part.thoughtSignature);
-        changed = true;
-      }
-      part.thoughtSignature = PLACEHOLDER_SIGNATURE;
-    }
-    if (changed) this.save();
-  }
+  track({ connectionId, sessionId }, contents) {
+    const hash = createHash('sha256');
+    update(hash, [connectionId, sessionId]);
+    const scope = hash.copy().digest('hex');
+    const keyForId = id => id && `v2:id:${scope}:${id}`;
+    const keyForCall = call => {
+      const prefix = hash.copy();
+      update(prefix, ['call', call.name, call.args ?? {}]);
+      return `v2:history:${prefix.digest('hex')}`;
+    };
+    const addCall = call => update(hash, ['call', call.name, call.args ?? {}]);
 
-  // Restores provider signatures in a history before it is sent to the provider.
-  reveal(contents) {
     for (const content of contents || []) {
       for (const part of content.parts || []) {
-        if (!part.functionCall || part.thoughtSignature !== PLACEHOLDER_SIGNATURE) continue;
-        const key = callKeys(part.functionCall).find(item => this.entries.has(item));
-        if (key) part.thoughtSignature = this.entries.get(key);
-        else delete part.thoughtSignature;
+        if (part.functionCall) {
+          const call = part.functionCall;
+          if (part.thoughtSignature === PLACEHOLDER_SIGNATURE) {
+            // Earlier stores did not record ownership or call position, so their entries cannot
+            // safely identify a call when AGY has discarded its ID.
+            const signature = sessionId && (this.entries.get(keyForId(call.id)) || this.entries.get(keyForCall(call)));
+            if (signature) part.thoughtSignature = signature;
+            else delete part.thoughtSignature;
+          }
+          addCall(call);
+        } else if (part.functionResponse) {
+          const { name, response, parts } = part.functionResponse;
+          update(hash, ['result', name, response, parts]);
+        } else if (content.role !== 'model') {
+          update(hash, ['user', part]);
+        }
       }
     }
+
+    return {
+      conceal: parts => {
+        let changed = false;
+        for (const part of parts) {
+          if (!part.functionCall) continue;
+          const call = part.functionCall;
+          if (sessionId && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
+            for (const key of [keyForId(call.id), keyForCall(call)].filter(Boolean)) {
+              const previous = this.entries.get(key);
+              // A regenerated reply can have identical history and arguments; never guess which
+              // of two different provider states belongs to that position.
+              this.entries.set(key, previous === undefined || previous === part.thoughtSignature ? part.thoughtSignature : null);
+            }
+            changed = true;
+          }
+          part.thoughtSignature = PLACEHOLDER_SIGNATURE;
+          addCall(call);
+        }
+        if (changed) this.save();
+      },
+    };
   }
 
   save() {

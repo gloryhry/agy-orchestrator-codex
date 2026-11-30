@@ -58,13 +58,15 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
     const value = await slot.read();
     if (value === undefined) return { data, current: undefined };
     const { email: current, refreshToken } = credentialOf(slot, value);
-    // An imported account carries the email the user typed; once the language server rewrites the
-    // credential with its own id_token email, the refresh token still identifies the saved row.
-    const saved = data.accounts.find(row => row.email === current) ??
-      data.accounts.find(row => credentialOf(slot, row.value).refreshToken === refreshToken);
-    if (!saved || saved.value !== value || saved.email !== current) {
+    // An imported account carries the typed email until the language server verifies it.
+    // Its refresh token identifies the row even if the verified email already has a saved row.
+    const matching = data.accounts.filter(row => credentialOf(slot, row.value).refreshToken === refreshToken);
+    const saved = data.accounts.find(row => row.email === current) ?? matching[0];
+    const duplicates = new Set(matching.filter(row => row !== saved));
+    if (!saved || saved.value !== value || saved.email !== current || duplicates.size) {
       if (saved) Object.assign(saved, { email: current, value });
       else data.accounts.push({ email: current, value });
+      if (duplicates.size) data.accounts = data.accounts.filter(row => !duplicates.has(row));
       writeStore(data);
     }
     return { data, current };

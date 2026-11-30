@@ -2,12 +2,10 @@
 
 // Describes the cacheable prefix of an external request without keeping its text: the system
 // prompt as one short hash per paragraph and each tool as its name plus a definition hash.
-// Comparing two shapes shows which paragraphs or tools changed between calls. XML-style tag
-// names and plain ASCII headings are kept because they are AGY's own section labels.
+// Comparing two shapes shows which paragraphs or tools changed between calls.
 const { createHash } = require('node:crypto');
 
-const HEADING = /^#{1,4} [A-Za-z][A-Za-z0-9 _/-]{0,60}$/;
-const TAG = /^<\/?([a-z][a-z0-9_-]{0,40})>/;
+const SECTION_LABELS = new Set(['<identity>', '# Task Context']);
 
 function digest(...values) {
   const hash = createHash('sha256');
@@ -17,8 +15,7 @@ function digest(...values) {
 
 function labelOf(paragraph) {
   const first = paragraph.trimStart().split('\n', 1)[0].trim();
-  if (HEADING.test(first)) return first;
-  return first.match(TAG)?.[0];
+  return SECTION_LABELS.has(first) ? first : undefined;
 }
 
 function systemSections(systemInstruction) {

@@ -24,3 +24,8 @@ test('describes the prefix by paragraph and tool hashes without its text', () =>
   assert.equal(first.toolList[0].hash, second.toolList[0].hash);
   assert.notEqual(first.system, second.system);
 });
+
+test('keeps workspace headings and tags out of saved prefix descriptions', () => {
+  const shape = prefixShape(request('\n\n# Private Milestone\n\n<private_project>', []));
+  assert.doesNotMatch(JSON.stringify(shape), /private/i);
+});

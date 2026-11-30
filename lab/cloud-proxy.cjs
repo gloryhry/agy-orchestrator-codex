@@ -7,7 +7,7 @@ const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
-const { Inventory, MAX_SAMPLE, decodeBody } = require('./cloud-inventory.cjs');
+const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
@@ -34,11 +34,6 @@ function jsonBody(body, contentType) {
   } catch {
     return undefined;
   }
-}
-
-function modelOf(value) {
-  const model = value?.model ?? value?.request?.model;
-  return typeof model === 'string' ? model : undefined;
 }
 
 async function readBody(request) {
@@ -185,7 +180,7 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
       inventory.record({ method: request.method, url: '/agy-lab-external' + pathname, model, status: response.statusCode });
       return;
     }
-    inventory.sampleRequest(request.method, request.url, body, request.headers['content-type']);
+    if (body.length) inventory.sampleRequest(request.method, request.url, value);
     const rewrite = external && pathname === CATALOGUE_PATH ? external.rewriteCatalogue : undefined;
     forward(context, request, response, body, model, rewrite);
   };

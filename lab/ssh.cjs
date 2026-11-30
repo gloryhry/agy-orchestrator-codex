@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const { bundledLinuxServer } = require('./linux-server.cjs');
-const { CLOUD_HOST, FOREIGN_STATUS } = require('./ssh-proxy.cjs');
+const { CLOUD_HOST, FOREIGN_STATUS, ALIAS_STATUS, UNKNOWN_STATUS } = require('./ssh-proxy.cjs');
 const { LINK_SCRIPT } = require('./wsl.cjs');
 
 const INSTALL_ROOT = '.agy-lab-hub-server';
@@ -56,6 +56,7 @@ function bootstrapVars(lab) {
     agy_lab_tok: lab?.offer ? lab.token : '',
     agy_lab_chk_path: lab ? lab.check.path : '',
     agy_lab_chk: lab ? lab.check.value : '',
+    agy_lab_marker: lab ? lab.marker : '',
   };
   return Object.entries(values).map(([name, value]) => {
     if (!/^[A-Za-z0-9/._-]*$/.test(value)) throw new Error(`Invalid ${name} for the SSH bootstrap`);
@@ -93,6 +94,32 @@ const FORWARD_FUNCTIONS = String.raw`agy_lab_forward() {
     agy_emit STATUS ${FOREIGN_STATUS}
   fi
   return 0
+}
+
+# A non-secret marker names the forward the running LS was started with.
+agy_lab_attached() {
+  case " $agy_c " in *" --cloud_code_endpoint http://${CLOUD_HOST} "*) ;; *) return 0 ;; esac
+  agy_lab_mf=$agy_disc.agy-lab-forward
+  agy_lab_instance= agy_lab_oldport= agy_lab_owner=
+  agy_holder "$agy_dpid"
+  if [ -O "$agy_lab_mf" ] &&
+     { IFS='|' read -r agy_lab_instance agy_lab_oldport agy_lab_owner <"$agy_lab_mf"; } 2>/dev/null &&
+     [ "$agy_lab_instance" = "$agy_h" ] &&
+     [ -n "$agy_lab_oldport" ] && [ -n "$agy_lab_owner" ]; then
+    [ "$agy_lab_oldport" != "$agy_lab_port" ] || return 0
+    agy_emit STATUS "${ALIAS_STATUS}$agy_lab_oldport:$agy_lab_owner"
+    return 0
+  fi
+  agy_emit STATUS ${UNKNOWN_STATUS}
+}
+
+agy_lab_mark() {
+  [ "$agy_lab_ok" = 1 ] && [ -n "$agy_lab_tok" ] && [ -n "$agy_lab_marker" ] || return 0
+  agy_holder "$agy_lspid"
+  case $agy_h in ''|*' ') return 0 ;; esac
+  agy_lab_mf=$agy_disc.agy-lab-forward
+  { printf '%s|%s|%s\n' "$agy_h" "$agy_lab_port" "$agy_lab_marker" >"$agy_lab_mf.$$" &&
+    mv -f "$agy_lab_mf.$$" "$agy_lab_mf"; } 2>/dev/null || rm -f "$agy_lab_mf.$$" 2>/dev/null
 }
 `;
 

@@ -80,14 +80,33 @@ def patch_connection(remote):
             source,
             "        this.socksPort = await getFreeLoopbackPort();\n",
             "        this.socksPort = await getFreeLoopbackPort();\n"
-            f"        const labRemote = await {SSH_PROXY}.prepare(this.opts.labHostId);\n"
-            "        if (labRemote) {\n"
-            "            this.secrets.add(labRemote.token);\n"
-            "            // A lost remote forward must not end the connection; the\n"
-            "            // bootstrap checks it, and the SOCKS port is checked on stderr.\n"
-            "            this.exitOnForwardFailure = false;\n"
-            "        }\n",
+            "        let labRemote;\n",
             "SSH connection attempt",
+        )
+        source = replace_once(
+            source,
+            "        const script = (0, bootstrapScript_1.buildBootstrapScript)({",
+            "        const buildLabScript = () => (0, bootstrapScript_1.buildBootstrapScript)({",
+            "SSH delayed bootstrap",
+        )
+        source = replace_once(
+            source,
+            "                            (0, sshArgs_1.usesProxy)(dump),\n",
+            "                            (0, sshArgs_1.usesProxy)(dump),\n"
+            "                        labRoute: code === 0 && dump.length <= MAX_CONFIG_DUMP_CHARS ? require('../lab/ssh-forward-store.cjs').routeFromConfig(dump) : undefined,\n",
+            "SSH effective route",
+        )
+        source = replace_once(
+            source,
+            "        const { proxied } = await this.checkConfig(sshBin, argsFor(true));\n",
+            "        const { proxied, labRoute } = await this.checkConfig(sshBin, argsFor(true));\n"
+            f"        labRemote = await {SSH_PROXY}.prepare(this.opts.labHostId, labRoute, this.labExistingForward);\n"
+            "        if (labRemote) {\n"
+            "            if (labRemote.token) this.secrets.add(labRemote.token);\n"
+            "            this.exitOnForwardFailure = false;\n"
+            "        }\n"
+            "        const script = buildLabScript();\n",
+            "SSH forward after route resolution",
         )
         source = replace_once(
             source,
@@ -102,14 +121,44 @@ def patch_connection(remote):
             "            labRemoteForward: labRemote?.forward,\n",
             "SSH arguments",
         )
-        return replace_once(
+        source = replace_once(
             source,
             "                        const text = describeStatus(ev.text, this.label);\n",
-            f"                        if ({SSH_PROXY}.statusLine(this.opts.labHostId, ev.text)) {{\n"
+            f"                        const labStatus = {SSH_PROXY}.statusLine(this.opts.labHostId, ev.text, labRemote, labRoute);\n"
+            "                        if (labStatus) {\n"
+            "                            if (typeof labStatus === 'object') {\n"
+            "                                if (this.labAliasRetried) {\n"
+            "                                    fail(new types_1.RemoteError('CONNECTION_FAILED', 'SSH 转发多次变化，请重新连接。', { explainsItself: true }));\n"
+            "                                } else {\n"
+            "                                    this.labAliasRetry = labStatus;\n"
+            "                                    signalChild(child, 'SIGTERM');\n"
+            "                                }\n"
+            "                            }\n"
             "                            break;\n"
             "                        }\n"
             "                        const text = describeStatus(ev.text, this.label);\n",
             "SSH bootstrap status",
+        )
+        source = replace_once(
+            source,
+            "                const ev = (0, bootstrapProtocol_1.parseBootstrapLine)(line, marker);\n",
+            "                if (this.labAliasRetry) return;\n"
+            "                const ev = (0, bootstrapProtocol_1.parseBootstrapLine)(line, marker);\n",
+            "SSH retry event guard",
+        )
+        return replace_once(
+            source,
+            "            if (!this.retryForwardFailure()) {\n",
+            "            if (this.labAliasRetry && !this.labAliasRetried) {\n"
+            "                this.labExistingForward = this.labAliasRetry;\n"
+            "                this.labAliasRetry = false;\n"
+            "                this.labAliasRetried = true;\n"
+            "                this.sessionStarted = false;\n"
+            "                this.stderrTail = '';\n"
+            "                return this.attempt();\n"
+            "            }\n"
+            "            if (!this.retryForwardFailure()) {\n",
+            "SSH alias reconnect",
         )
 
     update_file(remote / "sshConnection.js", transform)
@@ -183,6 +232,16 @@ BOOTSTRAP_EDITS = (
         "  agy_check_paths\n  # A replace decides under the lock",
         "  agy_check_paths\n  agy_lab_forward\n  # A replace decides under the lock",
         "SSH forward check",
+    ),
+    (
+        "agy_attached() {\n  agy_emit STATUS attached",
+        "agy_attached() {\n  agy_lab_attached\n  agy_emit STATUS attached",
+        "SSH existing server forward",
+    ),
+    (
+        '  agy_record_host "$agy_lspid"\n  [ "$agy_tokvia" != env ]',
+        '  agy_record_host "$agy_lspid"\n  agy_lab_mark\n  [ "$agy_tokvia" != env ]',
+        "SSH running-server forward marker",
     ),
     (
         "  agy_download || agy_upload",

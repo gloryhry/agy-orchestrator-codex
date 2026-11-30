@@ -4,7 +4,7 @@
 // from the inner Gemini-format body only: the Cloud Code wrapper (project, labels, user agent)
 // and every incoming header are dropped, and the provider is called with its own credential.
 const { once } = require('node:events');
-const { injectCatalogue, resolveVariant } = require('./native-models.cjs');
+const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { PromptStability, withUnavailableTools } = require('./prompt-stability.cjs');
@@ -57,18 +57,20 @@ function cacheFor(connection, request, effort, stability) {
 
 function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability }) {
   function matches(model) {
-    return Boolean(resolveVariant(model, listConnections()));
+    // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
+    return typeof model === 'string' && model.startsWith(MODEL_PREFIX);
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
   async function handle(envelope, response) {
-    const variant = resolveVariant(envelope.model, listConnections());
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
     });
-    let connection;
+    let variant, connection;
     try {
+      variant = resolveVariant(envelope.model, listConnections());
+      if (!variant) throw new Error('该外部模型连接或推理档位已移除，请重新选择模型。');
       connection = await getConnection(variant.connectionId, controller.signal);
     } catch (error) {
       writeError(response, 400, error.message);
@@ -76,7 +78,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     }
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
     const original = structuredClone(envelope.request || {});
-    signatures.reveal(original.contents);
+    const signatureContext = signatures.track({ connectionId: connection.id, sessionId: original.sessionId }, original.contents);
     const { request, cache, offered } = cacheFor(connection, original, variant.effort, stability);
     const result = {
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
@@ -91,7 +93,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     };
     async function forward(chunk) {
       if (chunk.usageMetadata) result.usage = chunk.usageMetadata;
-      for (const candidate of chunk.candidates || []) signatures.conceal(candidate.content?.parts || []);
+      for (const candidate of chunk.candidates || []) signatureContext.conceal(candidate.content?.parts || []);
       if (!response.headersSent) {
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       }

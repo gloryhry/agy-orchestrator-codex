@@ -11,7 +11,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { replaceWithLink } = require('./shared-config.cjs');
 
 const HISTORY = ['conversations', 'brain', 'annotations', 'chapter_titles', 'presence'];
 const MODES = ['separate', 'shared'];
@@ -36,35 +35,80 @@ function writeMode(userData, mode) {
   return mode;
 }
 
-function shareOne(labAppDir, originalAppDir, rel, platform) {
-  const source = path.join(originalAppDir, rel);
-  // An empty directory on the original side, never the Lab's history: the two are not merged.
-  fs.mkdirSync(source, { recursive: true });
-  const linked = replaceWithLink(path.join(labAppDir, rel), source, true, platform);
-  if (!linked) return null;
-  return linked.kept ? `linked; Lab history kept at ${linked.kept}` : 'linked';
+function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
+  const changes = [];
+  for (const rel of HISTORY) {
+    const target = path.join(labAppDir, rel);
+    const current = fs.lstatSync(target, { throwIfNoEntry: false });
+    const backup = `${target}.lab-local`;
+    const savedLink = path.join(staging, `${rel}.previous`);
+    if (mode === 'separate') {
+      const replacement = fs.lstatSync(backup, { throwIfNoEntry: false }) ? backup : null;
+      if (current?.isSymbolicLink() || (!current && replacement)) {
+        changes.push({ rel, target, previous: current ? savedLink : null, replacement, backup });
+      }
+      continue;
+    }
+    const source = path.join(originalAppDir, rel);
+    // Only empty directories are created on the original side; histories are never merged.
+    fs.mkdirSync(source, { recursive: true });
+    if (current?.isSymbolicLink() &&
+        path.resolve(path.dirname(target), fs.readlinkSync(target)) === path.resolve(source)) continue;
+    if (current && !current.isSymbolicLink() && fs.lstatSync(backup, { throwIfNoEntry: false })) {
+      throw new Error(`无法保留 ${target}：${backup} 已存在。`);
+    }
+    const replacement = path.join(staging, `${rel}.link`);
+    fs.symlinkSync(source, replacement, platform === 'win32' ? 'junction' : 'dir');
+    changes.push({ rel, target, previous: current ? (current.isSymbolicLink() ? savedLink : backup) : null,
+      replacement, backup });
+  }
+  return changes;
 }
 
-function separateOne(labAppDir, rel) {
-  const target = path.join(labAppDir, rel);
-  const current = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (!current?.isSymbolicLink()) return null;
-  fs.unlinkSync(target);
-  const kept = `${target}.lab-local`;
-  if (!fs.existsSync(kept)) return 'unlinked';
-  fs.renameSync(kept, target);
-  return 'restored the Lab history';
+function rollbackChanges(changes, mode) {
+  const failures = [];
+  for (const change of changes.reverse()) {
+    try {
+      if (change.installed) {
+        if (mode === 'shared') fs.unlinkSync(change.target);
+        else fs.renameSync(change.target, change.backup);
+      }
+      if (change.moved) fs.renameSync(change.previous, change.target);
+    } catch (error) {
+      failures.push(`${change.rel}: ${error.message}`);
+    }
+  }
+  return failures;
 }
 
 function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.platform, log = console } = {}) {
-  for (const rel of HISTORY) {
-    try {
-      const note = mode === 'shared' ? shareOne(labAppDir, originalAppDir, rel, platform) : separateOne(labAppDir, rel);
-      if (note) log.info(`[agy-lab] history ${rel}: ${note}`);
-    } catch (error) {
-      log.error(`[agy-lab] could not ${mode === 'shared' ? 'share' : 'separate'} ${rel}: ${error.message}`);
+  if (!MODES.includes(mode)) throw new Error('对话记录模式无效。');
+  if (mode === 'separate' && !fs.existsSync(labAppDir)) return;
+  fs.mkdirSync(labAppDir, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(labAppDir, '.agy-history-'));
+  let changes = [];
+  let keepStaging = false;
+  try {
+    changes = prepareChanges(labAppDir, originalAppDir, mode, staging, platform);
+    for (const change of changes) {
+      if (change.previous) {
+        fs.renameSync(change.target, change.previous);
+        change.moved = true;
+      }
+      if (change.replacement) {
+        fs.renameSync(change.replacement, change.target);
+        change.installed = true;
+      }
     }
+  } catch (error) {
+    const failures = rollbackChanges(changes, mode);
+    keepStaging = failures.length > 0;
+    const recovery = keepStaging ? ` 回滚未完成：${failures.join('; ')}。中间文件保留在 ${staging}。` : '';
+    throw new Error(`无法切换对话记录：${error.message}${recovery}`, { cause: error });
+  } finally {
+    if (!keepStaging) fs.rmSync(staging, { recursive: true, force: true });
   }
+  for (const change of changes) log.info(`[agy-lab] history ${change.rel}: ${mode}`);
 }
 
 // Whether the original app is running. A failed check counts as not running: it only decides
