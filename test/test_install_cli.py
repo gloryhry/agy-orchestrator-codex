@@ -19,7 +19,9 @@ SPEC.loader.exec_module(install_cli)
 @unittest.skipIf(os.name == "nt", "POSIX fixture; Windows command formatting is checked separately")
 class CliInstallTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="agy-cli-install-")))
+        directory = tempfile.TemporaryDirectory(prefix="agy-cli-install-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
         self.source = self.root / "original agy"
         self.write_source("1.5.16")
         self.launcher = self.root / "source-launcher.cjs"
