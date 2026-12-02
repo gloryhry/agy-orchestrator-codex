@@ -20,9 +20,9 @@ Each release includes a basic and an enhanced package for Windows x64, Ubuntu am
 | Linux amd64 | `agy-lab-<version>-linux-amd64.deb` | `agy-lab-<version>-enhanced-linux-amd64.deb` |
 | macOS Apple Silicon | `agy-lab-<version>-macos-arm64.dmg` | `agy-lab-<version>-enhanced-macos-arm64.dmg` |
 
-Run the Windows installer for your user account, install the Linux package with `sudo apt install ./agy-lab-<version>-linux-amd64.deb`, or drag the macOS app from the DMG into Applications. Windows installers are unsigned. macOS packages are ad-hoc signed. Verify package checksums against `SHA256SUMS.txt`. To migrate from a user-installed Linux directory build, run that copy's `install.py --uninstall` before installing the DEB.
+Run the Windows installer for your user account, install the Linux package with `sudo apt install ./agy-lab-<version>-linux-amd64.deb`, or drag the macOS app from the DMG into Applications. Windows installers are unsigned. macOS packages are ad-hoc signed. Verify each platform's package checksums against its `SHA256SUMS-<platform>.txt` (`SHA256SUMS-linux.txt`, `SHA256SUMS-windows.txt`, or `SHA256SUMS-macos.txt`). To migrate from a user-installed Linux directory build, run that copy's `install.py --uninstall` before installing the DEB.
 
-The **Native release** workflow uses Antigravity 2.37.0, Electron 44.9.1, and NSIS 3.13. It builds and verifies all six packages before publishing a release from a version tag. Manual workflow runs retain the packages as Actions artifacts. See the [release workflow details](README.md#构建与发布流程).
+The **Native release** workflow uses Antigravity 2.37.0, Electron 44.9.1, and NSIS 3.13. Linux, Windows, and macOS each build, verify, and publish their basic and enhanced packages (plus per-platform `build-info-<platform>.json` and `SHA256SUMS-<platform>.txt`) independently to the same version-tag release without waiting for other platforms. Manual workflow runs can target `all` or a single platform and retain the packages as Actions artifacts. See the [release workflow details](README.md#构建与发布流程).
 
 ## Upstream source installers
 

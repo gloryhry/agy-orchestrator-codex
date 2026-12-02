@@ -38,13 +38,21 @@ class FakeGitHub:
     def update_draft(self, tag, notes, prerelease):
         self.actions.append("update")
 
-    def upload(self, tag, paths):
+    def upload(self, tag, paths, clobber=True):
         self.actions.append("upload")
-        self.state["assets"] = [{"name": path.name, "size": path.stat().st_size,
-                                  "state": "uploaded", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-                                 for path in paths]
-        if self.corrupt:
-            self.state["assets"][0]["sha256"] = "0" * 64
+        existing = {asset["name"]: asset for asset in self.state["assets"]}
+        uploaded_names = []
+        for path in paths:
+            if not clobber and path.name in existing:
+                raise RuntimeError("Asset already exists: " + path.name)
+            existing[path.name] = {
+                "name": path.name, "size": path.stat().st_size,
+                "state": "uploaded", "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+            uploaded_names.append(path.name)
+        if self.corrupt and uploaded_names:
+            existing[uploaded_names[0]]["sha256"] = "0" * 64
+        self.state["assets"] = list(existing.values())
         if self.move_after_upload:
             self.moved = True
 
@@ -265,3 +273,144 @@ class ReleasePublicationTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             publish(self.directory, VERSION, TAG, COMMIT, github)
         self.assertEqual(github.actions, [])
+
+    def test_per_platform_assembly_requires_only_that_platform_and_hashes_its_assets(self):
+        for target in ("windows", "macos"):
+            for path in list(self.directory.glob(f"*{target}*")):
+                path.unlink()
+        paths = assemble(self.directory, VERSION, TAG, COMMIT, platform="linux")
+        self.assertEqual(len(paths), 4)
+        info = json.loads((self.directory / "build-info-linux.json").read_text())
+        self.assertEqual(info["platform"], "linux")
+        self.assertEqual({(row["platform"], row["edition"]) for row in info["artifacts"]},
+                         {("linux", edition) for edition in EDITIONS})
+        checksums = (self.directory / "SHA256SUMS-linux.txt").read_text().splitlines()
+        self.assertEqual(len(checksums), 3)
+        for line in checksums:
+            digest, name = line.split("  ")
+            self.assertEqual(digest, hashlib.sha256((self.directory / name).read_bytes()).hexdigest())
+        (self.directory / "build-info-linux-enhanced.json").unlink()
+        (self.directory / "build-info-linux.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            assemble(self.directory, VERSION, TAG, COMMIT, platform="linux")
+        self.assertFalse((self.directory / "build-info-linux.json").exists())
+        with self.assertRaises(ValueError):
+            assemble(self.directory, VERSION, TAG, COMMIT, platform="solaris")
+
+    def test_independent_platforms_publish_incrementally_to_the_same_release(self):
+        github = FakeGitHub()
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="linux", draft_wait_seconds=0)
+        self.assertFalse(github.state["draft"])
+        self.assertTrue(github.state["prerelease"])
+        self.assertEqual(len(github.state["assets"]), 4)
+        self.assertEqual(github.actions, ["create", "upload", "publish"])
+
+        github.actions.clear()
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="windows", draft_wait_seconds=0)
+        self.assertFalse(github.state["draft"])
+        self.assertEqual(len(github.state["assets"]), 8)
+        self.assertEqual(github.actions, ["upload"])
+
+        github.actions.clear()
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="macos", draft_wait_seconds=0)
+        self.assertEqual(len(github.state["assets"]), 12)
+        self.assertEqual(github.actions, ["upload"])
+
+        github.actions.clear()
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="linux", draft_wait_seconds=0)
+        self.assertEqual(github.actions, [])
+
+    def test_per_platform_publish_refuses_to_overwrite_different_published_assets(self):
+        github = FakeGitHub()
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="linux", draft_wait_seconds=0)
+        github.state["assets"][0]["sha256"] = "0" * 64
+        github.actions.clear()
+        with self.assertRaises(RuntimeError):
+            publish(self.directory, VERSION, TAG, COMMIT, github, platform="linux", draft_wait_seconds=0)
+        self.assertEqual(github.actions, [])
+        # Another platform can still attach cleanly without touching Linux assets.
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="windows", draft_wait_seconds=0)
+        self.assertEqual(github.actions, ["upload"])
+        self.assertEqual(len(github.state["assets"]), 8)
+
+    def test_per_platform_publish_resumes_partial_attachment_without_overwriting_mismatches(self):
+        github = FakeGitHub()
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="linux", draft_wait_seconds=0)
+        windows_basic = self.directory / package_filename("windows", VERSION, "basic")
+        github.state["assets"].append({
+            "name": windows_basic.name,
+            "size": windows_basic.stat().st_size,
+            "state": "uploaded",
+            "sha256": hashlib.sha256(windows_basic.read_bytes()).hexdigest(),
+        })
+        github.actions.clear()
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="windows", draft_wait_seconds=0)
+        self.assertEqual(github.actions, ["upload"])
+        self.assertEqual(len(github.state["assets"]), 8)
+
+        macos_basic = self.directory / package_filename("macos", VERSION, "basic")
+        github.state["assets"].append({
+            "name": macos_basic.name,
+            "size": macos_basic.stat().st_size,
+            "state": "uploaded",
+            "sha256": "0" * 64,
+        })
+        github.actions.clear()
+        with self.assertRaises(RuntimeError):
+            publish(self.directory, VERSION, TAG, COMMIT, github, platform="macos", draft_wait_seconds=0)
+        self.assertEqual(github.actions, [])
+
+    def test_per_platform_publish_recovers_from_concurrent_create_draft_race(self):
+        class RacingGitHub(FakeGitHub):
+            def __init__(self, linux_paths):
+                super().__init__()
+                self.linux_paths = linux_paths
+                self.polls = 0
+
+            def create_draft(self, tag, notes, prerelease):
+                self.actions.append("create-race")
+                # Simulate another platform creating the draft at the same instant.
+                self.state = {"draft": True, "prerelease": prerelease, "assets": []}
+                raise RuntimeError("already_exists")
+
+            def release(self, tag):
+                if self.state and self.state["draft"]:
+                    self.polls += 1
+                    if self.polls >= 2:
+                        self.state["assets"] = [
+                            {"name": p.name, "size": p.stat().st_size, "state": "uploaded",
+                             "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+                            for p in self.linux_paths
+                        ]
+                        self.state["draft"] = False
+                return self.state
+
+        linux_paths = assemble(self.directory, VERSION, TAG, COMMIT, platform="linux")
+        github = RacingGitHub(linux_paths)
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="windows",
+                draft_wait_seconds=1, poll_interval=0)
+        self.assertFalse(github.state["draft"])
+        self.assertEqual(github.actions, ["create-race", "upload"])
+        self.assertEqual(len(github.state["assets"]), 8)
+
+    def test_per_platform_publish_rejects_unrelated_or_other_platform_unpublished_draft(self):
+        github = FakeGitHub()
+        github.state = {"draft": True, "assets": [{"name": "someone-elses-file.txt"}]}
+        with self.assertRaises(RuntimeError):
+            publish(self.directory, VERSION, TAG, COMMIT, github, platform="windows", draft_wait_seconds=0)
+        self.assertEqual(github.actions, [])
+
+        linux_pkg = package_filename("linux", VERSION, "basic")
+        github.state = {"draft": True, "assets": [{"name": linux_pkg, "size": 10, "state": "uploaded", "sha256": "a" * 64}]}
+        with self.assertRaisesRegex(RuntimeError, "another platform"):
+            publish(self.directory, VERSION, TAG, COMMIT, github, platform="windows", draft_wait_seconds=0)
+        self.assertTrue(github.state["draft"])
+        self.assertEqual(github.actions, [])
+
+    def test_per_platform_publish_resumes_its_own_existing_draft(self):
+        github = DraftListingGitHub()
+        github.state = {"draft": True, "assets": []}
+        publish(self.directory, VERSION, TAG, COMMIT, github, platform="linux", draft_wait_seconds=0)
+        self.assertFalse(github.state["draft"])
+        self.assertEqual(len(github.state["assets"]), 4)
+        self.assertEqual(github.actions, ["update", "upload", "publish"])

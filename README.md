@@ -35,11 +35,11 @@ sudo apt remove agy-lab
 
 若从 Linux 用户级目录版迁移，请先运行原目录版的 `install.py --uninstall`；否则 `~/.local/bin/agy-lab` 或用户桌面入口可能优先于系统包。该卸载操作保留用户数据；DEB 不会自动删除已有用户级安装。
 
-**签名与校验：** Windows 安装程序没有发行证书签名；macOS 应用只有临时签名，未通过 Apple 公证，首次打开可能出现系统提示。请先确认下载来源，并用 `Get-FileHash -Algorithm SHA256`（Windows）、`sha256sum`（Linux）或 `shasum -a 256`（macOS）核对 `SHA256SUMS.txt`。`build-info.json` 记录提交 SHA、来源版本、架构、变体、外部项目提交 SHA、文件大小和哈希；不要关闭全局安全检查来绕过单个应用的提示。
+**签名与校验：** Windows 安装程序没有发行证书签名；macOS 应用只有临时签名，未通过 Apple 公证，首次打开可能出现系统提示。请先确认下载来源，并用 `Get-FileHash -Algorithm SHA256`（Windows）、`sha256sum`（Linux）或 `shasum -a 256`（macOS）核对对应平台的 `SHA256SUMS-<platform>.txt`（如 `SHA256SUMS-linux.txt`、`SHA256SUMS-windows.txt`、`SHA256SUMS-macos.txt`）。对应平台的 `build-info-<platform>.json` 记录提交 SHA、来源版本、架构、变体、外部项目提交 SHA、文件大小和哈希；不要关闭全局安全检查来绕过单个应用的提示。
 
 ### 构建与发布流程
 
-完整客户端构建仅由 `v*` tag 推送或手动 `Native release` 工作流触发；普通 main 推送与 PR 继续只运行测试。工作流须先进入默认分支，才可从 Actions 页面手动运行；可选填 `version`，留空使用 `package.json` 的版本。手动运行只保存 `release-packages` 及验证日志，保留 14 天，不创建 Release。
+完整客户端构建仅由 `v*` tag 推送或手动 `Native release` 工作流触发；普通 main 推送与 PR 继续只运行测试。工作流须先进入默认分支，才可从 Actions 页面手动运行；可选填 `version`（留空使用 `package.json` 的版本）和目标平台 `platform`（`all`、`linux`、`windows`、`macos`，默认 `all`）。手动运行只保存对应平台的 `release-packages-<platform>` 及验证日志，保留 14 天，不创建 Release。
 
 tag 必须是 `vX.Y.Z`，可带 SemVer 预发布和构建后缀，例如 `v0.3.0-rc.1`；不合法的 `v*` tag 在下载前失败。以下为正式发布命令示例，请选择实际准备发布的版本：
 
@@ -48,7 +48,13 @@ git tag v0.3.0
 git push origin v0.3.0
 ```
 
-两个变体的三平台构建、安装与启动验证，以及三套 Ubuntu 的 DEB 验证全部成功后，工作流汇总六个安装包、`SHA256SUMS.txt` 和 `build-info.json`。仅发布 job 使用内置 `GITHUB_TOKEN` 的写权限；它核对远端 tag 的提交 SHA，先上传到草稿并验证完整资产，再公开 Release。预发布 tag 自动标为 Prerelease；失败不会公开半套安装包，重跑可补全草稿，但不会覆盖内容不同的已公开版本。
+Linux、Windows 和 macOS 三个平台各自独立构建、验收并分别发布到同一个 tag Release，互不阻塞，不再要求三个平台全部编译完成才公开：
+
+- **Linux**：基础版与增强版 DEB 构建并完成三套 Ubuntu（22.04 / 24.04 / 26.04）安装与启动验收后，立即发布 2 个 DEB、`build-info-linux.json` 和 `SHA256SUMS-linux.txt`。
+- **Windows**：基础版与增强版安装器构建并完成安装验收后，立即发布 2 个 EXE、`build-info-windows.json` 和 `SHA256SUMS-windows.txt`。
+- **macOS**：基础版与增强版 DMG 构建并完成 DMG 与启动验收后，立即发布 2 个 DMG、`build-info-macos.json` 和 `SHA256SUMS-macos.txt`。
+
+仅各平台的发布 job 使用内置 `GITHUB_TOKEN` 的写权限；它们会核对远端 tag 的提交 SHA：首个完成发布的平台先经草稿上传并校验完整资产再公开 Release，其余平台完成后直接校验并追加到同一 Release（不会覆盖内容不同的已公开资产）。预发布 tag 自动标为 Prerelease；单个平台因托管运行器排队或其他原因失败时，其余平台不受影响，后续在 Actions 中重跑失败任务即可自动补齐缺失平台的安装包。
 
 在对应原生平台也可运行同一发行入口：
 
