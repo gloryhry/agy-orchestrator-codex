@@ -325,6 +325,7 @@
   },
   "2.37.0": {
     "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz",
+    "archive_sha256": "a415d936e682172e9309bac93617ff5c885803cc8aef187bb82ce27b1e049ab9",
     "files": {
       "app.asar": "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f",
       "bin/language_server": "1c572c0fdcf24d5d85d9a9daf97f631ed7265b4b8af3d9702fdf62041cb2369b"

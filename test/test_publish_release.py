@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from publish_release import GitHub, PACKAGES, assemble, publish
 from release_common import EDITIONS, package_filename, sha256_file
-from release_inputs import ADDON_PATCH
+from release_inputs import ADDON_PATCH, load_manifest
 
 COMMIT = "a" * 40
 VERSION = "0.3.0-rc.1"
@@ -121,6 +121,7 @@ class ReleasePublicationTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
+        manifest = load_manifest()
         for target, (arch, _) in PACKAGES.items():
             for edition in EDITIONS:
                 package = self.directory / package_filename(target, VERSION, edition)
@@ -128,7 +129,8 @@ class ReleasePublicationTest(unittest.TestCase):
                 record = {"schema_version": 2, "version": VERSION, "tag": TAG,
                           "commit": COMMIT, "source_dirty": False, "platform": target, "arch": arch,
                           'edition': edition, 'addons': {},
-                          "antigravity_version": "2.36.0", "electron_version": "44.9.1",
+                          "antigravity_version": manifest["antigravity_version"],
+                          "electron_version": manifest["electron_version"],
                           "filename": package.name, "size": package.stat().st_size,
                           "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}
                 if edition == 'enhanced':

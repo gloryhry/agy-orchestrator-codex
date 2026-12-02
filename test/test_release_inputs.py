@@ -12,6 +12,10 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from bundle_context import MACOS_CAP_OFFSETS, WINDOWS_X64_CAP_PATCHES
+from bundle_linux import VERSIONS
+from bundle_login import MACOS_LAYOUTS, WINDOWS_X64_LAYOUTS
+from platform_windows import WINDOWS_INPUT_SHA256
 from release_inputs import (
     download_verified, extract_tar_safely, extract_zip_safely,
     load_manifest, prepare_inputs, prepare_linux_source,
@@ -139,6 +143,27 @@ class ReleaseInputsTest(unittest.TestCase):
         target = extract_zip_safely(archive, self.root / 'nsis')
         self.assertEqual((target / 'nsis-3.13/makensis.exe').read_bytes(), b'compiler fixture')
         self.assertEqual((target / 'nsis-3.13/Include/MUI2.nsh').read_bytes(), b'macro fixture')
+
+    def test_manifest_antigravity_version_is_registered_for_all_release_targets(self):
+        manifest = load_manifest()
+        version = manifest['antigravity_version']
+        self.assertIn(version, VERSIONS)
+        linux = manifest['platforms']['linux']
+        self.assertEqual(VERSIONS[version]['source_url'], linux['source_url'])
+        self.assertEqual(VERSIONS[version]['archive_sha256'], linux['source_sha256'])
+        for name, registry in (
+                ('Windows inputs', WINDOWS_INPUT_SHA256),
+                ('Windows credential layout', WINDOWS_X64_LAYOUTS),
+                ('Windows context patch', WINDOWS_X64_CAP_PATCHES),
+                ('macOS credential layout', MACOS_LAYOUTS),
+                ('macOS context patch', MACOS_CAP_OFFSETS)):
+            with self.subTest(registry=name):
+                self.assertIn(version, registry)
+        for target in ('linux', 'windows', 'macos'):
+            with self.subTest(target=target):
+                item = manifest['platforms'][target]
+                self.assertIn(version, item['source_filename'])
+                self.assertIn(f'/{version}-', item['source_url'])
 
     def test_checksum_manifest_must_match_the_pinned_electron_hashes(self):
         manifest = load_manifest()

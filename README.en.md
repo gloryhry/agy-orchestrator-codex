@@ -22,7 +22,7 @@ Each release includes a basic and an enhanced package for Windows x64, Ubuntu am
 
 Run the Windows installer for your user account, install the Linux package with `sudo apt install ./agy-lab-<version>-linux-amd64.deb`, or drag the macOS app from the DMG into Applications. Windows installers are unsigned. macOS packages are ad-hoc signed. Verify package checksums against `SHA256SUMS.txt`. To migrate from a user-installed Linux directory build, run that copy's `install.py --uninstall` before installing the DEB.
 
-The **Native release** workflow uses Antigravity 2.36.0, Electron 44.9.1, and NSIS 3.13. It builds and verifies all six packages before publishing a release from a version tag. Manual workflow runs retain the packages as Actions artifacts. See the [release workflow details](README.md#构建与发布流程).
+The **Native release** workflow uses Antigravity 2.37.0, Electron 44.9.1, and NSIS 3.13. It builds and verifies all six packages before publishing a release from a version tag. Manual workflow runs retain the packages as Actions artifacts. See the [release workflow details](README.md#构建与发布流程).
 
 ## Upstream source installers
 
