@@ -67,7 +67,7 @@ jobs:
           - platform: linux
             runner: ubuntu-22.04
           - platform: macos
-            runner: macos-15
+            runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
