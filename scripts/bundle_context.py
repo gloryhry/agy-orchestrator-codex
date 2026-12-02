@@ -8,11 +8,16 @@ from pathlib import Path
 from bundle_login import PE64Image
 
 
-# utils.GetCheckpointConfig, Google-provider branch (these bytes are shared, with 2.36.0 at its own offset):
+# utils.GetCheckpointConfig, Google-provider branch:
 #   mov x4, #256000 ; cmp w3, w4 ; mov x4, #256000 ; csel x3, x3, x4, lo
 # where w3 = maxTokens - max(maxOutputTokens, 40000). Replacing the csel with a nop keeps w3,
 # so the compaction point follows the catalogue entry; Lab bounds maxTokens itself.
-MACOS_CAP_OFFSETS = {"2.35.1": 0x1468994, "2.35.2": 0x1468994, "2.36.0": 0x157B254}
+MACOS_CAP_OFFSETS = {
+    "2.35.1": 0x1468994,
+    "2.35.2": 0x1468994,
+    "2.36.0": 0x157B254,
+    "2.37.0": 0x157C714,
+}
 MACOS_CAP_CODE = bytes.fromhex("04009dd26400a0f27f00046b04009dd26400a0f26330849a")
 ARM64_NOP = bytes.fromhex("1f2003d5")
 # mov esi, edx ; nop: the x64 cmovb selects into esi, unlike the ARM64 csel
@@ -60,6 +65,12 @@ WINDOWS_X64_CAP_PATCHES = {
         sequence_rva=0x19C709E,
         sequence_hex=WINDOWS_CAP_SEQUENCE,
         cap_rva=0x19C70AD,
+        original_hex=WINDOWS_CAP_ORIGINAL,
+    ),
+    "2.37.0": X64ContextCapPatch(
+        sequence_rva=0x19CADFE,
+        sequence_hex=WINDOWS_CAP_SEQUENCE,
+        cap_rva=0x19CAE0D,
         original_hex=WINDOWS_CAP_ORIGINAL,
     ),
 }

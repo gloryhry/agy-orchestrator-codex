@@ -63,7 +63,7 @@ class MachOX64Image:
         self.stream.write(data)
 
 
-# The cave is zero padding between __eh_frame ending at 0x9DDEDF8 and __DATA at 0x9DDF000.
+# The cave is zero padding between __eh_frame and the end of __TEXT.
 MACOS_X64_LAYOUTS = {
     "2.36.0": X64Layout(
         cave_rva=0x9DDEE00, account_rva=0x9DDEE00, fallback_rva=0x9DDEE0C, plugin_rva=0x9DDEE15,
@@ -87,10 +87,33 @@ MACOS_X64_LAYOUTS = {
             X64LengthPatch(0x2B15E9D, "48c744245007000000", 5, "codeassistclient.NewFileTokenStorage"),
         ),
     ),
+    "2.37.0": X64Layout(
+        cave_rva=0x9E73EF0, account_rva=0x9E73EF0, fallback_rva=0x9E73EFC, plugin_rva=0x9E73F05,
+        original_account_rva=0x3D00E46, original_fallback_rva=0x3CA1498, original_plugin_rva=0x3DA9C0D,
+        loads=(
+            X64LeaPatch(0x2F58677, "488d15c887da00", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x0F9E766, "488d15d926d602", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x0F9F991, "488d15ae14d602", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x2AF9E20, "488d1571761a01", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x2B36B86, "488d150ba91601", "fallback", "codeassistclient.NewFileTokenStorage"),
+            X64LeaPatch(0x0F9DAD3, "488d0d33c1e002", "plugin", "authstore.pluginKeychain.Get"),
+            X64LeaPatch(0x0F9DB38, "488d35cec0e002", "plugin", "authstore.pluginKeychain.Set"),
+            X64LeaPatch(0x0F9DB93, "488d0d73c0e002", "plugin", "authstore.pluginKeychain.Delete"),
+            X64LeaPatch(0x0F9E3B9, "488d1d4db8e002", "plugin", "authstore.keychainAvailable"),
+            X64LeaPatch(0x0FA107E, "488d0d888be002", "plugin", "authstore.(*pluginKeychain).Delete"),
+            X64LeaPatch(0x0FA10DE, "488d0d288be002", "plugin", "authstore.(*pluginKeychain).Get"),
+            X64LeaPatch(0x0FA1149, "488d35bd8ae002", "plugin", "authstore.(*pluginKeychain).Set"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x2AF9E17, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2B36B7D, "48c744245007000000", 5, "codeassistclient.NewFileTokenStorage"),
+        ),
+    ),
 }
 
 MACOS_X64_CAP_PATCHES = {
     "2.36.0": X64ContextCapPatch(sequence_rva=0x179C87E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179C88D, original_hex=WINDOWS_CAP_ORIGINAL),
+    "2.37.0": X64ContextCapPatch(sequence_rva=0x179DEFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179DF0D, original_hex=WINDOWS_CAP_ORIGINAL),
 }
 
 

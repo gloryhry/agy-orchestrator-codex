@@ -25,6 +25,12 @@ const messages = {
 // Allowed difference between the local clock and the issuer's when checking token times.
 const CLOCK_SKEW_SECONDS = 300;
 const fail = (code, message) => Object.assign(new Error(message), { code });
+
+// The subscription endpoint expects the wire name "priority" for Lab's Fast selection.
+function siwcRequestTier(selection) {
+  return selection === 'fast' ? 'priority' : undefined;
+}
+
 function formatSiwcError(body, status) {
   const value = upstreamProblem(body);
   const raw = typeof value === 'string' ? value : value?.code;
@@ -329,4 +335,4 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
   }
   return { signIn, signOut, getStatus, getSubject: () => read().subject, getAccessToken };
 }
-module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, formatSiwcError, waitForSiwcOperation: wait };
+module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, siwcRequestTier, formatSiwcError, waitForSiwcOperation: wait };

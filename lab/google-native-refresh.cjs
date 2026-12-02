@@ -11,6 +11,7 @@ const { verifyRenewedGoogleProfile } = require('./google-backup.cjs');
 
 const FILE_STORAGE_READY = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const LEGACY_FILE_STORAGE_READY = 'Using file-based token storage because SSH session detected';
+const FILE_ONLY_VERSIONS = new Set(['2.36.0', '2.37.0']);
 const LEGACY_VERSIONS = new Set(['2.35.1', '2.35.2']);
 const HTTPS_READY = /listening on \w+ port at (\d+) for HTTPS\b/i;
 const AUTH_STATUS = '/exa.language_server_pb.LanguageServerService/GetAuthStatus';
@@ -172,7 +173,9 @@ function refreshWithLanguageServer(refreshToken, options) {
   const ideVersion = app.getVersion();
   const legacyFileMode = LEGACY_VERSIONS.has(ideVersion);
   // Start only builds whose native desktop auth client honors the file-only switch.
-  if (ideVersion !== '2.36.0' && !legacyFileMode) throw new Error('当前语言服务不支持隔离续期，请重新登录目标 Google 账号。');
+  if (!FILE_ONLY_VERSIONS.has(ideVersion) && !legacyFileMode) {
+    throw new Error('当前语言服务不支持隔离续期，请重新登录目标 Google 账号。');
+  }
   const { LS_BINARY } = require('../languageServer.js');
   const { baseLsArgs } = require('../lsDefaults.js');
   const args = baseLsArgs({ ideVersion, httpsServerPort: 0, appDataDir: 'agy-lab' });

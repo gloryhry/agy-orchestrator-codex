@@ -9,7 +9,7 @@ from pathlib import Path
 
 from bundle_base import INSTALLER_OAUTH_CONFIG, PROJECT_ROOT, read_google_oauth_client
 from bundled_resources import (
-    MANIFEST, SSH_SERVER, ZH_SUBDIRS, find_ssh_server, find_zh_project, ssh_server_version, zh_files,
+    MANIFEST, SSH_SERVER, ZH_SUBDIRS, find_zh_project, resolve_ssh_server, ssh_server_version, zh_files,
 )
 
 
@@ -48,15 +48,7 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
 
 def resolve_bundles(ssh_server=None, zh_project=None, ssh=True):
     """Resolve the SSH server and Chinese UI resources to embed in the package."""
-    if ssh:
-        if ssh_server is None:
-            ssh_server = find_ssh_server()
-            if ssh_server is None:
-                raise RuntimeError("找不到 2.36.0 的 Linux x64 语言服务，无法内嵌 SSH。请放在 build/source/linux-server-2.36.0/ 或用 --linux-server 指定。")
-        if ssh_server_version(ssh_server) is None:
-            raise RuntimeError("内嵌的 Linux 语言服务哈希与登记值不符，请确认文件来源。")
-    else:
-        ssh_server = None
+    ssh_server = resolve_ssh_server(ssh_server) if ssh else None
     if zh_project is None:
         zh_project = find_zh_project()
         if zh_project is None:

@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import json
 import os
 import subprocess
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import bundled_resources
 import install
 from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT, bundled_server
+from package_installer import resolve_bundles
 
 
 class StandaloneInstallTest(unittest.TestCase):
@@ -106,6 +108,27 @@ class BundledResourcesTest(unittest.TestCase):
         manifest = self.root / MANIFEST
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({"ssh_server_version": version}), encoding="utf-8")
+
+    def test_standard_package_uses_the_latest_server_unless_an_older_one_is_requested(self):
+        def server_path(version):
+            return self.root / "build" / "source" / f"linux-server-{version}" / SSH_SERVER.name
+
+        old, current = server_path("2.36.0"), server_path("2.37.0")
+        digests = {version: hashlib.sha256(version.encode()).hexdigest() for version in ("2.36.0", "2.37.0")}
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"2.36.0")
+        with patch.object(bundled_resources, "PROJECT_ROOT", self.root), \
+             patch.dict(bundled_resources.LINUX_X64_SERVER_SHA256, digests, clear=True), \
+             patch.dict(os.environ, {bundled_resources.LINUX_SERVER_ENV: ""}):
+            with self.assertRaisesRegex(RuntimeError, "linux-server-2.37.0"):
+                resolve_bundles(zh_project=self.root)
+            current.parent.mkdir()
+            current.write_bytes(old.read_bytes())
+            with self.assertRaisesRegex(RuntimeError, "哈希"):
+                resolve_bundles(zh_project=self.root)
+            current.write_bytes(b"2.37.0")
+            self.assertEqual(resolve_bundles(zh_project=self.root)[0], current)
+            self.assertEqual(resolve_bundles(ssh_server=old, zh_project=self.root)[0], old)
 
     def test_bundled_server_only_matches_the_manifest_version(self):
         server = self.root / SSH_SERVER

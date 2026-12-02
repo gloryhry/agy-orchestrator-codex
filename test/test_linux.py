@@ -77,6 +77,41 @@ class LinuxTest(unittest.TestCase):
         self.assertEqual(image.read(0x128f,3), bytes.fromhex('8bf290'))
         self.assertEqual(image.read(0x1100,11), b'antigravity')
 
+    def test_login_patch_accepts_registered_trap_padding_and_preserves_guards(self):
+        from bundle_linux import STORAGE_LITERALS
+        data = elf_fixture()
+        layout = fixture_layout(data)
+        layout['cave_fill'] = 'cc'
+        cave = int(layout['cave'], 16)
+        offset = ELF64Image(io.BytesIO(data)).offset(cave, 1)
+        data[offset - 1:offset + 48] = b'\xcc' * 49
+        server = self.root / 'trap-padded-server'
+        server.write_bytes(data)
+        patch_login_linux(server, 'synthetic', layout)
+        patched = server.read_bytes()
+        image = ELF64Image(io.BytesIO(patched))
+        self.assertEqual(len(patched), len(data))
+        self.assertEqual(image.read(cave, len(STORAGE_LITERALS)), STORAGE_LITERALS)
+        self.assertEqual(image.read(cave - 1, 1), b'\xcc')
+        self.assertEqual(image.read(cave + len(STORAGE_LITERALS), 1), b'\xcc')
+        for invalid in ('', 'cccc', 'not-hex'):
+            with self.subTest(fill=invalid):
+                server.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    patch_login_linux(server, 'synthetic', {**layout, 'cave_fill': invalid})
+                self.assertEqual(server.read_bytes(), data)
+
+    def test_registered_linux_storage_loads_reference_the_recorded_literals(self):
+        for version, entry in VERSIONS.items():
+            layout = entry['patches']
+            for load in layout['loads']:
+                with self.subTest(version=version, function=load['function']):
+                    instruction = bytes.fromhex(load['bytes'])
+                    self.assertEqual(len(instruction), 7)
+                    address = int(load['address'], 16)
+                    displacement = struct.unpack_from('<i', instruction, 3)[0]
+                    self.assertEqual(address + 7 + displacement, int(layout['originals'][load['literal']], 16))
+
     def test_mismatch_never_partially_writes(self):
         for address in [0x1100, 0x1220, 0x1240, 0x1300]:
             d = elf_fixture(); layout = fixture_layout(d); d[address-0xe00] ^= 1

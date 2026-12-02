@@ -114,7 +114,7 @@ test('the one-off Fast probe reports the tier served and leaves the saved speed 
   const endpoint = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const body = JSON.parse(options.body);
-    assert.equal(body.service_tier, 'fast');
+    assert.equal(body.service_tier, 'priority');
     assert.equal(body.reasoning.effort, 'high');
     const events = [
       { type: 'response.output_text.delta', delta: 'OK' },

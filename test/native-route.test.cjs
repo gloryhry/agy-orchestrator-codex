@@ -466,7 +466,7 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
 
 test('routes concurrent ordinary and Fast SIWC selections independently and records the tier served', { timeout: 10000 }, async context => {
   const { proxy, connections } = await nativeFixture(context, [], true);
-  connections[0].fastMode = true;
+  Object.assign(connections[0], { model: 'gpt-6.2-astra', fastMode: true });
   const upstreamFetch = globalThis.fetch;
   const sent = new Map();
   const tiers = new Map([['Ordinary', 'default'], ['Fast', 'priority'], ['Downgraded', 'default'], ['Unknown', undefined]]);
@@ -490,8 +490,8 @@ test('routes concurrent ordinary and Fast SIWC selections independently and reco
       : { type: 'response.failed', response: { error: { code: 'unsupported_value', param: 'service_tier' } } };
     return new Response(`data: ${JSON.stringify(event)}\n\n`);
   });
-  const ordinary = `${GROUP}-high`;
-  const fast = `${GROUP}-fast-high`;
+  const ordinary = `${GROUP}-xhigh`;
+  const fast = `${GROUP}-fast-xhigh`;
   const send = (model, text) => generation(proxy, { model, request: {
     sessionId: 'shared-session', contents: [{ role: 'user', parts: [{ text }] }],
   } });
@@ -521,17 +521,17 @@ test('routes concurrent ordinary and Fast SIWC selections independently and reco
   assert.equal(sent.has('Disabled'), false);
   assert.equal(Object.hasOwn(sent.get('Ordinary'), 'service_tier'), false);
   for (const prompt of ['Fast', 'Downgraded', 'Unknown', 'Rejected']) {
-    assert.equal(sent.get(prompt).service_tier, 'fast', prompt);
+    assert.equal(sent.get(prompt).service_tier, 'priority', prompt);
   }
-  assert.ok([...sent.values()].every(payload => payload.model === 'gpt-5.4' && payload.reasoning.effort === 'high'));
+  assert.ok([...sent.values()].every(payload => payload.model === 'gpt-6.2-astra' && payload.reasoning.effort === 'xhigh'));
   const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
   const recorded = entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier, call.failed]);
   assert.deepEqual(new Map(recorded.slice(0, 2).map(([requested, actual]) => [requested, actual])),
-    new Map([[undefined, 'default'], ['fast', 'priority']]));
+    new Map([[undefined, 'default'], ['priority', 'priority']]));
   assert.deepEqual(recorded.slice(2), [
-    ['fast', 'default', undefined],
-    ['fast', undefined, undefined],
-    ['fast', undefined, true],
+    ['priority', 'default', undefined],
+    ['priority', undefined, undefined],
+    ['priority', undefined, true],
   ]);
 });
 

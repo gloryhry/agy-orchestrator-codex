@@ -9,6 +9,7 @@ const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
+const { siwcRequestTier } = require('./siwc.cjs');
 
 // How often one generation may continue after calls to tools AGY did not offer.
 const MAX_CONTINUATIONS = 2;
@@ -102,7 +103,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
       systemUpdate: Boolean(cache?.systemUpdate),
-      requestedServiceTier: variant.serviceTier,
+      requestedServiceTier: siwcRequestTier(variant.serviceTier),
       usage: undefined,
     };
     async function forward(chunk) {

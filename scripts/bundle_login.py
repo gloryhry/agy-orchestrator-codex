@@ -1,8 +1,6 @@
 """Isolate the desktop language server's credential storage.
 
-The macOS 2.35.1 and 2.35.2 servers share one Mach-O layout; 2.36.0 has its
-own. The Windows x64 2.35.1 and 2.35.2 servers share one PE64 layout; 2.36.0
-has its own.
+On both Apple Silicon and Windows x64, only 2.35.1 and 2.35.2 share a layout.
 """
 
 from __future__ import annotations
@@ -72,10 +70,34 @@ MACOS_2_36 = MacLayout(
     ),
 )
 
+# The storage names fit in page padding at the end of __TEXT, beyond __eh_frame.
+MACOS_2_37 = MacLayout(
+    cave_offset=0x7B3F000,
+    native_account_offset=0x359805F,
+    native_fallback_offset=0x353891E,
+    native_plugin_offset=0x36402B9,
+    loads=(
+        MacLoad(0x298CD5C, "63600090637c0191610180d2", 3, "account"),
+        MacLoad(0x25F29A8, "237a00d063782491e40b40b2", 3, "fallback", 4),
+        MacLoad(0x25BFC40, "c57b00b0a5782491e60b40b2", 5, "fallback", 6),
+        MacLoad(0xEA6694, "833701d0637c0191640180d2", 3, "account"),
+        MacLoad(0xEA7748, "833701b0637c0191640180d2", 3, "account"),
+        MacLoad(0xEA5BAC, "c23c01f042e40a91630280d2", 2, "plugin"),
+        MacLoad(0xEA5C00, "c43c01f084e40a91650280d2", 4, "plugin"),
+        MacLoad(0xEA5C5C, "c23c01f042e40a91630280d2", 2, "plugin"),
+        # The keychain probe and compiler-generated wrappers load the same name independently.
+        MacLoad(0xEA62E4, "c13c01d021e40a91620280d2", 1, "plugin"),
+        MacLoad(0xEA8D68, "c23c019042e40a91630280d2", 2, "plugin"),
+        MacLoad(0xEA8DD8, "c23c019042e40a91630280d2", 2, "plugin"),
+        MacLoad(0xEA8E54, "c43c019084e40a91650280d2", 4, "plugin"),
+    ),
+)
+
 MACOS_LAYOUTS = {
     "2.35.1": MACOS_2_35,
     "2.35.2": MACOS_2_35,
     "2.36.0": MACOS_2_36,
+    "2.37.0": MACOS_2_37,
 }
 
 
@@ -194,6 +216,43 @@ WINDOWS_X64_LAYOUTS = {
     "2.35.1": WINDOWS_X64_2_35,
     "2.35.2": WINDOWS_X64_2_35,
     "2.36.0": WINDOWS_X64_2_36,
+    "2.37.0": X64Layout(
+        cave_rva=0x400,
+        account_rva=0x400,
+        fallback_rva=0x40C,
+        plugin_rva=0x415,
+        original_account_rva=0x407DD99,
+        original_fallback_rva=0x401E34C,
+        original_plugin_rva=0x4127AAA,
+        loads=(
+            X64LeaPatch(0x323BBF7, "488d159b21e400", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x11CC366, "488d152c1aeb02", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x11CD591, "488d150108eb02", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x2D8C2F9, "488d154c202901", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x2DC9046, "488d15ff522501", "fallback", "codeassistclient.NewFileTokenStorage"),
+            X64LeaPatch(0x11CB6D3, "488d0dd0c3f502", "plugin", "authstore.pluginKeychain.Get"),
+            X64LeaPatch(0x11CB738, "488d356bc3f502", "plugin", "authstore.pluginKeychain.Set"),
+            X64LeaPatch(0x11CB793, "488d0d10c3f502", "plugin", "authstore.pluginKeychain.Delete"),
+            X64LeaPatch(0x11CBFB9, "488d1deabaf502", "plugin", "authstore.keychainAvailable"),
+            X64LeaPatch(0x11CEC3E, "488d0d658ef502", "plugin", "authstore.(*pluginKeychain).Delete"),
+            X64LeaPatch(0x11CEC9E, "488d0d058ef502", "plugin", "authstore.(*pluginKeychain).Get"),
+            X64LeaPatch(0x11CED09, "488d359a8df502", "plugin", "authstore.(*pluginKeychain).Set"),
+        ),
+        length_loads=(
+            X64LengthPatch(
+                0x2D8C2ED,
+                "48c78424b000000007000000",
+                8,
+                "codeassistclient.DefaultKeyringMarkerPath",
+            ),
+            X64LengthPatch(
+                0x2DC903D,
+                "48c744245007000000",
+                5,
+                "codeassistclient.NewFileTokenStorage",
+            ),
+        ),
+    ),
 }
 
 

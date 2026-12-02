@@ -82,9 +82,12 @@ def patch_login_linux(binary, version, layout=None):
         for key, text in originals.items():
             if elf.read(int(layout["originals"][key], 16), len(text)) != text:
                 raise ValueError(f"unexpected native {key} storage literal")
-        # The recorded caves are zero-filled alignment padding between sections,
-        # inside a readable PT_LOAD. Include guard bytes in the validated region.
-        changes = [(cave - 1, bytes(49), b"\0" + STORAGE_LITERALS + bytes(48 - len(STORAGE_LITERALS)), False)]
+        # Recorded caves use zero or trap-byte alignment padding inside a readable
+        # PT_LOAD. Validate the expected fill and include guard bytes around the patch.
+        fill = bytes.fromhex(layout.get("cave_fill", "00"))
+        if len(fill) != 1:
+            raise ValueError("invalid cave fill byte")
+        changes = [(cave - 1, fill * 49, fill + STORAGE_LITERALS + fill * (48 - len(STORAGE_LITERALS)), False)]
         for item in layout["loads"]:
             address = int(item["address"], 16)
             expected = bytes.fromhex(item["bytes"])

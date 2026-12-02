@@ -16,15 +16,21 @@ LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"
 ZH_PROJECT_ENV = "AGY_LAB_ZH_PROJECT"
 
 
-def find_ssh_server():
+def resolve_ssh_server(path=None):
     override = os.environ.get(LINUX_SERVER_ENV)
-    if override:
-        return Path(override)
-    for version in LINUX_X64_SERVER_SHA256:
-        candidate = PROJECT_ROOT / "build" / "source" / f"linux-server-{version}" / BUNDLED_SERVER_NAME
-        if candidate.is_file():
-            return candidate
-    return None
+    if path is None and override:
+        path = Path(override)
+    if path is None:
+        version = max(LINUX_X64_SERVER_SHA256, key=lambda v: tuple(map(int, v.split("."))))
+        path = PROJECT_ROOT / "build" / "source" / f"linux-server-{version}" / BUNDLED_SERVER_NAME
+        accepted = (LINUX_X64_SERVER_SHA256[version],)
+    else:
+        accepted = LINUX_X64_SERVER_SHA256.values()
+    if not path.is_file():
+        raise RuntimeError(f"找不到 Linux x64 语言服务：{path}。请用 --linux-server 指定官方原件。")
+    if sha256_file(path) not in accepted:
+        raise RuntimeError(f"Linux 语言服务哈希与登记值不符：{path}。请确认文件版本与来源。")
+    return path
 
 
 def ssh_server_version(path):
