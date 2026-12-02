@@ -1,15 +1,18 @@
 'use strict';
 
-const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders,
+  cacheProfileFor } = require('./provider-wire.cjs');
 const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
+const { isOfficialOpenAI } = require('./reasoning.cjs');
 
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 
 const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
 
-// Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
+// Redundant wireApi fields in CLI configs must not turn the official endpoint into a gateway.
 function isCompatible(connection) {
-  return connection.wireApi === 'responses';
+  return connection.wireApi === 'responses' && connection.authType !== 'siwc' &&
+    (!connection.baseUrl || !isOfficialOpenAI(connection));
 }
 
 function signatureFor(call, prefix) {
@@ -117,7 +120,7 @@ function inputFor(request) {
 
 // Builds the tool fields. With `allowedTools`, `request.tools` is the stable list for the
 // prompt cache and only the named tools may be called, as OpenAI recommends for caching.
-function toolFields(request, allowedTools) {
+function toolFields(request, allowedTools, preserveTools = false) {
   const calling = request.toolConfig?.functionCallingConfig;
   if (calling?.mode && !['AUTO', 'ANY', 'NONE'].includes(calling.mode)) {
     throw new Error(`Unsupported tool calling mode: ${calling.mode}`);
@@ -134,7 +137,11 @@ function toolFields(request, allowedTools) {
     return { tools, tool_choice: 'none' };
   }
   const mode = calling?.mode === 'ANY' ? 'required' : 'auto';
-  if (callable.length === tools.length) return mode === 'required' ? { tools, tool_choice: mode } : { tools };
+  // Option A uses host notes and local screening. Do not send allowed_tools to a
+  // subscription or unknown gateway, even when allowedFunctionNames narrows the set.
+  if ((preserveTools && allowedTools === undefined) || callable.length === tools.length) {
+    return mode === 'required' ? { tools, tool_choice: mode } : { tools };
+  }
   return {
     tools,
     tool_choice: {
@@ -152,9 +159,11 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
     throw new Error('The selected provider does not support this response format');
   }
   const input = inputFor(request);
+  const profile = cacheProfileFor(connection);
+  const openaiStyle = !isCompatible(connection) || profile === 'openai';
   // Other providers may not accept developer messages after the history.
-  if (cache.systemUpdate) input.push({ role: isCompatible(connection) ? 'user' : 'developer', content: cache.systemUpdate });
-  const tools = toolFields(request, cache.allowedTools);
+  if (cache.systemUpdate) input.push({ role: openaiStyle ? 'developer' : 'user', content: cache.systemUpdate });
+  const tools = toolFields(request, cache.allowedTools, Boolean(cache.preserveTools) || connection.authType === 'siwc');
   if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
   const payload = {
     model: connection.model,
@@ -166,9 +175,9 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   };
   // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
   // they return is still replayed with the corresponding tool call.
-  if (!isCompatible(connection)) {
+  if (openaiStyle) {
     payload.include = ['reasoning.encrypted_content'];
-    if (cache.key) payload.prompt_cache_key = cache.key;
+    if (cache.key && profile !== 'off') payload.prompt_cache_key = cache.key;
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {
@@ -223,6 +232,16 @@ function toolParts(output, openai) {
   return parts;
 }
 
+function cachedTokens(usage) {
+  return usage.input_tokens_details?.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens ??
+    usage.prompt_cache_hit_tokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens ?? 0;
+}
+
+function cacheWriteTokens(usage) {
+  return usage?.input_tokens_details?.cache_write_tokens ?? usage?.input_tokens_details?.cache_creation_tokens ??
+    usage?.prompt_tokens_details?.cache_write_tokens ?? usage?.cache_creation_input_tokens;
+}
+
 async function emitCompleted(response, onChunk, openai) {
   let parts = [];
   let reason;
@@ -243,7 +262,7 @@ async function emitCompleted(response, onChunk, openai) {
       promptTokenCount: usage.input_tokens,
       candidatesTokenCount: usage.output_tokens,
       totalTokenCount: usage.total_tokens,
-      cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ?? 0,
+      cachedContentTokenCount: cachedTokens(usage),
       thoughtsTokenCount: usage.output_tokens_details?.reasoning_tokens ?? 0,
     } });
   }
@@ -293,7 +312,7 @@ async function readResponses(response, onChunk, { openai, isSiwc, apiKey }) {
     }
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
-  const outcome = { cacheWriteTokens: completed.usage?.input_tokens_details?.cache_write_tokens };
+  const outcome = { cacheWriteTokens: cacheWriteTokens(completed.usage) };
   const actualTier = completed.service_tier;
   if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(actualTier)) {
     outcome.serviceTier = actualTier;

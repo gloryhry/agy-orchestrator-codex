@@ -279,3 +279,51 @@ test('cancelling during the retry delay ends the request immediately', { timeout
   await assert.rejects(request, { name: 'AbortError' });
   assert.equal(calls, 1);
 });
+
+
+test('merges split assistant thought, text and call blocks without crossing a tool result', () => {
+  const request = { contents: [
+    { role: 'user', parts: [{ text: 'Read a file.' }] },
+    { role: 'model', parts: [{ text: 'Thinking.', thought: true }] },
+    { role: 'model', parts: [{ text: 'I will read it.' }] },
+    { role: 'model', parts: [{ functionCall: { id: 'call', name: 'read_file', args: {} } }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'call', name: 'read_file', response: 'ready' } }] },
+    { role: 'model', parts: [{ text: 'Read complete.' }] },
+    { role: 'user', parts: [{ text: 'Continue.' }] },
+  ] };
+  const original = structuredClone(request);
+  const messages = messagesFor(request);
+  assert.deepEqual(messages.map(message => message.role), ['user', 'assistant', 'tool', 'assistant', 'user']);
+  assert.equal(messages[1].reasoning_content, 'Thinking.');
+  assert.equal(messages[1].content, 'I will read it.');
+  assert.equal(messages[1].tool_calls[0].id, 'call');
+  assert.equal(messages[3].content, 'Read complete.');
+  assert.deepEqual(request, original);
+});
+
+test('merges assistant image and text blocks without dropping image details', () => {
+  const messages = messagesFor({ contents: [
+    { role: 'model', parts: [{ text: 'Before.' }] },
+    { role: 'model', parts: [{ inlineData: { mimeType: 'image/png', data: 'AA==' } }] },
+    { role: 'model', parts: [{ text: 'After.' }] },
+  ] });
+  assert.equal(messages.length, 1);
+  assert.deepEqual(messages[0].content, [
+    { type: 'text', text: 'Before.' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+    { type: 'text', text: 'After.' },
+  ]);
+});
+
+test('cache profiles only auto-detect documented endpoints and support explicit proxy headers', () => {
+  const { cacheProfileFor, clientHeaders } = require('../lab/provider-wire.cjs');
+  assert.equal(cacheProfileFor({ baseUrl: 'https://api.openai.com/v1' }), 'openai');
+  assert.equal(cacheProfileFor({ baseUrl: 'https://api.x.ai/v1' }), 'xai');
+  assert.equal(cacheProfileFor({ model: 'anthropic/claude-fixture', baseUrl: 'https://openrouter.ai/api/v1' }), 'anthropic');
+  assert.equal(cacheProfileFor({ model: 'claude-fixture', baseUrl: 'https://api.anthropic.com/v1' }), 'none');
+  assert.equal(cacheProfileFor({ model: 'claude-fixture', baseUrl: 'https://api.openai.com.evil.test/v1' }), 'none');
+  const proxy = { baseUrl: 'https://gateway.example.test/v1', cacheProfile: 'xai' };
+  assert.equal(clientHeaders(proxy, 'session-hash')['x-grok-conv-id'], 'session-hash');
+  assert.equal(clientHeaders({ ...proxy, cacheProfile: 'off' }, 'session-hash')['x-grok-conv-id'], undefined);
+  assert.equal(clientHeaders(proxy, undefined)['x-grok-conv-id'], undefined);
+});

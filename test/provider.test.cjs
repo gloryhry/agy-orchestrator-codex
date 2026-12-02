@@ -285,3 +285,94 @@ test('names Lab and the conversation to third parties, and keeps the subscriptio
   assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, 'agy-lab-s'), { 'session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, undefined), {});
 });
+
+
+test('OpenRouter Claude and opt-in gateways receive bounded message cache breakpoints', () => {
+  const { requestFor } = require('../lab/provider.cjs');
+  const request = {
+    systemInstruction: { parts: [{ text: 'Follow the rules.' }] },
+    contents: [
+      { role: 'user', parts: [{ text: 'Read the file.' }] },
+      { role: 'model', parts: [{ functionCall: { id: 'call', name: 'read_file', args: {} } }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'call', name: 'read_file', response: 'ready' } }] },
+    ],
+    tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+  };
+  const original = structuredClone(request);
+  for (const connection of [
+    { model: 'anthropic/claude-fixture', baseUrl: 'https://openrouter.ai/api/v1' },
+    { model: 'claude-fixture', baseUrl: 'https://gateway.example.test/v1', cacheProfile: 'anthropic' },
+  ]) {
+    const payload = requestFor(connection, request);
+    const marked = payload.messages.flatMap(message => Array.isArray(message.content)
+      ? message.content.filter(part => part.cache_control) : []);
+    assert.equal(marked.length, 3);
+    assert.ok(marked.every(part => part.cache_control.type === 'ephemeral' && part.text));
+    assert.equal(payload.messages.find(message => message.tool_calls).content, null);
+    assert.doesNotMatch(JSON.stringify(payload.tools), /cache_control/);
+    assert.equal(payload.prompt_cache_key, undefined);
+  }
+  assert.deepEqual(request, original);
+});
+
+test('unsupported or disabled profiles do not inject Anthropic cache parameters', () => {
+  const { requestFor } = require('../lab/provider.cjs');
+  const request = {
+    systemInstruction: { parts: [{ text: 'Rules.' }] },
+    contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+  };
+  for (const connection of [
+    { model: 'claude-fixture', baseUrl: 'https://api.anthropic.com/v1' },
+    { model: 'some-model', baseUrl: 'https://openrouter.ai/api/v1' },
+    { model: 'anthropic/claude-fixture', baseUrl: 'https://openrouter.ai/api/v1', cacheProfile: 'off' },
+    { model: 'claude-fixture', baseUrl: 'https://unknown.example.test/v1' },
+  ]) assert.doesNotMatch(JSON.stringify(requestFor(connection, request)), /cache_control/);
+});
+
+test('OpenAI cache profiles opt in proxies and allow suppressing optional cache keys', () => {
+  const { requestFor } = require('../lab/provider.cjs');
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
+  const proxy = { model: 'fixture', baseUrl: 'https://gateway.example.test/v1', cacheProfile: 'openai' };
+  assert.equal(requestFor(proxy, request, undefined, { key: 'stable-key' }).prompt_cache_key, 'stable-key');
+  const disabled = { model: 'fixture', baseUrl: 'https://api.openai.com/v1', cacheProfile: 'off' };
+  assert.equal(requestFor(disabled, request, undefined, { key: 'stable-key' }).prompt_cache_key, undefined);
+});
+
+test('forces a single callable function without trimming the stable tool definitions', () => {
+  const { requestFor } = require('../lab/provider.cjs');
+  const request = {
+    contents: [{ role: 'user', parts: [{ text: 'Read the file.' }] }],
+    tools: [{ functionDeclarations: [{ name: 'read_file' }, { name: 'write_file' }] }],
+    toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['read_file'] } },
+  };
+  const connection = { model: 'fixture', baseUrl: 'https://gateway.example.test/v1' };
+  const forced = requestFor(connection, request);
+  assert.deepEqual(forced.tools.map(tool => tool.function.name), ['read_file', 'write_file']);
+  assert.deepEqual(forced.tool_choice, { type: 'function', function: { name: 'read_file' } });
+  request.toolConfig.functionCallingConfig.mode = 'AUTO';
+  const stable = requestFor(connection, request, undefined, { preserveTools: true });
+  assert.deepEqual(stable.tools, forced.tools);
+  assert.equal(stable.tool_choice, undefined);
+});
+
+for (const [name, fields] of [
+  ['input detail', { input_tokens_details: { cached_tokens: 17, cache_write_tokens: 5 } }],
+  ['Anthropic gateway', { cache_read_input_tokens: 17, cache_creation_input_tokens: 5 }],
+  ['flat cached tokens', { cached_tokens: 17, prompt_tokens_details: { cache_write_tokens: 5 } }],
+]) {
+  test(`Chat Completions reads alternative cache usage: ${name}`, async context => {
+    const baseUrl = await serverFor((request, response) => {
+      request.resume();
+      sendEvents(response, [streamEvent({}, 'stop'), {
+        usage: { prompt_tokens: 30, completion_tokens: 2, total_tokens: 32, ...fields },
+      }, '[DONE]']);
+    }, context);
+    const chunks = [];
+    const outcome = await generate({
+      connection: { model: 'fixture', baseUrl }, request: { contents: [] },
+      onChunk: chunk => chunks.push(chunk),
+    });
+    assert.equal(chunks.at(-1).usageMetadata.cachedContentTokenCount, 17);
+    assert.equal(outcome.cacheWriteTokens, 5);
+  });
+}

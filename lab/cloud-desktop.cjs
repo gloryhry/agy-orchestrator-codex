@@ -34,7 +34,9 @@ function nativeRoute() {
       generate,
       slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
       signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
-      stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
+      stability: new PromptStability(path.join(data, 'native-tool-catalog.json'), undefined, {
+        sessionsFile: path.join(data, 'native-prompt-sessions.json'),
+      }),
       onCatalogueSkipped(variants) {
         skippedByConnection = Map.groupBy(variants, variant => variant.connectionId);
       },

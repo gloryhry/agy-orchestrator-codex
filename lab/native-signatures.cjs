@@ -10,7 +10,8 @@ const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
 const PROTOJSON_PLACEHOLDER = Buffer.from(PLACEHOLDER_SIGNATURE, 'base64url').toString('base64');
 const CLI_SIGNATURE_PREFIX = 'agy-lab-cli-v1:';
 const CLI_SIGNATURE_PATTERN = /^agy-lab-cli-v1:([A-Za-z0-9_-]{32})$/;
-const MAX_ENTRIES = 5000;
+const MAX_ENTRIES = 20000;
+const CLI_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -44,17 +45,39 @@ class SignatureStore {
     return match && this.cliDirectory ? path.join(this.cliDirectory, match[1] + '.json') : undefined;
   }
 
+  touch(key) {
+    if (!key || !this.entries.has(key)) return;
+    const value = this.entries.get(key);
+    this.entries.delete(key);
+    this.entries.set(key, value);
+  }
+
   readCliReference(reference) {
-    if (this.entries.has(reference)) return this.entries.get(reference);
     const file = this.referencePath(reference);
-    if (!file) return;
-    try {
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
-      this.entries.set(reference, entry);
-      return entry;
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+    let entry;
+    if (this.entries.has(reference)) {
+      entry = this.entries.get(reference);
+      this.touch(reference);
+    } else {
+      if (!file) return;
+      try {
+        entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+        this.entries.set(reference, entry);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
     }
+    if (entry && file) {
+      // Persist activity at most hourly; a failed touch must not break reasoning replay.
+      try {
+        const stat = fs.statSync(file, { throwIfNoEntry: false });
+        if (stat && Date.now() - stat.mtimeMs >= CLI_TOUCH_INTERVAL_MS) {
+          const now = new Date();
+          fs.utimesSync(file, now, now);
+        }
+      } catch { /* The reference remains usable even on a read-only filesystem. */ }
+    }
+    return entry;
   }
 
   saveCliReference(reference, entry) {
@@ -85,6 +108,7 @@ class SignatureStore {
 
   track({ connectionId, sessionId, cliReferences = false }, contents) {
     let reloadHistory = Boolean(this.withLock && sessionId);
+    const touched = [];
     const hash = createHash('sha256');
     update(hash, [connectionId, sessionId]);
     const scope = hash.copy().digest('hex');
@@ -116,8 +140,13 @@ class SignatureStore {
             // Earlier stores did not record ownership or call position, so their entries cannot
             // safely identify a call when AGY has discarded its ID.
             const signature = sessionId && (this.entries.get(keyForId(call.id)) || this.entries.get(keyForCall(call)));
-            if (signature) part.thoughtSignature = signature;
-            else delete part.thoughtSignature;
+            if (signature) {
+              part.thoughtSignature = signature;
+              for (const key of [keyForId(call.id), keyForCall(call)].filter(Boolean)) {
+                this.touch(key);
+                touched.push(key);
+              }
+            } else delete part.thoughtSignature;
           }
           addCall(call);
         } else if (part.functionResponse) {
@@ -164,6 +193,8 @@ class SignatureStore {
         // Merge only when there is provider state to save. Streaming text never takes the lock.
         return this.withLock(this.file, () => {
           this.entries = this.readEntries();
+          // Merge read activity into the latest shared store, not just the stale snapshot.
+          for (const key of touched) this.touch(key);
           conceal(parts);
         });
       },

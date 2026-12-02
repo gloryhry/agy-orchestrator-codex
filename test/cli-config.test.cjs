@@ -142,3 +142,24 @@ test('the CLI shows only reasoning levels its model picker folds into one family
   assert.deepEqual(variantsFor(luna).map(variant => variant.id), ['agy-ext-luna-low', 'agy-ext-luna-high']);
   assert.deepEqual(plain.effortOverride, ['high']);
 });
+
+
+test('parses CLI gateway profiles and ignores redundant official OpenAI wireApi', () => {
+  const { parseRows } = require('../lab/cli-config.cjs');
+  const base = { id: 'gateway', model: 'fixture', baseUrl: 'https://gateway.example.test/v1' };
+  for (const cacheProfile of ['auto', 'openai', 'anthropic', 'xai', 'off']) {
+    const [row] = parseRows([{ ...base, cacheProfile }]);
+    assert.equal(row.cacheProfile, cacheProfile === 'auto' ? undefined : cacheProfile);
+  }
+  const [official] = parseRows([{ ...base, baseUrl: 'https://api.openai.com/v1/', wireApi: 'responses' }]);
+  assert.equal(official.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(official.wireApi, undefined);
+  const [proxy] = parseRows([{ ...base, wireApi: 'responses', cacheProfile: 'openai' }]);
+  assert.equal(proxy.wireApi, 'responses');
+  assert.equal(proxy.cacheProfile, 'openai');
+  for (const cacheProfile of ['invalid', null, 1]) {
+    assert.throws(() => parseRows([{ ...base, cacheProfile }]), /cacheProfile 只支持/);
+  }
+  assert.throws(() => parseRows([{ id: 'sub', model: 'gpt-fixture', auth: 'chatgpt', cacheProfile: 'auto' }]),
+    /不能设置 cacheProfile/);
+});

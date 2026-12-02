@@ -1,24 +1,44 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
+const { usesResponses } = require('./reasoning.cjs');
 
-const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders,
+  cacheProfileFor } = require('./provider-wire.cjs');
 const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
 
-// `cache.systemUpdate` states, after the history, what changed in the stable system prompt
-// and tool list; a user message is the one role every provider accepts there.
+// Only documented supporting gateways (or explicit opt-ins) receive cache_control.
+// Keep at most three message breakpoints and never tag empty content or tool schemas.
+function withAnthropicCacheControl(messages) {
+  const nonempty = message => typeof message.content === 'string' ? message.content.length > 0
+    : Array.isArray(message.content) && message.content.length > 0;
+  const marked = new Set();
+  if (messages[0]?.role === 'system' && nonempty(messages[0])) marked.add(0);
+  const recent = messages.map((message, index) => ({ message, index }))
+    .filter(({ message }) => message.role !== 'system' && nonempty(message)).slice(-2);
+  for (const { index } of recent) marked.add(index);
+  return messages.map((message, index) => {
+    if (!marked.has(index)) return message;
+    const parts = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+    return { ...message, content: parts.map((part, offset) => offset === parts.length - 1
+      ? { ...part, cache_control: { type: 'ephemeral' } } : part) };
+  });
+}
+
+// `cache.systemUpdate` states changes after the history. A user message is the one role
+// every compatible provider accepts there. Local screening enforces stable tool subsets.
 function requestFor(connection, request, reasoningEffort, cache = {}) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
-  const messages = messagesFor(request);
+  const profile = cacheProfileFor(connection);
+  let messages = messagesFor(request);
   if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
+  if (profile === 'anthropic') messages = withAnthropicCacheControl(messages);
   // Without `include_usage` most providers stream no token counts at all.
   const payload = {
     model: connection.model, messages, stream: true, stream_options: { include_usage: true },
   };
-  // Compatible providers may reject parameters they do not know, so only OpenAI gets the key.
-  if (cache.key && isOfficialOpenAI(connection)) payload.prompt_cache_key = cache.key;
+  if (cache.key && profile === 'openai') payload.prompt_cache_key = cache.key;
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;
@@ -31,8 +51,11 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
   let tools = toolsFor(request);
   const calling = request.toolConfig?.functionCallingConfig;
   if (calling?.allowedFunctionNames?.length) {
-    tools = tools.filter((tool) => calling.allowedFunctionNames.includes(tool.function.name));
-    if (!tools.length) throw new Error('No requested tool is available for this model');
+    const selected = tools.filter(tool => calling.allowedFunctionNames.includes(tool.function.name));
+    if (!selected.length) throw new Error('No requested tool is available for this model');
+    if (selected.length === 1 && selected.length < tools.length && calling.mode === 'ANY') {
+      payload.tool_choice = { type: 'function', function: { name: selected[0].function.name } };
+    } else if (!cache.preserveTools) tools = selected;
   }
   if (reasoningEffort !== undefined) payload.reasoning_effort = reasoningEffort;
   if (tools.length) {
@@ -42,7 +65,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
       payload.reasoning_effort = 'none';
     }
   }
-  if (calling?.mode === 'ANY') payload.tool_choice = 'required';
+  if (calling?.mode === 'ANY') payload.tool_choice ??= 'required';
   else if (calling?.mode === 'NONE') payload.tool_choice = 'none';
   else if (calling?.mode && calling.mode !== 'AUTO') {
     throw new Error(`Unsupported tool calling mode: ${calling.mode}`);
@@ -73,9 +96,14 @@ function toolParts(calls) {
   });
 }
 
-// Cache hits are reported in the standard field, except by DeepSeek.
 function cachedTokens(usage) {
-  return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
+  return usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens ??
+    usage.prompt_cache_hit_tokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens ?? 0;
+}
+
+function cacheWriteTokens(usage) {
+  return usage.prompt_tokens_details?.cache_write_tokens ?? usage.input_tokens_details?.cache_write_tokens ??
+    usage.cache_creation_input_tokens;
 }
 
 async function generate({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
@@ -97,6 +125,7 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
 async function readCompletions(response, onChunk, apiKey) {
   const calls = new Map();
   let finished = false;
+  let writeTokens;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
     let event;
@@ -143,6 +172,7 @@ async function readCompletions(response, onChunk, apiKey) {
       }
     }
     if (event.usage) {
+      writeTokens = cacheWriteTokens(event.usage) ?? writeTokens;
       await onChunk({
         usageMetadata: {
           promptTokenCount: event.usage.prompt_tokens,
@@ -154,7 +184,7 @@ async function readCompletions(response, onChunk, apiKey) {
     }
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
-  return {};
+  return writeTokens !== undefined ? { cacheWriteTokens: writeTokens } : {};
 }
 
 module.exports = { generate, normalizeBaseUrl, requestFor };

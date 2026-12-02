@@ -23,7 +23,9 @@ async function startCliRuntime({ listConnections, getConnection }, stateDir) {
     getConnection,
     generate,
     signatures: new SignatureStore(undefined, { cliDirectory: path.join(stateDir, 'signatures') }),
-    stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock),
+    stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock, {
+      sessionsFile: path.join(stateDir, 'native-prompt-sessions.json'),
+    }),
   });
   const inventoryRun = cliInventory(stateDir, 'local');
   const inventory = new Inventory(inventoryRun.file);
@@ -74,7 +76,9 @@ async function startCliCloudProxy({ listConnections, getConnection }, stateDir, 
         generate,
         slotTable: new SlotTable(path.join(stateDir, 'native-model-slots.json')),
         signatures: new SignatureStore(path.join(stateDir, 'native-signatures.json'), { withLock: withCliLock }),
-        stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock),
+        stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock, {
+          sessionsFile: path.join(stateDir, 'native-prompt-sessions.json'),
+        }),
       }),
       // The desktop allows Lab models in its renderer; the CLI filters roles in its own binary.
       rewriteExperiments: document => allowLabRoles(document, listConnections()),

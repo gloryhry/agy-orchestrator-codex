@@ -120,9 +120,12 @@ function messagesFor(request) {
     // The AGY language server sends tool results in model-role contents; Gemini pairs them by
     // call, not by role, so results are matched wherever they appear.
     const parts = [];
+    let hadToolResult = false;
     for (const part of item.parts || []) {
-      if (part.functionResponse) addToolResult(part.functionResponse);
-      else parts.push(part);
+      if (part.functionResponse) {
+        addToolResult(part.functionResponse);
+        hadToolResult = true;
+      } else parts.push(part);
     }
     if (item.role === 'model') {
       // The provider requires every tool result before a user message with its attachments.
@@ -150,10 +153,26 @@ function messagesFor(request) {
       }
       const content = compactContent(text);
       if (!content && !calls.length && !thought.length) continue;
-      const message = { role: 'assistant', content: content || null };
-      if (thought.length) message.reasoning_content = thought.join('');
-      if (calls.length) message.tool_calls = calls;
-      messages.push(message);
+      // AGY may split one reply into thought, text and call contents. Preserve them as
+      // one assistant turn, but never merge across a tool result or a completed call.
+      const previous = messages.at(-1);
+      if (!hadToolResult && previous?.role === 'assistant' && !previous.tool_calls?.length) {
+        if (thought.length) previous.reasoning_content = (previous.reasoning_content || '') + thought.join('');
+        if (content) {
+          if (!previous.content) previous.content = content;
+          else if (typeof previous.content === 'string' && typeof content === 'string') previous.content += content;
+          else {
+            const asParts = value => typeof value === 'string' ? [{ type: 'text', text: value }] : value;
+            previous.content = [...asParts(previous.content), ...asParts(content)];
+          }
+        }
+        if (calls.length) previous.tool_calls = calls;
+      } else {
+        const message = { role: 'assistant', content: content || null };
+        if (thought.length) message.reasoning_content = thought.join('');
+        if (calls.length) message.tool_calls = calls;
+        messages.push(message);
+      }
       continue;
     }
     for (const part of parts) pendingUserParts.push(...contentParts([part]));
@@ -301,7 +320,21 @@ async function httpError(response, apiKey, formatError) {
   return withProviderDetails(error, response, problem, apiKey);
 }
 
-const XAI_ORIGIN = 'https://api.x.ai';
+const CACHE_PROFILES = ['auto', 'openai', 'anthropic', 'xai', 'off'];
+
+// Unknown gateways must opt in to optional fields rather than receive speculative ones.
+// Anthropic's direct OpenAI compatibility layer does not support prompt caching;
+// OpenRouter's Claude adapter does support Anthropic-style cache_control blocks.
+function cacheProfileFor(connection) {
+  if (connection?.cacheProfile === 'off') return 'off';
+  if (['openai', 'anthropic', 'xai'].includes(connection?.cacheProfile)) return connection.cacheProfile;
+  if (connection?.authType === 'siwc') return 'openai';
+  const origin = connection?.baseUrl ? new URL(connection.baseUrl).origin : '';
+  if (origin === 'https://api.openai.com') return 'openai';
+  if (origin === 'https://api.x.ai') return 'xai';
+  if (origin === 'https://openrouter.ai' && /^(?:anthropic\/)?claude-/i.test(connection?.model || '')) return 'anthropic';
+  return 'none';
+}
 // Gateways that pool accounts, such as Magpie, name the caller by the first word of its
 // User-Agent; Node's own ("node") read as an unnamed script.
 const USER_AGENT = 'agy-lab';
@@ -315,7 +348,7 @@ function clientHeaders(connection, session) {
   const headers = { 'user-agent': USER_AGENT };
   if (!session) return headers;
   headers['x-session-id'] = session;
-  if (new URL(connection.baseUrl).origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
+  if (cacheProfileFor(connection) === 'xai') headers['x-grok-conv-id'] = session;
   return headers;
 }
 
@@ -325,4 +358,7 @@ function responseChunk(parts, finishReason) {
   return { candidates: [candidate] };
 }
 
-module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders };
+module.exports = {
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders,
+  CACHE_PROFILES, cacheProfileFor,
+};

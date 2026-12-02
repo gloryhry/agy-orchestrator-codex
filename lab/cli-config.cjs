@@ -4,16 +4,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { normalizeBaseUrl } = require('./provider-wire.cjs');
+const { normalizeBaseUrl, CACHE_PROFILES } = require('./provider-wire.cjs');
 const { REASONING_EFFORTS } = require('./model-discovery.cjs');
 const { SIWC_RESOURCE_URL } = require('./siwc.cjs');
 const { contextTokensOf } = require('./native-models.cjs');
-const { effortsFor } = require('./reasoning.cjs');
+const { effortsFor, isOfficialOpenAI } = require('./reasoning.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 
 const CONFIG_FILE = 'connections.json';
 const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
-  'effortOverride', 'reasoningEfforts', 'fastMode']);
+  'effortOverride', 'reasoningEfforts', 'fastMode', 'cacheProfile']);
 const CLI_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // A ChatGPT subscription connection uses the signed-in account instead of an address and key.
 const CHATGPT = 'chatgpt';
@@ -54,7 +54,7 @@ function parseConnection(value, index) {
   const chatgpt = value.auth === CHATGPT;
   if (value.auth !== undefined && !chatgpt) throw invalid('的 auth 只支持 chatgpt。');
   if (chatgpt) {
-    for (const key of ['baseUrl', 'apiKeyEnv', 'wireApi']) {
+    for (const key of ['baseUrl', 'apiKeyEnv', 'wireApi', 'cacheProfile']) {
       if (value[key] !== undefined) throw invalid(`是 ChatGPT 订阅连接，不能设置 ${key}。`);
     }
   } else if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) {
@@ -74,6 +74,9 @@ function parseConnection(value, index) {
   if (value.wireApi !== undefined && !['chat', 'responses'].includes(value.wireApi)) {
     throw invalid('的 wireApi 只支持 chat 或 responses。');
   }
+  if (value.cacheProfile !== undefined && !CACHE_PROFILES.includes(value.cacheProfile)) {
+    throw invalid('的 cacheProfile 只支持 auto、openai、anthropic、xai 或 off。');
+  }
   if (value.contextTokens !== undefined && !contextTokensOf(value.contextTokens)) {
     throw invalid('的 contextTokens 需为 8000 至 10000000 的整数。');
   }
@@ -84,15 +87,17 @@ function parseConnection(value, index) {
       throw invalid(`的 ${key} 包含无效或重复的推理档位。`);
     }
   }
+  const baseUrl = chatgpt ? SIWC_RESOURCE_URL : normalizeBaseUrl(value.baseUrl.trim());
   return {
     id: value.id,
     model: value.model.trim(),
-    baseUrl: chatgpt ? SIWC_RESOURCE_URL : normalizeBaseUrl(value.baseUrl.trim()),
+    baseUrl,
     ...(chatgpt ? { authType: 'siwc' } : {}),
     ...(value.fastMode === true ? { fastMode: true } : {}),
     ...(value.label !== undefined ? { label: value.label.trim() } : {}),
     ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
-    ...(value.wireApi === 'responses' ? { wireApi: 'responses' } : {}),
+    ...(value.wireApi === 'responses' && !chatgpt && !isOfficialOpenAI({ baseUrl }) ? { wireApi: 'responses' } : {}),
+    ...(value.cacheProfile && value.cacheProfile !== 'auto' ? { cacheProfile: value.cacheProfile } : {}),
     ...(value.contextTokens !== undefined ? { contextTokens: contextTokensOf(value.contextTokens) } : {}),
     ...(value.effortOverride !== undefined ? { effortOverride: [...value.effortOverride] } : {}),
     ...(value.reasoningEfforts?.length ? { reasoningEfforts: [...value.reasoningEfforts] } : {}),

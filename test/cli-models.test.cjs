@@ -308,3 +308,96 @@ test('two CLI processes adding the same model reuse one connection', { timeout: 
   assert.deepEqual(results, [['newmodel'], ['newmodel']]);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).map(row => row.id), ['base', 'newmodel']);
 });
+
+
+test('discover additions inherit cache profiles and keep OpenRouter caching disabled when off', async t => {
+  const { requestFor } = require('../lab/provider.cjs');
+  const baseUrl = 'https://openrouter.ai/api/v1';
+  const model = 'anthropic/claude-new';
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(String(url), baseUrl + '/models');
+    return Response.json({ data: [{ id: model }] });
+  });
+  for (const cacheProfile of ['off', 'openai', 'anthropic', 'xai', 'auto']) {
+    const dir = directory(t);
+    const file = path.join(dir, 'connections.json');
+    const source = { id: 'base', model: 'anthropic/claude-base', baseUrl, apiKeyEnv: 'TEST_KEY', cacheProfile };
+    fs.writeFileSync(file, JSON.stringify([source]));
+    const open = () => openCliConnections(dir, { TEST_KEY: 'local-test-key' });
+    const [id] = await createModelCatalog(dir, open()).add('base', [model]);
+    const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(rows[0], source);
+    assert.equal(rows[1].id, id);
+    assert.equal(rows[1].model, model);
+    assert.equal(rows[1].cacheProfile, cacheProfile);
+    assert.equal(rows[1].apiKeyEnv, 'TEST_KEY');
+    const connection = await open().getConnection(id);
+    assert.equal(connection.cacheProfile, cacheProfile === 'auto' ? undefined : cacheProfile);
+    if (cacheProfile === 'off') {
+      const request = {
+        systemInstruction: { parts: [{ text: 'Host rules.' }] },
+        contents: [{ role: 'user', parts: [{ text: 'Hello.' }] }],
+      };
+      assert.doesNotMatch(JSON.stringify(requestFor(connection, request)), /cache_control/);
+      assert.match(JSON.stringify(requestFor({ ...connection, cacheProfile: undefined }, request)), /cache_control/,
+        'the same OpenRouter model in auto mode would receive cache breakpoints');
+    }
+  }
+});
+
+for (const existingProfile of [undefined, 'auto']) {
+  test(`discover separates off from ${existingProfile ?? 'default'} and reuses the matching profile`, async t => {
+    const dir = directory(t);
+    const service = await provider(t, [{ id: 'new-model' }]);
+    const file = path.join(dir, 'connections.json');
+    const source = { id: 'base', model: 'base-model', baseUrl: service.baseUrl, cacheProfile: 'off' };
+    const existing = { id: 'existing', model: 'new-model', baseUrl: service.baseUrl,
+      ...(existingProfile ? { cacheProfile: existingProfile } : {}) };
+    fs.writeFileSync(file, JSON.stringify([source, existing]));
+    const open = () => createModelCatalog(dir, openCliConnections(dir, {}));
+    const [id] = await open().add('base', ['new-model']);
+    assert.notEqual(id, 'existing');
+    const saved = fs.readFileSync(file, 'utf8');
+    const rows = JSON.parse(saved);
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.slice(0, 2), [source, existing]);
+    assert.equal(rows[2].cacheProfile, 'off');
+    assert.deepEqual(await open().add('base', ['new-model']), [id]);
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
+  });
+}
+
+test('discover treats explicit auto and omitted cacheProfile as the same connection', async t => {
+  const dir = directory(t);
+  const service = await provider(t, [{ id: 'new-model' }]);
+  const file = path.join(dir, 'connections.json');
+  const saved = JSON.stringify([
+    { id: 'base', model: 'base-model', baseUrl: service.baseUrl, cacheProfile: 'auto' },
+    { id: 'existing', model: 'new-model', baseUrl: service.baseUrl },
+  ]);
+  fs.writeFileSync(file, saved);
+  assert.deepEqual(await createModelCatalog(dir, openCliConnections(dir, {})).add('base', ['new-model']), ['existing']);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
+});
+
+test('discover refuses additions when the source cache profile changes during the fetch', async t => {
+  const dir = directory(t);
+  const baseUrl = 'https://openrouter.ai/api/v1';
+  const file = path.join(dir, 'connections.json');
+  const source = { id: 'base', model: 'anthropic/claude-base', baseUrl, cacheProfile: 'off' };
+  fs.writeFileSync(file, JSON.stringify([source]));
+  const requested = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(String(url), baseUrl + '/models');
+    requested.resolve();
+    return reply.promise;
+  });
+  const addition = createModelCatalog(dir, openCliConnections(dir, {})).add('base', ['anthropic/claude-new']);
+  await requested.promise;
+  const edited = JSON.stringify([{ ...source, cacheProfile: 'anthropic' }]);
+  fs.writeFileSync(file, edited);
+  reply.resolve(Response.json({ data: [{ id: 'anthropic/claude-new' }] }));
+  await assert.rejects(addition, /模型连接已更改/);
+  assert.equal(fs.readFileSync(file, 'utf8'), edited);
+});

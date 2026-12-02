@@ -705,3 +705,164 @@ for (const wireApi of ['chat', 'responses']) {
     assert.deepEqual(restoredParts.filter(part => part.functionCall).map(part => part.functionCall.name), ['plugin_tool']);
   });
 }
+
+
+test('SIWC Option A stabilizes plan prefixes and screens calls without losing host updates', async context => {
+  const stability = new PromptStability();
+  const declaration = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
+  stability.stableTools(CONNECTION_ID, ['read_file', 'enter_plan_mode', 'exit_plan_mode'].map(declaration));
+  const { proxy } = await nativeFixture(context, [], true, stability);
+  const fetchNormally = globalThis.fetch;
+  const sent = [];
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+    sent.push({ body: JSON.parse(options.body), headers: options.headers });
+    const output = sent.length === 2 ? [{
+      type: 'function_call', call_id: 'call_unavailable', name: 'enter_plan_mode', arguments: '{}',
+    }] : [];
+    return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: {
+      status: 'completed', output,
+    } })}\n\n`);
+  });
+  const system = mode => ({ parts: [{ text: [
+    'You are AGY.', 'Use tools.', `Mode: ${mode}.`, 'Cite files.', 'Follow host rules.', 'Be brief.',
+  ].join('\n\n') }] });
+  const send = async (mode, names) => {
+    const response = await generation(proxy, { model: `${GROUP}-high`, request: {
+      sessionId: 'subscription-stable-session',
+      systemInstruction: system(mode),
+      contents: [{ role: 'user', parts: [{ text: 'x'.repeat(100000) }] }],
+      tools: [{ functionDeclarations: names.map(declaration) }],
+      toolConfig: { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['read_file'] } },
+    } });
+    assert.equal(response.status, 200);
+    return events(await response.text());
+  };
+  await send('execute', ['read_file', 'enter_plan_mode']);
+  const reply = await send('plan', ['read_file', 'exit_plan_mode']);
+  assert.equal(sent.length, 3);
+  for (const { body, headers } of sent) {
+    assert.equal(body.input[0].role, 'developer');
+    assert.deepEqual(body.input[0], sent[0].body.input[0]);
+    assert.deepEqual(body.tools, sent[0].body.tools);
+    assert.notEqual(body.tool_choice?.type, 'allowed_tools');
+    assert.equal(body.prompt_cache_key, sent[0].body.prompt_cache_key);
+    assert.equal(headers['session-id'], sent[0].headers['session-id']);
+  }
+  assert.equal(sent[1].body.input.at(-1).role, 'developer');
+  assert.match(sent[1].body.input.at(-1).content, /Mode: plan/);
+  assert.equal(sent[2].body.input.at(-1).role, 'developer');
+  assert.match(sent[2].body.input.at(-1).content, /Mode: plan/);
+  assert.ok(sent[2].body.input.some(item => item.type === 'function_call_output' &&
+    item.output.includes('not available at this step')));
+  assert.equal(reply.some(event => event.response.candidates?.[0]?.content?.parts?.some(part => part.functionCall)), false);
+  const record = proxy.inventory.snapshot().find(entry => entry.recentCalls)?.recentCalls.at(-1);
+  assert.equal(record.unofferedCalls, 1);
+});
+
+test('prompt-cache keys isolate sessions and retain the connection fallback', async context => {
+  const { proxy } = await nativeFixture(context, [], true);
+  const fetchNormally = globalThis.fetch;
+  const sent = [];
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+    sent.push(JSON.parse(options.body));
+    return new Response('data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n');
+  });
+  for (const sessionId of ['session-a', 'session-b', 'session-a', undefined, undefined]) {
+    const response = await generation(proxy, { model: `${GROUP}-high`, request: {
+      sessionId, contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+    } });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  const keys = sent.map(body => body.prompt_cache_key);
+  assert.equal(keys[0], keys[2]);
+  assert.notEqual(keys[0], keys[1]);
+  assert.equal(keys[3], keys[4]);
+  assert.notEqual(keys[3], keys[0]);
+  assert.ok(keys.every(key => /^agy-lab-[0-9a-f]+$/.test(key)));
+});
+
+test('tool-less route requests still retain the system and baseline availability note', async context => {
+  const stability = new PromptStability();
+  stability.stableTools(CONNECTION_ID, [{ name: 'read_file' }, { name: 'plugin_tool' }]);
+  const reply = { events: [{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }] };
+  const { proxy, provider } = await nativeFixture(context, [reply, reply], false, stability);
+  const original = ['You are AGY.', 'Use tools.', 'Mode: execute.', 'Be brief.'];
+  const send = async (paragraphs, tools) => {
+    const response = await generation(proxy, { model: GROUP, request: {
+      sessionId: 'tool-less-session', systemInstruction: { parts: [{ text: paragraphs.join('\n\n') }] },
+      contents: [{ role: 'user', parts: [{ text: 'hello' }] }], tools,
+    } });
+    assert.equal(response.status, 200);
+    await response.text();
+  };
+  await send(original, [{ functionDeclarations: [{ name: 'read_file' }] }]);
+  await send([...original.slice(0, -1), 'New host rule.'], undefined);
+  assert.deepEqual(provider[1].payload.messages[0], provider[0].payload.messages[0]);
+  assert.match(provider[1].payload.messages[0].content, /plugin_tool/);
+  assert.match(provider[1].payload.messages.at(-1).content, /New host rule/);
+  assert.equal(provider[1].payload.tools, undefined);
+});
+
+test('signature LRU retains active early call states under capacity pressure', context => {
+  const file = path.join(temporaryDirectory(context), 'lru-signatures.json');
+  const store = new SignatureStore(file);
+  const scope = { connectionId: 'connection', sessionId: 'long-session' };
+  const user = { role: 'user', parts: [{ text: 'Read file' }] };
+  const first = { functionCall: { id: 'early-call', name: 'read_file', args: {} }, thoughtSignature: 'early-state' };
+  store.track(scope, [user]).conceal([first]);
+  for (let i = 0; i < 19998; i++) store.entries.set(`inactive-${i}`, 'inactive-state');
+  assert.equal(store.entries.size, 20000);
+  const history = [user, { role: 'model', parts: [structuredClone(first)] }];
+  store.track(scope, history);
+  assert.equal(history[1].parts[0].thoughtSignature, 'early-state');
+  for (let i = 0; i < 10; i++) store.entries.set(`new-${i}`, 'new-state');
+  store.save();
+  assert.equal(store.entries.size, 20000);
+  assert.equal(store.entries.has('inactive-0'), false);
+  const resumed = new SignatureStore(file);
+  const restored = [user, { role: 'model', parts: [first] }];
+  resumed.track(scope, restored);
+  assert.equal(restored[1].parts[0].thoughtSignature, 'early-state');
+});
+
+test('CLI reasoning references refresh activity even when served from memory', context => {
+  const directory = temporaryDirectory(context);
+  const store = new SignatureStore(undefined, { cliDirectory: directory });
+  const part = { functionCall: { id: 'call', name: 'read_file', args: {} }, thoughtSignature: 'private-state' };
+  store.track({ connectionId: 'connection', cliReferences: true }, []).conceal([part]);
+  const file = store.referencePath(part.thoughtSignature);
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  fs.utimesSync(file, old, old);
+  assert.equal(store.readCliReference(part.thoughtSignature).signature, 'private-state');
+  assert.ok(fs.statSync(file).mtimeMs > old.getTime() + 60 * 60 * 1000);
+});
+
+
+test('locked signature writes preserve history-read LRU activity across shared reloads', async context => {
+  const { withCliLock } = require('../lab/cli-lock.cjs');
+  const file = path.join(temporaryDirectory(context), 'shared-lru.json');
+  const scope = { connectionId: 'connection', sessionId: 'shared-session' };
+  const user = { role: 'user', parts: [{ text: 'Read a file.' }] };
+  const first = { functionCall: { id: 'early', name: 'read_file', args: {} }, thoughtSignature: 'early-state' };
+  const seed = new SignatureStore(file);
+  seed.track(scope, [user]).conceal([first]);
+  for (let i = 0; i < 19998; i++) seed.entries.set(`inactive-${i}`, 'inactive-state');
+  seed.save();
+  const store = new SignatureStore(file, { withLock: withCliLock });
+  const history = [user, { role: 'model', parts: [structuredClone(first)] },
+    { role: 'user', parts: [{ functionResponse: { name: 'read_file', response: 'ready' } }] }];
+  const tracked = store.track(scope, history);
+  assert.equal(history[1].parts[0].thoughtSignature, 'early-state');
+  await tracked.conceal([{
+    functionCall: { id: 'new', name: 'read_file', args: { next: true } }, thoughtSignature: 'new-state',
+  }]);
+  const resumed = new SignatureStore(file);
+  assert.equal(resumed.entries.size, 20000);
+  assert.equal(resumed.entries.has('inactive-0'), false);
+  const original = [user, { role: 'model', parts: [first] }];
+  resumed.track(scope, original);
+  assert.equal(original[1].parts[0].thoughtSignature, 'early-state');
+});

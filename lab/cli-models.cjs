@@ -18,12 +18,13 @@ function sourceKey(row) {
 
 function sourceFields(raw) {
   if (raw.auth === CHATGPT) return { auth: CHATGPT };
-  return Object.fromEntries(['baseUrl', 'apiKeyEnv', 'wireApi'].filter(key => raw[key] !== undefined)
+  return Object.fromEntries(['baseUrl', 'apiKeyEnv', 'wireApi', 'cacheProfile'].filter(key => raw[key] !== undefined)
     .map(key => [key, raw[key]]));
 }
 
 function sameConnection(left, right) {
-  return sourceKey(left) === sourceKey(right) && left.wireApi === right.wireApi;
+  return sourceKey(left) === sourceKey(right) && left.wireApi === right.wireApi &&
+    left.cacheProfile === right.cacheProfile;
 }
 
 function newId(model, taken) {

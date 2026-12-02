@@ -117,7 +117,9 @@ agy-lab --continue --model MODEL_ID -p "继续上一次任务"
 
 `agy-lab discover <连接 ID>` 列出该服务商提供的模型及推理档位，加 `--add <模型>...` 按同一地址和密钥写入新连接；`agy-lab models --refresh` 从服务商更新已有连接的推理档位，并只补充未设置的上下文。
 
-两种模式都按会话发送缓存路由标识，续聊沿用原标识。与桌面版一样，使用非订阅第三方模型时，中途增删 Skills、装插件或改规则，如果 CLI 连续两次发来相同的新系统提示，就会改用新提示作为缓存前缀，无需重启。多个终端可同时使用同一配置目录，各自的工具调用推理记录会保留。
+两种模式都按会话发送缓存路由标识，`prompt_cache_key` 在能识别会话 ID 时也按连接、模型和会话派生，`--continue` / `--resume` 沿用原标识。与桌面版一样，第三方 API 和 ChatGPT 订阅都会稳定系统提示前缀；小改动先在历史末尾说明，短历史连续两次收到相同新提示后采纳，长历史按变更成本延迟采纳（最多 20 次）。前缀基线与本会话工具快照保存在 `native-prompt-sessions.json`（权限 `0600`，最多 500 个会话、7 天保留），重启后可恢复；不额外保存用户消息、工具结果或 API 凭据。多个终端可共用配置目录并通过锁协调更新。
+
+**CLI 网关缓存配置：** `connections.json` 可选 `cacheProfile`，仅适用于 API 连接：`auto`（默认，识别官方 OpenAI、xAI 和 OpenRouter Claude）、`openai`（向确认支持的中转发送 `prompt_cache_key`，Responses 同时请求加密推理）、`anthropic`（向确认支持的 Chat Completions 网关注入消息块 `cache_control`）、`xai`（为中转发送 `x-grok-conv-id`）或 `off`（不注入这些可选缓存字段/专用头，不关闭服务商自动缓存）。未知端点默认不注入；自行指定前请确认网关支持，避免参数错误。桌面连接不新增配置界面。OpenRouter 的 Claude Chat Completions 自动启用缓存断点；Anthropic 直接 OpenAI 兼容层不支持提示缓存，不能靠该配置补足原生 Messages 接口能力。
 
 ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行以添加多个账号），`agy-lab chatgpt` 查看账号，`use <序号>` 切换，`logout <序号>` 移除。登录后运行 `agy-lab discover chatgpt --add <模型>`，或手动添加 `{"id": "...", "auth": "chatgpt", "model": "..."}`。凭据以密文保存在配置目录，密钥存放在系统钥匙串（macOS 钥匙串、Windows DPAPI、Linux Secret Service 的 `secret-tool`），与桌面 Lab 的账号互不相通。
 
@@ -150,7 +152,8 @@ Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）�
 ### 请求去向与诊断
 
 - 只有选中第三方模型的生成请求会转给对应服务。Lab 重建请求，不复制 Google 的请求头或项目元数据，但**会将生成所需的对话、代码片段及工具结果发给选定服务商**。Google 登录、额度和官方模型请求仍发往 Google；Lab 只在返回的模型目录中追加本地连接。
-- 第三方工具调用以占位签名写入会话，服务商的推理状态由 Lab 在本机保留，供同一服务后续请求使用。除 ChatGPT 订阅外，Lab 会保持工具列表和系统提示的可缓存前缀稳定。会话中增删 Skills、安装插件或改规则时，首次小改动在历史末尾说明；同一连接和会话连续两次收到相同的新提示后，Lab 改用新提示作为开头，后续历史可继续命中缓存，无需重启。官方 OpenAI 的 Responses 请求用 `allowed_tools` 限定本轮可调用的工具；其他服务商通过文字说明本轮不可用的工具，限制持续时将说明固定在开头，模型仍调用时由 Lab 回复错误结果并让模型继续，不交给 Antigravity。第三方 Chat Completions 请求会要求返回流式用量，DeepSeek 的缓存命中字段单独识别；xAI 连接按会话带 `x-grok-conv-id`，让同一会话尽量命中同一台服务器的缓存。缓存命中不作保证。
+- 第三方工具调用以占位签名写入会话，服务商推理状态由 Lab 在本机保留供续接使用；存储上限为 20,000 条，命中会续期，容量淘汰仍可能影响很旧的会话。API 和 ChatGPT 订阅都使用会话级系统提示基线与工具快照，其他会话新增工具或种子目录到期不再修改当前会话的目录。首轮已有的不可用工具说明直接固定为基线；后续小改动先在历史末尾说明，短历史连续两次相同后采纳，长历史延迟采纳。官方 OpenAI Responses 用 `allowed_tools` 限定可调用工具；ChatGPT 订阅和兼容服务采用方案 A：说明不可用工具并在本机拦截违规调用、回复错误后继续生成，不将其交给 Antigravity，不向订阅发送 `allowed_tools`。无工具请求仍稳定系统提示，但兼容接口不会凭空附加工具。当前会话真正新增工具、修改工具 Schema、重大指令变化或历史压缩仍可能需要重建前缀。
+- Chat Completions 请求要求流式用量，缓存统计识别标准字段、DeepSeek 字段及兼容服务的 `cache_read_input_tokens` / `cache_creation_input_tokens` 等读写字段；服务未上报不能视为确定未命中。xAI 按会话发送 `x-grok-conv-id`。服务端缓存保留时间、账号切换和路由由服务商管理，稳定请求前缀不保证缓存命中。
 
   > **提示**：第三方 API 做了基础的缓存优化，但尚未测试实际缓存命中情况。若缓存有问题，请提交 Issue 反馈，谢谢。
 - 如果外部请求在收到 HTTP 响应前因网络错误失败（如连接被重置、DNS 解析失败），最多重试 5 次（间隔 1、2、4、8、16 秒）；拒绝重定向等确定性错误不重试；收到错误状态、响应开始后失败或用户取消时不重试。最终错误会显示模型、服务商及可用的失败原因（如网络错误码），不会自动换用其他模型。

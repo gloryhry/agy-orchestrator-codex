@@ -307,8 +307,13 @@ async function concurrentCliState(t, mode) {
     await send(resumed, index === 0 ? 'a' : 'b', ['read_file'], [user, { role: 'model', parts: [call] }, result]);
     assert.ok(calls[index + 2].input.some(item =>
       item.type === 'reasoning' && item.encrypted_content === 'private-reasoning-' + callNumber));
-    assert.deepEqual(calls[index + 2].tools.map(tool => tool.name).sort(), ['first_tool', 'read_file', 'second_tool']);
+    const expected = mode === 'google'
+      ? calls[callNumber - 1].tools.map(tool => tool.name).sort()
+      : ['first_tool', 'read_file', 'second_tool'];
+    assert.deepEqual(calls[index + 2].tools.map(tool => tool.name).sort(), expected);
   }
+  await send(resumed, 'new-session', ['read_file'], [user]);
+  assert.deepEqual(calls.at(-1).tools.map(tool => tool.name).sort(), ['first_tool', 'read_file', 'second_tool']);
   await resumed.close();
 }
 
@@ -610,4 +615,51 @@ test('official CLI executes a tool within the independent runtime', {
   assert.match(stdout, /STANDALONE_CLI_OK/);
   assert.equal(calls.length, 2);
   assert.match(JSON.stringify(calls[1].messages), /standalone cli file/);
+});
+
+
+test('CLI prefix baseline and tool snapshot survive restarting the runtime process', async t => {
+  const state = stateDirectory(t);
+  const calls = [];
+  const provider = await serve(async (req, res) => {
+    const bytes = [];
+    for await (const chunk of req) bytes.push(chunk);
+    calls.push({ body: JSON.parse(Buffer.concat(bytes)), headers: req.headers });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events([{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }]));
+  });
+  t.after(() => provider.close());
+  const connection = { id: 'resume', model: 'fixture', baseUrl: provider.url + '/v1' };
+  const { PromptStability } = require('../lab/prompt-stability.cjs');
+  new PromptStability(path.join(state, 'native-tool-catalog.json')).stableTools('cli:resume',
+    [{ name: 'read_file' }, { name: 'plugin_tool' }]);
+  const conversation = '11111111-1111-4111-8111-111111111111';
+  const send = async (runtime, rule) => {
+    const response = await fetch(`http://127.0.0.1:${runtime.port}/v1beta/models/agy-ext-resume:streamGenerateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': runtime.key }, body: JSON.stringify({
+        systemInstruction: sessionInstruction(state, conversation, rule),
+        contents: [{ role: 'user', parts: [{ text: 'private-long-history' + 'x'.repeat(100000) }] }],
+        tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+      }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+  };
+  const first = await separateRuntime(t, state, connection);
+  await send(first, 'old');
+  await send(first, 'new');
+  await first.close();
+  const resumed = await separateRuntime(t, state, connection);
+  await send(resumed, 'new');
+  await resumed.close();
+  assert.equal(calls.length, 3);
+  for (const call of calls.slice(1)) {
+    assert.deepEqual(call.body.messages[0], calls[0].body.messages[0]);
+    assert.equal(JSON.stringify(call.body.tools), JSON.stringify(calls[0].body.tools));
+    assert.equal(call.headers['x-session-id'], calls[0].headers['x-session-id']);
+  }
+  assert.match(calls[0].body.messages[0].content, /do not call them: plugin_tool/);
+  assert.equal(calls[1].body.messages.at(-1).content, calls[2].body.messages.at(-1).content);
+  const saved = fs.readFileSync(path.join(state, 'native-prompt-sessions.json'), 'utf8');
+  assert.doesNotMatch(saved, /private-long-history/);
 });

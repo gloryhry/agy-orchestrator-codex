@@ -191,3 +191,69 @@ test('states host updates to compatible providers as a user message', () => {
   assert.equal(requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update).input.at(-1).role, 'user');
   assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
 });
+
+
+test('official OpenAI retains cache routing and encrypted replay with redundant wireApi', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const connection = { model: 'gpt-5.4', baseUrl: 'https://api.openai.com/v1', wireApi: 'responses' };
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
+  const payload = requestFor(connection, request, 'high', { key: 'stable-key', systemUpdate: 'Updated rule.' });
+  assert.equal(payload.prompt_cache_key, 'stable-key');
+  assert.deepEqual(payload.include, ['reasoning.encrypted_content']);
+  assert.equal(payload.input.at(-1).role, 'developer');
+});
+
+test('OpenAI proxy profile opts in to cache fields without changing unknown gateway defaults', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const connection = { model: 'fixture', baseUrl: 'https://gateway.example.test/v1', wireApi: 'responses' };
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
+  const cache = { key: 'stable-key', systemUpdate: 'Updated rule.' };
+  const unknown = requestFor(connection, request, undefined, cache);
+  assert.equal(unknown.prompt_cache_key, undefined);
+  assert.equal(unknown.include, undefined);
+  assert.equal(unknown.input.at(-1).role, 'user');
+  const opted = requestFor({ ...connection, cacheProfile: 'openai' }, request, undefined, cache);
+  assert.equal(opted.prompt_cache_key, 'stable-key');
+  assert.deepEqual(opted.include, ['reasoning.encrypted_content']);
+  assert.equal(opted.input.at(-1).role, 'developer');
+  const off = requestFor({ ...connection, baseUrl: 'https://api.openai.com/v1', cacheProfile: 'off' }, request, undefined, cache);
+  assert.equal(off.prompt_cache_key, undefined);
+  assert.deepEqual(off.include, ['reasoning.encrypted_content']);
+});
+
+test('subscription Option A never emits allowed_tools for direct callable subsets', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const connection = { model: 'gpt-5.4', authType: 'siwc' };
+  for (const mode of ['AUTO', 'ANY', 'NONE']) {
+    const payload = requestFor(connection, {
+      contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+      tools: [{ functionDeclarations: [{ name: 'read_file' }, { name: 'write_file' }] }],
+      toolConfig: { functionCallingConfig: { mode, allowedFunctionNames: ['read_file'] } },
+    });
+    assert.deepEqual(payload.tools.map(tool => tool.name), ['read_file', 'write_file']);
+    assert.equal(payload.tool_choice, { AUTO: undefined, ANY: 'required', NONE: 'none' }[mode]);
+  }
+});
+
+for (const [name, fields] of [
+  ['chat detail', { prompt_tokens_details: { cached_tokens: 17, cache_write_tokens: 5 } }],
+  ['DeepSeek', { prompt_cache_hit_tokens: 17, cache_creation_input_tokens: 5 }],
+  ['Anthropic gateway', { cache_read_input_tokens: 17, cache_creation_input_tokens: 5 }],
+  ['flat cached tokens', { cached_tokens: 17, input_tokens_details: { cache_creation_tokens: 5 } }],
+]) {
+  test(`Responses reads alternative cache usage: ${name}`, async context => {
+    const baseUrl = await serverFor((request, response) => {
+      request.resume();
+      sendEvents(response, [{ type: 'response.completed', response: {
+        status: 'completed', output: [], usage: { input_tokens: 30, output_tokens: 2, total_tokens: 32, ...fields },
+      } }]);
+    }, context);
+    const chunks = [];
+    const outcome = await generateResponses({
+      connection: { model: 'fixture', baseUrl, wireApi: 'responses' },
+      request: { contents: [] }, onChunk: chunk => chunks.push(chunk),
+    });
+    assert.equal(chunks.at(-1).usageMetadata.cachedContentTokenCount, 17);
+    assert.equal(outcome.cacheWriteTokens, 5);
+  });
+}

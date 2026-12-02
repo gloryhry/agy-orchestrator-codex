@@ -22,38 +22,34 @@ function writeError(response, status, message) {
   response.end(errorBody(status, message));
 }
 
-// The provider caches by prompt prefix and routes requests by this key. AGY's system prompt
-// and tools are largely the same across conversations and subagents, so one key per
-// connection and model lets a new conversation reuse the prefix an earlier one cached.
-function cacheKeyFor(connection) {
-  return `agy-lab-${digest(connection.id, connection.model)}`;
+// Scope routing keys to a conversation where possible, rather than concentrating every
+// concurrent conversation on the same provider cache route. Never send raw session IDs.
+function cacheKeyFor(connection, sessionId) {
+  return sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}`
+    : `agy-lab-${digest(connection.id, connection.model)}`;
 }
 
-// Sends a stable tool list and system prompt, stating changes after the history. The official
-// OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
-// told which tools are unavailable, and `offered` lets the route screen calls to them.
-// The subscription gets the request as AGY built it.
+// Only the official OpenAI API uses allowed_tools. Subscriptions and compatible providers
+// use Option A: availability instructions plus local screening of unoffered calls.
 async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
-  const key = cacheKeyFor(connection);
-  // Some providers route a conversation's calls to one cache only by a session header
-  // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
+  const key = cacheKeyFor(connection, sessionId);
   const session = sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}` : undefined;
   const plain = { request, cache: { key, session } };
-  if (connection.authType === 'siwc' || !stability) return plain;
-  if (isOfficialOpenAI(connection) && usesResponses(connection, request, effort)) {
-    const stable = await stability.apply(stabilityId, request, { sessionId });
+  if (!stability) return plain;
+  if (connection.authType !== 'siwc' && isOfficialOpenAI(connection) && usesResponses(connection, request, effort)) {
+    const stable = await stability.apply(stabilityId, request, { sessionId, keepToolsWhenEmpty: true });
     return {
       request: stable.request,
       cache: { key, session, allowedTools: stable.allowedTools, systemUpdate: stable.systemUpdate },
     };
   }
-  // A request without tools would be handed the whole list with nothing to restrict it.
-  if (!request.tools?.length) return plain;
-  const stable = await stability.apply(stabilityId, request, { sessionId, describeUnavailable: true });
-  if (!stable.allowedTools) return plain;
+  // Even tool-less turns stabilize instructions, but do not invent callable tools.
+  const stable = await stability.apply(stabilityId, request, {
+    sessionId, describeUnavailable: true, keepToolsWhenEmpty: false,
+  });
   return {
     request: stable.request,
-    cache: { key, session, systemUpdate: stable.systemUpdate },
+    cache: { key, session, systemUpdate: stable.systemUpdate, preserveTools: Boolean(stable.preserveTools) },
     offered: stable.offered,
   };
 }
