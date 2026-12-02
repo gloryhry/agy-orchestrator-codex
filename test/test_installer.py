@@ -1,4 +1,5 @@
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -8,7 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import bundled_resources
 import install
+from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT, bundled_server
 
 
 class StandaloneInstallTest(unittest.TestCase):
@@ -60,6 +63,25 @@ class StandaloneInstallTest(unittest.TestCase):
             self.assertEqual((existing / "previous").read_text(), "keep")
             self.assertEqual(archive.read_bytes(), b"official")
 
+    def test_ssh_disabled_manifest_builds_without_ssh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / MANIFEST
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"ssh_disabled": True}), encoding="utf-8")
+            commands = []
+            with patch.object(bundled_resources, "PROJECT_ROOT", root), \
+                 patch.object(install, "PROJECT_ROOT", root), \
+                 patch.object(install, "source_version", return_value="2.36.0"), \
+                 patch.object(install, "destination_for", return_value=root / "installed"), \
+                 patch.object(install, "prepare_dependencies", return_value=(root / "a", root / "b", {})), \
+                 patch.object(install, "publish"), \
+                 patch.object(install.subprocess, "run", side_effect=lambda command, **kw: commands.append(command)):
+                install.install_standalone(root / "official", root / "apps")
+            self.assertEqual(len(commands), 1)
+            self.assertIn("--no-ssh", commands[0])
+            self.assertNotIn("--linux-server", commands[0])
+
     def test_failed_cross_volume_install_does_not_publish_partial_application(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -72,6 +94,52 @@ class StandaloneInstallTest(unittest.TestCase):
                     install.publish(built, target)
             self.assertTrue(built.exists())
             self.assertEqual(list(target.parent.iterdir()), [])
+
+
+class BundledResourcesTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def write_manifest(self, version="2.36.0"):
+        manifest = self.root / MANIFEST
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"ssh_server_version": version}), encoding="utf-8")
+
+    def test_bundled_server_only_matches_the_manifest_version(self):
+        server = self.root / SSH_SERVER
+        server.parent.mkdir(parents=True)
+        server.touch()
+        self.write_manifest()
+        with patch.object(bundled_resources, "PROJECT_ROOT", self.root):
+            self.assertEqual(bundled_server("2.36.0"), server)
+            self.assertIsNone(bundled_server("2.35.1"))
+            server.unlink()
+            self.assertIsNone(bundled_server("2.36.0"))
+
+    def test_bundled_server_absent_without_manifest(self):
+        with patch.object(bundled_resources, "PROJECT_ROOT", self.root):
+            self.assertIsNone(bundled_server("2.36.0"))
+
+    def test_bundled_zh_requires_all_resource_directories(self):
+        zh = self.root / ZH_ROOT
+        for name in ("src", "runtime", "locales"):
+            (zh / name).mkdir(parents=True)
+        with patch.object(install, "PROJECT_ROOT", self.root):
+            self.assertEqual(install.bundled_zh(), zh)
+            (zh / "locales").rmdir()
+            self.assertIsNone(install.bundled_zh())
+
+    def test_ask_chinese_defaults_to_no_without_tty(self):
+        with patch.object(install.sys.stdin, "isatty", return_value=False):
+            self.assertFalse(install.ask_chinese())
+        with patch.object(install.sys.stdin, "isatty", return_value=True), \
+             patch("builtins.input", return_value="Y"):
+            self.assertTrue(install.ask_chinese())
+        with patch.object(install.sys.stdin, "isatty", return_value=True), \
+             patch("builtins.input", return_value=""):
+            self.assertFalse(install.ask_chinese())
 
 
 if __name__ == "__main__":

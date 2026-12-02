@@ -2,23 +2,32 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createDesktopAction } = require('../lab/linux-desktop.cjs');
+const shortcuts = require('../lab/menu-actions.cjs').map(({ actionId, label, flag }) => [actionId, label, flag]);
 
-test('opens Connections on cold launch, an early second instance, or a ready second instance', () => {
-  const flag = '--agy-lab-open-connections';
-  let opened = 0;
-  const open = () => { opened++; };
-  const cold = createDesktopAction(open, ['app', flag]);
-  assert.equal(opened, 0);
-  cold.ready();
-  cold.ready();
-  assert.equal(opened, 1);
+test('each launcher shortcut opens its matching action on cold and warm launches', () => {
+  for (const [id, , flag] of shortcuts) {
+    const opened = [];
+    const handlers = Object.fromEntries(shortcuts.map(([key]) => [key, () => opened.push(key)]));
+    const dispatcher = createDesktopAction(handlers, ['app', flag]);
+    assert.deepEqual(opened, []);
+    dispatcher.ready();
+    dispatcher.ready();
+    assert.deepEqual(opened, [id]);
+    assert.equal(dispatcher.handle(['app', flag]), true);
+    assert.deepEqual(opened, [id, id]);
+  }
+});
 
-  const warm = createDesktopAction(open, ['app']);
-  assert.equal(warm.handle(['app', 'agy-lab://oauth-success']), false);
-  assert.equal(warm.handle(['app', flag]), true);
-  assert.equal(opened, 1);
-  warm.ready();
-  assert.equal(opened, 2);
-  assert.equal(warm.handle(['app', flag]), true);
-  assert.equal(opened, 3);
+test('keeps different early requests in order and leaves normal launches and login URLs to the host', () => {
+  const opened = [];
+  const handlers = Object.fromEntries(shortcuts.map(([id]) => [id, () => opened.push(id)]));
+  const dispatcher = createDesktopAction(handlers, ['app']);
+  assert.equal(dispatcher.handle(['app']), false);
+  assert.equal(dispatcher.handle(['app', 'agy-lab://oauth-success']), false);
+  assert.equal(dispatcher.handle(['app', '--agy-lab-export-errors']), true);
+  assert.equal(dispatcher.handle(['app', '--agy-lab-show-cloud-inventory']), true);
+  assert.equal(dispatcher.handle(['app', '--agy-lab-export-errors']), true);
+  assert.deepEqual(opened, []);
+  dispatcher.ready();
+  assert.deepEqual(opened, ['ExportErrors', 'CloudInventory']);
 });

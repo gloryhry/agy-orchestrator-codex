@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from bundle_base import DISPLAY_NAME, PROJECT_ROOT
+from bundled_resources import ZH_ROOT, bundled_server, read_manifest
 from installer_dependencies import prepare_dependencies
 
 
@@ -125,12 +126,16 @@ def publish(built, target):
         staged.rename(target)
 
 
-def install_standalone(source, parent, zh=None, linux_server=None):
+def install_standalone(source, parent, zh=None, linux_server=None, ssh=True):
     if PROJECT_ROOT.is_relative_to(source):
         raise RuntimeError("请将安装器解压到原版 Antigravity 应用目录之外。")
     target = destination_for(source, parent)
     version = source_version(source)
     print(f"原版：Antigravity {version}（{source}）\n安装位置：{target}", flush=True)
+    if ssh and linux_server is None and read_manifest().get("ssh_disabled"):
+        ssh = False
+    if ssh and linux_server is None and sys.platform != "linux":
+        linux_server = bundled_server(version)
     archive, checksums, build_env = prepare_dependencies(source)
     dist = PROJECT_ROOT / "dist"
     dist.mkdir(exist_ok=True)
@@ -142,6 +147,8 @@ def install_standalone(source, parent, zh=None, linux_server=None):
             command.extend(["--zh", zh])
         if linux_server:
             command.extend(["--linux-server", linux_server])
+        if not ssh:
+            command.append("--no-ssh")
         subprocess.run(command, check=True, env=build_env)
         publish(built, target)
     executable = target if sys.platform == "darwin" else target / (DISPLAY_NAME + ".exe" if sys.platform == "win32" else "agy-lab")
@@ -165,12 +172,31 @@ def reveal_installed(executable):
             print(f"无法打开安装位置：{error}", file=sys.stderr)
 
 
+def bundled_zh():
+    """Return the bundled Chinese UI checkout, or None when the package has none."""
+    path = PROJECT_ROOT / ZH_ROOT
+    return path if all((path / name).is_dir() for name in ("src", "runtime", "locales")) else None
+
+
+def ask_chinese():
+    """Ask interactively whether to enable the bundled Chinese UI. Defaults to no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        answer = input("是否启用中文界面？[y/N]：").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer in {"y", "yes", "是"}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Antigravity Lab 安装器")
     parser.add_argument("--source", type=Path, help="原版 Antigravity 的安装目录")
     parser.add_argument("--install-dir", type=Path, help="独立版的安装位置（父目录）")
-    parser.add_argument("--zh", type=Path, help="可选：antigravity-zh 项目目录")
+    parser.add_argument("--zh", type=Path, help="可选：antigravity-zh 项目目录（覆盖安装包内置资源）")
+    parser.add_argument("--no-zh", action="store_true", help="不启用中文界面，即使安装包已内置")
     parser.add_argument("--linux-server", type=Path, help="可选：同版本 Linux x64 语言服务（macOS / Windows）")
+    parser.add_argument("--no-ssh", action="store_true", help="构建不支持 SSH 远程主机的版本")
     args = parser.parse_args()
     if sys.version_info < (3, 10):
         parser.exit(1, "安装器需要 Python 3.10 或更高版本。请使用安装包内的启动脚本。\n")
@@ -178,10 +204,13 @@ def main():
         parser.exit(1, f"不支持的平台：{sys.platform}\n")
     if args.linux_server and sys.platform == "linux":
         parser.error("Linux 桌面版已经包含语言服务。")
+    zh = args.zh
+    if zh is None and not args.no_zh and bundled_zh():
+        zh = bundled_zh() if ask_chinese() else None
     parent = args.install_dir or install_parent()
     if sys.platform == "darwin" and not args.install_dir and (Path("/Applications") / f"{DISPLAY_NAME}.app").exists():
         parent = Path("/Applications")
-    executable = install_standalone(find_source(args.source), parent, args.zh, args.linux_server)
+    executable = install_standalone(find_source(args.source), parent, zh, args.linux_server, not args.no_ssh)
     if sys.stdin.isatty():
         reveal_installed(executable)
 

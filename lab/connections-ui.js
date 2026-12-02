@@ -150,6 +150,30 @@ function wireApiField(row) {
   return select;
 }
 
+function fastModeField(row, testFast) {
+  const label = document.createElement('label');
+  const box = document.createElement('input');
+  label.className = 'check';
+  box.type = 'checkbox';
+  box.checked = row.fastMode === true;
+  box.disabled = busy;
+  label.title = '选用 Fast 版会消耗更多订阅额度';
+  box.setAttribute('aria-label', row.model + '：同时提供 Fast 版');
+  box.onchange = () => runBusy('正在保存…', async () => {
+    const enabled = box.checked;
+    try {
+      await api.setFastMode(row.id, enabled);
+    } catch (error) {
+      box.checked = !enabled;
+      throw error;
+    }
+    testFast.hidden = !enabled;
+    $('status').textContent = `重启 Lab 后，模型选择器和 Orchestrator 将${enabled ? '同时显示普通版和 Fast 版' : '只显示普通版'}：${row.model}。`;
+  });
+  label.append(box, '同时提供 Fast 版');
+  return label;
+}
+
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 // Chooses the reasoning levels a model is offered with. Unchecking all of them offers the
@@ -241,6 +265,12 @@ async function renderConnections() {
     name.textContent = row.model;
     address.textContent = row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl;
     title.append(name, address);
+    if (row.skippedModels?.length) {
+      const warning = document.createElement('div');
+      warning.className = 'slot-warning';
+      warning.textContent = '目录已满，本次未加载：' + row.skippedModels.join('、');
+      title.append(warning);
+    }
     const add = button('获取模型', () => useSavedSource(row));
     const test = mode => runBusy('正在测试 ' + row.model + '…', async () => {
       const result = await api.test(row.id, mode).finally(() => { if (row.authType === 'siwc') return refreshAccounts(); });
@@ -259,7 +289,18 @@ async function renderConnections() {
       $('status').textContent = '已移除 ' + row.model;
       await renderConnections();
     }), 'quiet danger');
-    item.append(title);
+    if (row.authType === 'siwc') {
+      item.className = 'subscription-model';
+      const header = document.createElement('div');
+      header.className = 'subscription-model-header';
+      const testFast = button('测试 Fast', () => test('fast'));
+      testFast.hidden = !row.fastMode;
+      testFast.title = '发送一次 Fast 请求，查看实际速度档位';
+      header.append(title, fastModeField(row, testFast), testFast);
+      item.append(header);
+    } else {
+      item.append(title);
+    }
     if (row.wireApiChoosable) item.append(wireApiField(row));
     item.append(effortsField(row), contextField(row), add, chat, tools, remove);
     $('list').append(item);

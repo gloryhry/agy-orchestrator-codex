@@ -10,7 +10,7 @@ const { effortsFor, wireApiChoosable } = require('./reasoning.cjs');
 
 const siwc = require('./siwc.cjs');
 const credentials = require('./credential-storage.cjs').credentialStorage(safeStorage);
-const accounts = require('./siwc-accounts.cjs');
+const accounts = require('./siwc-desktop.cjs');
 const { DEFAULT_CONTEXT_TOKENS, contextTokensOf } = require('./native-models.cjs');
 
 function filename() {
@@ -29,11 +29,12 @@ function write(rows) {
   fs.renameSync(file + '.tmp', file);
 }
 
-function publicRow({ id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi }) {
+function publicRow({ id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, fastMode }) {
   return {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(authType === 'siwc' ? { authType } : {}),
+    ...(authType === 'siwc' && fastMode === true ? { fastMode } : {}),
     ...(wireApi ? { wireApi } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
     ...(effortOverride ? { effortOverride } : {}),
@@ -96,6 +97,18 @@ function setWireApi(id, value) {
   if (!wireApiChoosable(row)) throw new Error('该连接的接口格式不可更改。');
   if (value === 'responses') row.wireApi = value;
   else delete row.wireApi;
+  write(rows);
+  return publicRow(row);
+}
+
+function setFastMode(id, enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('Fast 设置无效。');
+  const rows = records();
+  const row = rows.find(item => item.id === id);
+  if (!row) throw new Error('该连接已移除。');
+  if (row.authType !== 'siwc') throw new Error('此设置仅适用于 ChatGPT 订阅连接。');
+  if (enabled) row.fastMode = true;
+  else delete row.fastMode;
   write(rows);
   return publicRow(row);
 }
@@ -164,6 +177,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
-  setReasoningEfforts, setWireApi,
+  setReasoningEfforts, setWireApi, setFastMode,
   discoverModels, saveDiscoveredModels,
 };

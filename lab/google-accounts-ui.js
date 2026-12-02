@@ -1,9 +1,16 @@
 'use strict';
 
 let googleAccounts = [];
+let googleImportAvailable = false;
 function renderGoogleAccounts(result) {
   $('googleSection').hidden = !result.supported;
   if (!result.supported) return;
+  if (typeof result.importAvailable === 'boolean') googleImportAvailable = result.importAvailable;
+  $('googleImportOpen').hidden = !googleImportAvailable;
+  if (!googleImportAvailable) {
+    $('googleImport').hidden = true;
+    $('googleImportOpen').setAttribute('aria-expanded', 'false');
+  }
   googleAccounts = result.accounts;
   $('googleAccounts').replaceChildren(...googleAccounts.map(account => {
     const row = document.createElement('li');
@@ -159,7 +166,7 @@ $('googleBackupSubmit').onclick = () => runBusy('正在向 Google 验证账号�
   }
   const indexes = selectedBoxes.map(box => Number(box.value));
   const result = await api.googleBackupImport(text, indexes);
-  renderGoogleAccounts({ supported: true, accounts: result.accounts });
+  renderGoogleAccounts({ supported: true, accounts: result.accounts, importAvailable: result.importAvailable });
   const results = new Map(result.results.map(item => [item.index, item]));
   let imported = 0;
   let failed = 0;

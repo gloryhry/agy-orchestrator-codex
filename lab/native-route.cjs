@@ -8,13 +8,18 @@ const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-mode
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
+const { modelFailureMessage } = require('./model-provider-error.cjs');
 
 // How often one generation may continue after calls to tools AGY did not offer.
 const MAX_CONTINUATIONS = 2;
 
+function errorBody(status, message) {
+  return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
+}
+
 function writeError(response, status, message) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } }));
+  response.end(errorBody(status, message));
 }
 
 // The provider caches by prompt prefix and routes requests by this key. AGY's system prompt
@@ -28,23 +33,23 @@ function cacheKeyFor(connection) {
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
 // The subscription gets the request as AGY built it.
-function cacheFor(connection, request, effort, stability) {
+async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
   const key = cacheKeyFor(connection);
   // Some providers route a conversation's calls to one cache only by a session header
   // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
-  const session = request.sessionId ? `agy-lab-${digest(connection.id, connection.model, request.sessionId)}` : undefined;
+  const session = sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}` : undefined;
   const plain = { request, cache: { key, session } };
   if (connection.authType === 'siwc' || !stability) return plain;
   if (isOfficialOpenAI(connection) && usesResponses(connection, request, effort)) {
-    const stable = stability.apply(connection.id, request);
+    const stable = await stability.apply(stabilityId, request, { sessionId });
     return {
       request: stable.request,
-      cache: { key, allowedTools: stable.allowedTools, systemUpdate: stable.systemUpdate },
+      cache: { key, session, allowedTools: stable.allowedTools, systemUpdate: stable.systemUpdate },
     };
   }
   // A request without tools would be handed the whole list with nothing to restrict it.
   if (!request.tools?.length) return plain;
-  const stable = stability.apply(connection.id, request, { describeUnavailable: true });
+  const stable = await stability.apply(stabilityId, request, { sessionId, describeUnavailable: true });
   if (!stable.allowedTools) return plain;
   return {
     request: stable.request,
@@ -53,14 +58,14 @@ function cacheFor(connection, request, effort, stability) {
   };
 }
 
-function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability }) {
+function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped }) {
   function matches(model) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return typeof model === 'string' && model.startsWith(MODEL_PREFIX);
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
-  async function handle(envelope, response) {
+  async function handle(envelope, response, { geminiRest = false, cacheSessionId } = {}) {
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
@@ -68,34 +73,58 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     let variant, connection;
     try {
       variant = resolveVariant(envelope.model, listConnections());
-      if (!variant) throw new Error('该外部模型连接或推理档位已移除，请重新选择模型。');
+      if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
       connection = await getConnection(variant.connectionId, controller.signal);
     } catch (error) {
-      writeError(response, 400, error.message);
+      const reason = modelFailureMessage(error);
+      writeError(response, 400, variant ? `外部模型 ${variant.label} 无法连接：${reason}` : reason);
       return;
     }
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
     const original = structuredClone(envelope.request || {});
-    const signatureContext = signatures.track({ connectionId: connection.id, sessionId: original.sessionId }, original.contents);
-    const { request, cache, offered } = cacheFor(connection, original, variant.effort, stability);
+    const sessionId = geminiRest ? cacheSessionId : original.sessionId;
+    // CLI and desktop expose different tool sets even when they use the same connection.
+    const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
+    let signatureContext, prepared;
+    try {
+      signatureContext = signatures.track({
+        connectionId: connection.id, sessionId: original.sessionId, cliReferences: geminiRest,
+      }, original.contents);
+      prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
+    } catch (error) {
+      const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
+      writeError(response, 500, `无法读取本机模型状态：${reason}`);
+      return;
+    }
+    const { request, cache, offered } = prepared;
     const result = {
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
-      session: request.sessionId ? digest(request.sessionId).slice(0, 8) : null,
+      session: sessionId ? digest(sessionId).slice(0, 8) : null,
       requestType: envelope.requestType,
       // User messages that carry text, which maps each call to the user turn it serves.
       userTurns: (request.contents || []).filter(content => content.role === 'user' &&
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
       systemUpdate: Boolean(cache?.systemUpdate),
+      requestedServiceTier: variant.serviceTier,
       usage: undefined,
     };
     async function forward(chunk) {
       if (chunk.usageMetadata) result.usage = chunk.usageMetadata;
-      for (const candidate of chunk.candidates || []) signatureContext.conceal(candidate.content?.parts || []);
+      for (const candidate of chunk.candidates || []) {
+        const parts = candidate.content?.parts || [];
+        await signatureContext.conceal(parts);
+        if (geminiRest) {
+          for (const part of parts) {
+            if (part.thoughtSignature) part.thoughtSignature = Buffer.from(part.thoughtSignature).toString('base64');
+          }
+        }
+      }
       if (!response.headersSent) {
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       }
-      if (!response.write(`data: ${JSON.stringify({ response: chunk })}\r\n\r\n`)) {
+      const payload = geminiRest ? chunk : { response: chunk };
+      if (!response.write(`data: ${JSON.stringify(payload)}\r\n\r\n`)) {
         await once(response, 'drain', { signal: controller.signal });
       }
     }
@@ -104,13 +133,15 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       for (let continuations = 0; ; continuations++) {
         const reply = screenReply(offered);
         const outcome = await generate({
-          connection, request: current, reasoningEffort: variant.effort, signal: controller.signal, cache,
+          connection, request: current, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
+          signal: controller.signal, cache,
           onChunk: async chunk => {
             const screened = reply.screen(chunk);
             if (screened) await forward(screened);
           },
         });
         result.cacheWriteTokens = outcome?.cacheWriteTokens;
+        result.serviceTier = outcome?.serviceTier;
         if (!reply.rejected.length) break;
         if (continuations === MAX_CONTINUATIONS) throw new Error('模型多次调用本轮未提供的工具');
         result.unofferedCalls = (result.unofferedCalls || 0) + reply.rejected.length;
@@ -119,15 +150,21 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       response.end();
     } catch (error) {
       if (controller.signal.aborted) return result;
+      result.failed = true;
+      const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
       // A non-retryable status keeps the language server from repeating a billed request.
-      if (response.headersSent) response.destroy(error);
-      else writeError(response, 400, `外部模型 ${provider} 调用失败：${error.message}`);
+      if (!response.headersSent) writeError(response, 400, message);
+      else if (geminiRest) response.destroy(error);
+      // The Cloud Code receiver reads JSON error blocks separately from SSE data fields.
+      else response.end(errorBody(400, message) + '\r\n\r\n');
     }
     return result;
   }
 
   function rewriteCatalogue(catalogue) {
-    return injectCatalogue(catalogue, listConnections(), slotTable).catalogue;
+    const result = injectCatalogue(catalogue, listConnections(), slotTable);
+    onCatalogueSkipped?.(result.skipped);
+    return result.catalogue;
   }
 
   return { matches, handle, rewriteCatalogue };

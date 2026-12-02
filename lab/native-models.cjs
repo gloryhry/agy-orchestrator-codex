@@ -1,11 +1,10 @@
 'use strict';
 
 // Registers saved external connections in the language server's model catalogue.
-// Each connection becomes one group of models (one per reasoning effort), each bound to a
-// placeholder model enum that the official catalogue does not use. Bindings are persisted so
-// a model keeps its enum across restarts.
+// Each family has one model per reasoning effort, bound to a placeholder enum. Bindings
+// are persisted so the same selection keeps its enum across restarts.
 const fs = require('node:fs');
-const { reasoningVariants } = require('./reasoning.cjs');
+const { effortsFor } = require('./reasoning.cjs');
 
 const MODEL_PREFIX = 'agy-ext-';
 const SLOT_FIRST = 1200;
@@ -34,23 +33,33 @@ function title(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-// Returns the catalogue variants of one connection. A connection with reasoning efforts is
-// shown as a group whose members are `<group>-<effort>`, like the official thinking levels.
-function variantsFor(connection) {
+function groupsFor(connection) {
   const group = groupId(connection);
   // The picker groups models into families by display name; the host keeps the same model
   // from two providers apart.
-  const label = `${connection.model} · ${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}`;
-  const efforts = reasoningVariants(connection).slice(1).map(option => option.effort);
+  const label = connection.label ?? `${connection.model} · ${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}`;
+  const efforts = effortsFor(connection);
   const contextTokens = connection.contextTokens || DEFAULT_CONTEXT_TOKENS;
   const base = { connectionId: connection.id, contextTokens, outputTokens: outputTokensFor(connection, contextTokens) };
-  if (!efforts.length) return { group, label, efforts, variants: [{ id: group, label, ...base }] };
-  return {
-    group, label, efforts,
-    variants: efforts.map(effort => ({
-      id: `${group}-${effort}`, label: `${label} (${title(effort)})`, ...base, effort,
-    })),
-  };
+
+  // Keep the effort suffix last so the host can match its variant to the family.
+  function family(group, label, serviceTier) {
+    const model = serviceTier ? { ...base, serviceTier } : base;
+    const variants = efforts.length ? efforts.map(effort => ({
+      id: `${group}-${effort}`, label: `${label} (${title(effort)})`, ...model, effort,
+    })) : [{ id: group, label, ...model }];
+    return { group, label, variants };
+  }
+
+  const groups = [family(group, label)];
+  if (connection.authType === 'siwc' && connection.fastMode === true) {
+    groups.push(family(`${group}-fast`, `${label} Fast`, 'fast'));
+  }
+  return groups;
+}
+
+function variantsFor(connection) {
+  return groupsFor(connection).flatMap(group => group.variants);
 }
 
 class SlotTable {
@@ -63,7 +72,7 @@ class SlotTable {
   assign(ids, reserved) {
     const taken = new Set(reserved);
     const next = {};
-    let changed = ids.length !== Object.keys(this.slots).length;
+    let changed = false;
     for (const id of ids) {
       const slot = this.slots[id];
       if (slot === undefined || taken.has(slot)) continue;
@@ -74,10 +83,11 @@ class SlotTable {
     for (const id of ids) {
       if (next[id] !== undefined) continue;
       while (taken.has(free)) free++;
-      if (free > SLOT_LAST) throw new Error('外部模型编号已用完。');
+      if (free > SLOT_LAST) break;
       next[id] = free++;
       changed = true;
     }
+    changed ||= Object.keys(next).length !== Object.keys(this.slots).length;
     if (changed && this.file) {
       fs.writeFileSync(this.file + '.tmp', JSON.stringify(next), { mode: 0o600 });
       fs.renameSync(this.file + '.tmp', this.file);
@@ -107,28 +117,37 @@ function catalogueEntry(variant, slot) {
   };
 }
 
-// Adds the external models to a fetchAvailableModels response. Connections whose ids clash
+// Adds the external models to a fetchAvailableModels response. Families whose ids clash
 // with official models are skipped rather than overriding the official entry.
 function injectCatalogue(catalogue, connections, slotTable) {
   const official = catalogue.models || {};
   const reserved = Object.values(official).map(entry => placeholderNumber(entry.model)).filter(Number.isInteger);
-  const groups = connections.map(variantsFor).filter(group => {
+  const groups = connections.flatMap(groupsFor).filter(group => {
     const clash = group.variants.some(variant => variant.id in official) || group.group in (catalogue.groupedModels || {});
     if (clash) console.error(`外部模型 ${group.label} 与官方模型重名，已跳过。`);
     return !clash;
   });
-  const variants = groups.flatMap(group => group.variants);
+  const requested = groups.flatMap(group => group.variants);
+  const slots = slotTable.assign(requested.map(variant => variant.id), reserved);
+  const variants = requested.filter(variant => Object.hasOwn(slots, variant.id));
+  const skipped = requested.filter(variant => !Object.hasOwn(slots, variant.id));
+  if (skipped.length) {
+    console.error(`外部模型编号已用完，已跳过：${skipped.map(({ id, label }) => `${label} [${id}]`).join('、')}`);
+  }
   const ids = variants.map(variant => variant.id);
-  const slots = slotTable.assign(ids, reserved);
-  if (!variants.length) return { catalogue, variants: new Map() };
+  if (!variants.length) return { catalogue, variants: new Map(), skipped };
   const models = { ...official };
   for (const variant of variants) models[variant.id] = catalogueEntry(variant, slots[variant.id]);
   const groupedModels = { ...catalogue.groupedModels };
-  for (const group of groups.filter(item => item.efforts.length)) {
-    groupedModels[group.group] = {
-      displayName: group.label,
-      supportedThinkingLevels: group.efforts.map(effort => ({ thinkingSuffix: effort, thinkingDisplayName: title(effort) })),
-    };
+  for (const group of groups) {
+    const efforts = group.variants.filter(variant => variant.effort && Object.hasOwn(slots, variant.id))
+      .map(variant => variant.effort);
+    if (efforts.length) {
+      groupedModels[group.group] = {
+        displayName: group.label,
+        supportedThinkingLevels: efforts.map(effort => ({ thinkingSuffix: effort, thinkingDisplayName: title(effort) })),
+      };
+    }
   }
   // The picker shows only the first group of the Recommended sort, so external models join it.
   const agentModelSorts = (catalogue.agentModelSorts || []).map(sort => {
@@ -138,13 +157,14 @@ function injectCatalogue(catalogue, connections, slotTable) {
   return {
     catalogue: { ...catalogue, models, groupedModels, agentModelSorts },
     variants: new Map(variants.map(variant => [variant.id, variant])),
+    skipped,
   };
 }
 
 function resolveVariant(modelId, connections) {
   if (!modelId?.startsWith(MODEL_PREFIX)) return undefined;
   for (const connection of connections) {
-    const variant = variantsFor(connection).variants.find(item => item.id === modelId);
+    const variant = variantsFor(connection).find(item => item.id === modelId);
     if (variant) return variant;
   }
   return undefined;
@@ -157,5 +177,5 @@ function contextTokensOf(value) {
 }
 
 module.exports = {
-  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, SlotTable, contextTokensOf, injectCatalogue, resolveVariant, variantsFor,
+  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, SlotTable, contextTokensOf, groupsFor, injectCatalogue, resolveVariant, variantsFor,
 };

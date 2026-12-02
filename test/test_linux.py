@@ -177,8 +177,12 @@ class LinuxTest(unittest.TestCase):
         path=Path('/tmp/中文 a% b$[x]')
         entry = desktop_entry(path)
         self.assertIn('%%',entry); self.assertIn(' %u\n',entry)
-        self.assertIn('Actions=Connections;\n\n[Desktop Action Connections]\n', entry)
-        self.assertIn(' --agy-lab-open-connections\n', entry)
+        self.assertIn('Actions=Connections;CloudInventory;ExportErrors;\n', entry)
+        for action, flag in [('Connections', '--agy-lab-open-connections'),
+                             ('CloudInventory', '--agy-lab-show-cloud-inventory'),
+                             ('ExportErrors', '--agy-lab-export-errors')]:
+            self.assertIn(f'[Desktop Action {action}]\n', entry)
+            self.assertIn(f' {flag}\n', entry)
         self.assertIn('MimeType=x-scheme-handler/agy-lab;\n', entry)
         self.assertIn('\\[x\\]',apparmor_profile(path))
         self.assertNotIn('--no-sandbox',entry)

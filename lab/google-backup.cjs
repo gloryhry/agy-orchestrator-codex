@@ -94,4 +94,13 @@ async function verifyBackup(text, index, options = {}) {
   return profile;
 }
 
-module.exports = { preview, verifyBackup };
+async function verifyRenewedGoogleProfile(profile, email, options) {
+  // Check the new access token directly: a rejected token must not trigger a second renewal.
+  const verified = await verifyAccessToken({
+    accessToken: profile.token.access_token, email, idToken: profile.id_token,
+  }, options);
+  return { ...profile, id_token_email: verified.id_token_email,
+    token: { ...profile.token, expiry: verified.token.expiry } };
+}
+
+module.exports = { preview, verifyBackup, verifyRenewedGoogleProfile };

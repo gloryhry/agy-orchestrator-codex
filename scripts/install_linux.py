@@ -13,6 +13,11 @@ import tempfile
 APP_ID = 'com.local.agy-lab'
 DESKTOP = APP_ID + '.desktop'
 STATE = '.agy-lab-install.json'
+DESKTOP_ACTIONS = (
+    ('Connections', '账号与模型连接…', '--agy-lab-open-connections'),
+    ('CloudInventory', '显示云端请求清单', '--agy-lab-show-cloud-inventory'),
+    ('ExportErrors', '导出错误信息…', '--agy-lab-export-errors'),
+)
 
 
 def xdg_path(name, default):
@@ -39,6 +44,14 @@ def desktop_quote(value):
     return '"' + value.replace('\\', '\\\\') + '"'
 
 
+def desktop_actions(command):
+    names = ''.join(f'{action};' for action, _, _ in DESKTOP_ACTIONS)
+    shortcuts = '\n'.join(
+        f'[Desktop Action {action}]\nName={label}\nExec={command} {flag}\n'
+        for action, label, flag in DESKTOP_ACTIONS)
+    return f'Actions={names}\n\n{shortcuts}'
+
+
 def desktop_entry(destination):
     # GLib checks the first Exec token before expanding %%: env keeps paths with
     # percent signs in an argument, where field-code expansion works correctly.
@@ -48,8 +61,7 @@ def desktop_entry(destination):
             f'Exec={command} %u\nIcon={icon}\n'
             f'Terminal=false\nStartupWMClass=agy-lab\nCategories=Development;\n'
             f'MimeType=x-scheme-handler/agy-lab;\nX-AGY-Lab-Owner={APP_ID}\n'
-            'Actions=Connections;\n\n[Desktop Action Connections]\nName=账号与模型连接…\n'
-            f'Exec={command} --agy-lab-open-connections\n')
+            + desktop_actions(command))
 
 
 def apparmor_profile(destination):

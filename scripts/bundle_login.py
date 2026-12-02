@@ -284,36 +284,47 @@ def _patch_macos(binary):
     if version not in MACOS_LAYOUTS:
         raise ValueError(f"unsupported language server version: {version!r}")
     layout = MACOS_LAYOUTS[version]
-
     with binary.open("r+b") as stream:
-        header = stream.read(8)
-        if header != bytes.fromhex("cffaedfe0c000001"):
-            raise ValueError("expected an ARM64 Mach-O language server")
-        stream.seek(layout.cave_offset - 1)
-        if stream.read(49) != bytes(49):
-            raise ValueError("credential storage literal region is not empty")
-        native_literals = (
-            (layout.native_account_offset, b"antigravity", "native credential storage name"),
-            (layout.native_fallback_offset, b".gemini", "native credential fallback directory"),
-            (layout.native_plugin_offset, b"antigravity.plugins", "native plugin storage name"),
-        )
-        for offset, expected, description in native_literals:
-            stream.seek(offset)
-            if stream.read(len(expected)) != expected:
-                raise ValueError(f"unexpected {description}")
-        for load in layout.loads:
-            stream.seek(load.offset)
-            if stream.read(12) != bytes.fromhex(load.expected_hex):
-                raise ValueError(f"unsupported credential storage code at {load.offset:#x}")
+        patch_macos_layout(stream, layout)
 
-        stream.seek(layout.cave_offset)
-        stream.write(STORAGE_LITERALS)
-        targets = _macos_literal_targets(layout)
-        for load in layout.loads:
-            stream.seek(load.offset)
-            stream.write(_load_address(load.offset, targets[load.literal], load.register))
-            if load.length_register is not None:
-                stream.write(struct.pack("<I", 0xD2800100 | load.length_register))
+
+def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
+    """Redirect an ARM64 Go binary's credential storage names to `literals` in the cave.
+
+    `literals` keeps the account (11), fallback directory (8) and plugin (19) names at the
+    offsets of STORAGE_LITERALS so the length operands match.
+    """
+    if [len(part) for part in literals.split(b"\0")] != [11, 8, 19, 0]:
+        raise ValueError("credential storage literals must keep the native name lengths")
+    stream.seek(0)
+    header = stream.read(8)
+    if header != bytes.fromhex("cffaedfe0c000001"):
+        raise ValueError("expected an ARM64 Mach-O language server")
+    stream.seek(layout.cave_offset - 1)
+    if stream.read(49) != bytes(49):
+        raise ValueError("credential storage literal region is not empty")
+    native_literals = (
+        (layout.native_account_offset, b"antigravity", "native credential storage name"),
+        (layout.native_fallback_offset, b".gemini", "native credential fallback directory"),
+        (layout.native_plugin_offset, b"antigravity.plugins", "native plugin storage name"),
+    )
+    for offset, expected, description in native_literals:
+        stream.seek(offset)
+        if stream.read(len(expected)) != expected:
+            raise ValueError(f"unexpected {description}")
+    for load in layout.loads:
+        stream.seek(load.offset)
+        if stream.read(12) != bytes.fromhex(load.expected_hex):
+            raise ValueError(f"unsupported credential storage code at {load.offset:#x}")
+
+    stream.seek(layout.cave_offset)
+    stream.write(literals)
+    targets = _macos_literal_targets(layout)
+    for load in layout.loads:
+        stream.seek(load.offset)
+        stream.write(_load_address(load.offset, targets[load.literal], load.register))
+        if load.length_register is not None:
+            stream.write(struct.pack("<I", 0xD2800100 | load.length_register))
 
 
 def _x64_targets(layout):
@@ -324,7 +335,7 @@ def _x64_targets(layout):
     }
 
 
-def patch_x64_layout(image, layout, empty_byte=0):
+def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
     if image.read_rva(layout.cave_rva - 1, 49) != bytes([empty_byte]) * 49:
         raise ValueError("credential storage literal region is not empty")
     originals = (
@@ -357,7 +368,7 @@ def patch_x64_layout(image, layout, empty_byte=0):
         if expected[patch.immediate_offset:patch.immediate_offset + 4] != struct.pack("<I", 7):
             raise ValueError("internal Windows length patch template does not contain length seven")
 
-    image.write_rva(layout.cave_rva, STORAGE_LITERALS)
+    image.write_rva(layout.cave_rva, literals)
     for patch in layout.loads:
         target = targets[patch.literal]
         displacement = target - (patch.rva + 7)
@@ -403,8 +414,10 @@ def strip_pe_signature(binary_path):
     """Remove a trailing Authenticode certificate and the stale PE checksum."""
     binary = Path(binary_path).resolve()
     dist = (Path(__file__).resolve().parent.parent / "dist").resolve()
-    if not binary.is_relative_to(dist) or binary.name != "language_server.exe":
-        raise ValueError("PE signature cleanup only applies to a dist/ language_server.exe copy")
+    desktop_copy = binary.is_relative_to(dist) and binary.name == "language_server.exe"
+    staged_cli = binary.name == "agy.exe" and binary.parent.name.startswith(".agy-cli-install-")
+    if not desktop_copy and not staged_cli:
+        raise ValueError("PE signature cleanup only applies to a staged CLI or dist/ language_server.exe copy")
     with binary.open("r+b") as stream:
         pe = PE64Image(stream)
         if pe.certificate_directory_offset is None:

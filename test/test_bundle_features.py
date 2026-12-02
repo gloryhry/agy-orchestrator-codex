@@ -24,6 +24,7 @@ class BundleFeaturesTest(unittest.TestCase):
                     (lab / '__pycache__').mkdir()
                     (lab / '__pycache__/cached.pyc').touch()
                     (lab / 'cached.pyc').touch()
+                    (lab / 'cli-runtime.cjs').write_text('standalone CLI only')
                     for name in ('patch_main', 'patch_paths', 'patch_language_server', 'patch_wsl', 'patch_menu', 'patch_updater'):
                         contexts.enter_context(patch('bundle_base.' + name))
                     contexts.enter_context(patch('bundle_ssh.patch_ssh'))
@@ -37,6 +38,7 @@ class BundleFeaturesTest(unittest.TestCase):
                         self.assertEqual(json.loads(config.read_text()), client)
                     self.assertFalse((bundled / '__pycache__').exists())
                     self.assertFalse((bundled / 'cached.pyc').exists())
+                    self.assertFalse((bundled / 'cli-runtime.cjs').exists())
 
     def test_basic_excludes_optional_startup_code_and_local_zh_builds_still_work(self):
         for chinese, panel in [(False, False), (True, False), (True, True)]:

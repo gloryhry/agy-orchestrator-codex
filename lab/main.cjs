@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog } = require('electron');
 const { createDesktopAction } = require('./linux-desktop.cjs');
 const { secureStorageAvailable } = require('./credential-storage.cjs');
+const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
 if (process.platform === 'linux') {
   app.setDesktopName('com.local.agy-lab.desktop');
@@ -29,19 +30,21 @@ app.once('ready', () => {
 });
 // Optional build features are initialized here before the language server starts.
 const connections = require('./connections.cjs');
-const { generate } = require('./provider.cjs');
+const { probeChat } = require('./chat-probe.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath } = require('./cloud-proxy.cjs');
-const { exportModelDiagnostics } = require('./model-diagnostics.cjs');
+const { inventoryPath, skippedModelLabels } = require('./cloud-desktop.cjs');
+const showErrorExport = require('./error-export.cjs').installErrorExport();
 
 const settingsFile = path.join(__dirname, 'connections.html');
 let settingsWindow;
 let pendingTest;
 let pendingSignIn;
 const siwc = require('./siwc.cjs');
-const accounts = require('./siwc-accounts.cjs');
+const accounts = require('./siwc-desktop.cjs');
 const google = require('./google-accounts.cjs');
+require('./google-native-refresh.cjs').clearPreviousRenewal(app.getPath('userData'));
 const googleBackup = require('./google-backup.cjs');
+const googleOAuth = require('./google-oauth.cjs');
 let pendingRestore;
 let discovery;
 
@@ -85,11 +88,15 @@ function googleEmail(email) {
   if (typeof email !== 'string') throw new Error('该 Google 账号已移除。');
   return email;
 }
-register('google-accounts', google.list);
+register('google-accounts', async () => ({ ...await google.list(), importAvailable: googleOAuth.isConfigured() }));
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
-register('google-backup-preview', googleBackup.preview);
+register('google-backup-preview', text => {
+  if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
+  return googleBackup.preview(text);
+});
 register('google-backup-import', async (text, indexes) => {
+  if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
   if (pendingRestore) throw new Error('正在导入 Google 账号。');
   if (!Array.isArray(indexes) || !indexes.length || !indexes.every(Number.isInteger)) {
     throw new Error('请选择要导入的账号。');
@@ -110,13 +117,15 @@ register('google-backup-import', async (text, indexes) => {
         results.push({ index, error: error.message });
       }
     }
-    return { ...await google.list(), results };
+    return { ...await google.list(), importAvailable: true, results };
   } finally { pendingRestore = undefined; }
 });
 register('google-remove', email => google.remove(googleEmail(email)));
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(secureStorageAvailable(safeStorage), app.getPath('userData')) : undefined);
-register('list', connections.describeConnections);
+register('list', () => connections.describeConnections().map(row => ({
+  ...row, skippedModels: skippedModelLabels(row.id),
+})));
 register('discover', async input => {
   discovery?.abort();
   const controller = new AbortController();
@@ -134,13 +143,13 @@ register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
+register('set-fast-mode', connections.setFastMode);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: historyMode }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();
   pendingTest = controller;
-  let text = '';
   try {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]);
     const connection = await connections.resolveConnection(id, signal);
@@ -148,18 +157,11 @@ register('test', async (id, mode) => {
       const result = await probeTools(connection, signal);
       return (result.ok ? '工具测试通过。' : '工具测试未通过。') + result.message;
     }
-    await generate({
-      connection,
-      request: { contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }] },
-      signal,
-      onChunk: chunk => {
-        for (const part of chunk.candidates?.[0]?.content?.parts || []) {
-          if (part.text && !part.thought) text += part.text;
-        }
-      },
-    });
-    if (!text.trim()) throw new Error('服务没有返回文本。');
-    return text.trim().slice(0, 200);
+    if (mode === 'fast') {
+      if (connection.authType !== 'siwc' || !connection.fastMode) throw new Error('请先为这个订阅模型勾选「同时提供 Fast 版」。');
+      return await probeChat(connection, signal, { serviceTier: 'fast' });
+    }
+    return await probeChat(connection, signal);
   } finally {
     pendingTest = undefined;
   }
@@ -180,6 +182,7 @@ function openConnections() {
       sandbox: true, nodeIntegration: false, contextIsolation: true,
     },
   });
+  require('../hubWindows').registerAuxWindow(settingsWindow);
   if (process.platform === 'win32' || process.platform === 'linux') settingsWindow.setMenu(null);
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.webContents.on('will-navigate', event => event.preventDefault());
@@ -199,18 +202,14 @@ function showCloudInventory() {
   else void shell.openPath(path.dirname(file));
 }
 
-function showModelDiagnostics() {
-  exportModelDiagnostics().then(file => shell.showItemInFolder(file), error => {
-    require('electron').dialog.showErrorBox('无法导出模型诊断', error.message);
-  });
-}
+const menuHandlers = {
+  Connections: openConnections,
+  CloudInventory: showCloudInventory,
+  ExportErrors: showErrorExport,
+};
 
 function labMenuItems() {
-  return [
-    { id: 'agy-lab-connections', label: '账号与模型连接…', click: openConnections },
-    { id: 'agy-lab-cloud-inventory', label: '显示云端请求清单', click: showCloudInventory },
-    { id: 'agy-lab-model-diagnostics', label: '导出模型诊断', click: showModelDiagnostics },
-  ];
+  return menuActions.map(({ actionId, menuId, label }) => ({ id: menuId, label, click: menuHandlers[actionId] }));
 }
 
 function addModelMenu(menu) {
@@ -227,5 +226,5 @@ function addTrayMenu(insertTrayMenuItem) {
   labMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
 }
 
-const linuxDesktopAction = createDesktopAction(openConnections);
+const linuxDesktopAction = createDesktopAction(menuHandlers);
 module.exports = { addModelMenu, addTrayMenu, linuxDesktopAction };

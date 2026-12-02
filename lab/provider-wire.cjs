@@ -1,5 +1,8 @@
 'use strict';
 
+const { setTimeout: sleep } = require('node:timers/promises');
+const { withProviderDetails } = require('./model-provider-error.cjs');
+
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
 // URL parsing has already rewritten every IPv4 spelling as dotted decimal.
@@ -28,14 +31,38 @@ function normalizeBaseUrl(baseUrl) {
 const INTEGER_KEYWORDS = new Set([
   'minItems', 'maxItems', 'minLength', 'maxLength', 'minProperties', 'maxProperties',
 ]);
+const SUBSCHEMA_KEYS = new Set([
+  'items', 'additionalProperties', 'additionalItems', 'unevaluatedProperties', 'unevaluatedItems',
+  'contains', 'not', 'if', 'then', 'else', 'propertyNames', 'contentSchema',
+]);
+const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
+const SUBSCHEMA_MAP_KEYS = new Set([
+  'properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies',
+]);
 
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object') return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+// 仅转换 Gemini Schema 结构关键字，跳过 const/enum/default 等业务数据节点且保持属性名原样。
 function schemaForOpenAI(schema) {
-  if (Array.isArray(schema)) return schema.map(schemaForOpenAI);
-  if (!schema || typeof schema !== 'object') return schema;
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
   return Object.fromEntries(Object.entries(schema).map(([key, value]) => {
     if (key === 'type' && typeof value === 'string') return [key, value.toLowerCase()];
+    if (key === 'type' && Array.isArray(value)) {
+      return [key, value.map((type) => typeof type === 'string' ? type.toLowerCase() : type)];
+    }
     if (INTEGER_KEYWORDS.has(key) && typeof value === 'string' && /^\d+$/.test(value)) return [key, Number(value)];
-    return [key, schemaForOpenAI(value)];
+    if ((key === 'items' || SUBSCHEMA_ARRAY_KEYS.has(key)) && Array.isArray(value)) {
+      return [key, value.map(schemaForOpenAI)];
+    }
+    if (SUBSCHEMA_KEYS.has(key)) return [key, schemaForOpenAI(value)];
+    if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainObject(value)) {
+      return [key, Object.fromEntries(Object.entries(value).map(([name, subschema]) => [name, schemaForOpenAI(subschema)]))];
+    }
+    return [key, value];
   }));
 }
 
@@ -114,11 +141,15 @@ function messagesFor(request) {
           pendingCalls.push({ id: callId, name });
         } else if (part.thought && typeof part.text === 'string') {
           thought.push(part.text);
+        } else if ((part.thought || typeof part.thoughtSignature === 'string') &&
+                   Object.keys(part).every(key => key === 'thought' || key === 'thoughtSignature')) {
+          // Gemini may emit a redacted thought or standalone thoughtSignature part without text.
         } else {
           text.push(...contentParts([part]));
         }
       }
       const content = compactContent(text);
+      if (!content && !calls.length && !thought.length) continue;
       const message = { role: 'assistant', content: content || null };
       if (thought.length) message.reasoning_content = thought.join('');
       if (calls.length) message.tool_calls = calls;
@@ -145,8 +176,9 @@ function toolsFor(request) {
         function: {
           name: declaration.name,
           ...(declaration.description ? { description: declaration.description } : {}),
-          parameters: schemaForOpenAI(
-            declaration.parametersJsonSchema ?? declaration.parameters ?? { type: 'object', properties: {} },
+          // 标准 JSON Schema 优先原样保留，仅对 Gemini 旧版 parameters 执行兼容转换。
+          parameters: declaration.parametersJsonSchema ?? (
+            declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
           ),
         },
       });
@@ -183,7 +215,7 @@ async function* sseData(body) {
   }
 }
 
-const CONNECT_RETRIES = 3;
+const CONNECT_RETRIES = 5;
 const CONNECT_RETRY_DELAY_MS = 1000;
 
 // The network error under undici's generic "fetch failed", e.g. "ECONNRESET: other side closed".
@@ -194,9 +226,7 @@ function networkCause(error) {
   return [code, cause.message].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index).join(': ');
 }
 
-// Sends a streaming request. A failure before any response arrives means the provider produced
-// nothing, so it is retried up to three times with doubling delays; once a response exists,
-// failures are never repeated here.
+// Retry connection failures with doubling delays only until the first HTTP response arrives.
 async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -210,23 +240,65 @@ async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETR
         throw new Error(`${error.message}${cause ? ` (${cause})` : ''}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
       }
       console.error(`[agy-lab] Model request failed before a response${cause ? ` (${cause})` : ''}; retry ${attempt}/${CONNECT_RETRIES}.`);
-      await new Promise(resolve => setTimeout(resolve, delay * 2 ** (attempt - 1)));
-      if (init.signal?.aborted) throw error;
+      await sleep(delay * 2 ** (attempt - 1), undefined, { signal: init.signal });
     }
   }
 }
 
-// Builds an error that keeps the provider's own explanation, which is needed to act on it.
-async function httpError(response) {
-  let detail = '';
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+
+async function shortErrorBody(body) {
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks = [];
+  let bytes = 0;
   try {
-    const body = await response.text();
-    const parsed = JSON.parse(body);
-    detail = parsed.error?.message || parsed.message || '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, bytes).toString('utf8').trim();
+      bytes += value.byteLength;
+      if (bytes > MAX_ERROR_BODY_BYTES) {
+        await reader.cancel();
+        return '';
+      }
+      chunks.push(value);
+    }
   } catch {
-    // A body that is not JSON carries no usable explanation.
+    // A failed error-body read still leaves the HTTP status and request ID.
+    return '';
+  } finally {
+    reader.releaseLock();
   }
-  return new Error(`Model provider returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ''}`);
+}
+
+function plainTextProblem(value) {
+  const message = value.trim();
+  return message && !'<{['.includes(message[0]) ? { message } : undefined;
+}
+
+async function readHttpProblem(response) {
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  if (contentType === 'text/html' || contentType === 'application/xhtml+xml') {
+    await response.body?.cancel().catch(() => {});
+    return undefined;
+  }
+  const text = await shortErrorBody(response.body);
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return contentType === 'text/plain' ? plainTextProblem(text) : undefined;
+  }
+}
+
+// Keeps a bounded provider explanation and selected fields, regardless of response framing.
+async function httpError(response, apiKey, formatError) {
+  const body = await readHttpProblem(response);
+  const error = formatError
+    ? formatError(body, response.status)
+    : new Error(`Model provider returned HTTP ${response.status}`);
+  const problem = typeof body === 'string' ? plainTextProblem(body) : body;
+  return withProviderDetails(error, response, problem, apiKey);
 }
 
 const XAI_ORIGIN = 'https://api.x.ai';

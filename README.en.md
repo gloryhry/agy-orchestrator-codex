@@ -2,11 +2,15 @@
 
 [简体中文](README.md) | English
 
-A local experimental copy of Antigravity for macOS (Apple Silicon and Intel), Windows x64, and Linux x64 (Ubuntu 22.04, 24.04, and 26.04). It supports third-party models in the native model picker and Orchestrator, as well as manual switching between saved Google and ChatGPT accounts. Windows builds optionally support WSL workspaces (experimental). Lab uses a separate app identifier (`com.local.agy-lab`), data directory, credential store, and `agy-lab://` sign-in callback. Conversation history can optionally be shared with the original app.
+AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` terminal command. The desktop app runs on macOS (Apple Silicon and Intel), Windows x64, and Linux x64 (Ubuntu 22.04, 24.04, and 26.04). You can use third-party models in the native model picker and Orchestrator, and switch between saved Google and ChatGPT accounts. The desktop app has its own identifier (`com.local.agy-lab`), data directory, and `agy-lab://` sign-in callback. The CLI keeps its own model configuration, credentials, and sessions.
+
+> **Third-party models added in Lab are unavailable in Antigravity cloud sessions.** [Remote Agents](https://antigravity.google/docs/remote-agents/) run on Google's servers and cannot access the model connections on your computer.
 
 > **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. The repository provides source code, local build scripts, and experimental installers built by GitHub Actions. Bundled components remain subject to their respective licenses. You can also build your own copy using an Antigravity package you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility.
 
 ## Installers and releases
+
+[Download this fork’s native installers](https://github.com/gloryhry/agy-orchestrator-codex/releases/latest)
 
 Each release includes a basic and an enhanced package for Windows x64, Ubuntu amd64, and macOS Apple Silicon. Both editions use the same installation and profile paths. The enhanced edition bundles the Chinese UI and the Context & Speed panel. Intel Macs are supported by the local builder.
 
@@ -20,6 +24,56 @@ Run the Windows installer for your user account, install the Linux package with 
 
 The **Native release** workflow uses Antigravity 2.36.0, Electron 44.9.1, and NSIS 3.13. It builds and verifies all six packages before publishing a release from a version tag. Manual workflow runs retain the packages as Actions artifacts. See the [release workflow details](README.md#构建与发布流程).
 
+## Upstream source installers
+
+| Installer | When to choose it |
+| --- | --- |
+| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For everyday use. With Antigravity 2.36.0, it supports SSH hosts and, on Windows, experimental WSL workspaces. |
+| [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
+| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
+| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
+
+[Desktop setup](#one-click-standalone-installation) · [CLI setup and usage](#standalone-terminal-command-agy-lab)
+
+## Standalone terminal command: agy-lab
+
+Start with [Google's official `agy 1.5.16`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16), Python 3.9+, and Node.js 22+. Extract the entire CLI installer ZIP from the table above. In the folder containing `INSTALL-CLI.txt`, run:
+
+| System | Install command |
+| --- | --- |
+| macOS / Linux | `python3 scripts/install_cli.py` |
+| Windows | `py -3 scripts/install_cli.py` |
+
+Run `agy-lab init` to create a sample configuration and print its path. If your shell cannot find `agy-lab`, use the full path printed by the installer. The default `local` mode uses Lab models and needs no Google sign-in.
+
+Open the `connections.json` path printed by `init`. Set the provider's `baseUrl` and `model`, and put the **name** of your API key environment variable in `apiKeyEnv`. Omit that field for a keyless local service. Each connection has its own ID and can specify `wireApi` (`chat` or `responses`), `contextTokens` and `effortOverride`. The CLI stores its configuration, conversations and tool state under `~/.agy-lab-cli/`. Override the directory with `AGY_LAB_CLI_HOME`.
+
+```sh
+agy-lab models
+agy-lab --model MODEL_ID
+agy-lab --continue --model MODEL_ID -p "Continue the previous task"
+```
+
+**Portable install:** Pass `--output <empty-directory>` to the installer, then run `agy-lab` (`agy-lab.cmd` on Windows) from that directory. You can move it to another machine on the same platform with Node.js 22+. Use `--source <executable>` if the official `agy` is not on your PATH. You can also supply the official Windows x64 or glibc-based Linux x64 executable to build a portable copy for that platform on another machine.
+
+`agy-lab discover <connection ID>` lists the provider's models and reasoning levels; add `--add <model>...` to save new connections with the same address and key. `agy-lab models --refresh` updates reasoning levels of saved connections and fills in context sizes that are not set.
+
+Both modes use a per-conversation cache routing ID and reuse it when you resume. For third-party models outside a ChatGPT subscription, the CLI uses the same prompt handling as the desktop: after a skill, plugin or rule changes, two consecutive requests with the same new instructions establish a new cacheable prefix. You can keep working in the same terminal. Multiple terminals can share a configuration directory and resume their own tool calls with the saved reasoning state.
+
+ChatGPT subscription: `agy-lab chatgpt login` authorizes in the browser (repeat it to add more accounts), `agy-lab chatgpt` lists accounts, `use <number>` switches and `logout <number>` removes one. Then run `agy-lab discover chatgpt --add <model>`, or add `{"id": "...", "auth": "chatgpt", "model": "..."}` by hand. Credentials are stored encrypted in the configuration directory with the key in the system keychain (macOS Keychain, Windows DPAPI, Linux Secret Service via `secret-tool`), separate from desktop Lab's accounts.
+
+**Fast subscription models:** Run `agy-lab fast <model ID> on` to add Fast as a separate choice for that connection. New CLI sessions offer both Standard and Fast with the same reasoning levels. For example, a connection named `luna` can list both `agy-ext-luna-high` and `agy-ext-luna-fast-high` in `agy-lab models`; pass either ID to `--model`. Only Fast requests ask for acceleration and can consume more allowance. Both choices work in `local` and `google` modes. In `google` mode the Orchestrator planner and executor can each choose their own speed. Use `off` to hide Fast, omit the last argument to view the setting, or use `test` to send a one-off Fast request and see the tier actually served.
+
+Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Lab models are also added to the native Orchestrator planner and executor candidates; planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
+
+**Export the CLI cloud request inventory:** Run `agy-lab requests` in another terminal to save the most recently updated run as a JSON file in the current directory. The command prints its path and works in both `local` and `google` modes. Use `agy-lab requests --list` to see run IDs and modes, `agy-lab requests ID` to export one run, or `agy-lab requests --all --output requests.json` to export all retained runs to a new file.
+
+Each run includes request paths, models, CLI response statuses, cache statistics and recorded external calls. `local` records requests through its local model service; `google` records traffic through its split proxy. Reports include model and tool names. Conversation files, configuration and credentials are excluded. `request-inventories/` keeps active runs and the ten most recently finished runs with requests. Earlier Google inventories can also be exported. Local recording starts with the first CLI run after the update.
+
+**Export CLI conversation errors:** Run `agy-lab errors` in your shell to save a redacted text report for the most recent conversation with an error, including its child conversations. The command prints the file’s path in the current directory. Use `agy-lab errors --list` to find conversation IDs, `agy-lab errors ID` to export one conversation, or `agy-lab errors --all --output errors.txt` to export all to a new file. Both modes read the CLI’s saved conversations, covering up to 500 errors from the past seven days. Export uses Node’s built-in [SQLite module](https://nodejs.org/download/release/v22.23.0/docs/api/sqlite.html) (22.13 or later on the 22.x line).
+
+**Control the current CLI session from a phone or browser:** In `google` mode, sign in and run `agy-lab --remote-control`. Add `--model MODEL_ID` to select a third-party model. Open the printed link with the same Google account and select the computer running Lab. Keep the computer online and its terminal open; enter `/remote-control off` to disconnect and keep working locally. The browser's **Remote Conversations** entry opens Google-hosted sessions, where models added in Lab are unavailable. The `agy-lab` CLI does not accept the cloud `--remote-agent` flag. [Official Remote Control guide](https://antigravity.google/docs/remote-control/)
+
 ## Connecting Third-Party Models
 
 > Note: Lab's built-in menus and Connections window are currently labeled in Chinese; original UI labels are noted below alongside English translations.
@@ -29,6 +83,8 @@ The **Native release** workflow uses Antigravity 2.36.0, Electron 44.9.1, and NS
    - **API Key**: Enter the base URL and API key of an OpenAI-compatible service and click **Fetch Models** (*获取模型*). The endpoint URL must use HTTPS; unencrypted HTTP is accepted only for localhost and private network addresses (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`, IPv6 `fc00::/7` and `fe80::/10`, plus single-label hostnames and `.local`, `.internal`, `.home.arpa` domains), in which case keys and conversations are transmitted in plaintext over the local network. Existing connections can reuse saved credentials from the list. A service's catalog may include non-chat models; use **Test Tools** (*测试工具*) to check tool-calling compatibility. Connections use Chat Completions (`/chat/completions`) by default; if the provider supports it, switch the request format to Responses (`/responses`) in the list, effective from the next request. Official OpenAI and ChatGPT subscription connections pick the format automatically and have no such option.
    - **ChatGPT Subscription (Experimental)**: Click **Sign in with ChatGPT**, finish authorization in your browser and allow subscription sharing, then click **Fetch Subscription Models** (*获取订阅模型*). Availability depends on account eligibility, authorization, and server-side support; this connection uses shared subscription quota and does not automatically fall back to API billing when limits are reached.
 3. Select models and click **Add Selected Models** (*添加所选模型*), then restart Lab. Adding or removing connections requires a restart to refresh the model list. Added models and their reasoning levels appear in the native model picker and in the role lists under **Settings → Models → Orchestrator Settings**.
+
+Under **Added Models**, check **Also offer Fast** (*同时提供 Fast 版*) for a ChatGPT subscription connection and restart Lab. The model picker and both Orchestrator role lists then offer the original model and a second family labeled **Fast**. Existing selections stay on Standard. For example, the planner can use Standard High while the executor uses Fast High on the same connection. Uncheck the option and restart to hide the Fast family. **Test Chat** (*测试对话*) uses Standard. **Test Fast** (*测试 Fast*) requests acceleration and shows the tier actually served: `fast` or `priority` means Fast, and `default` means Standard.
 
 Reasoning levels are determined in this order: levels you manually checked via **Reasoning** (*推理*) under **Added Models** (*已添加的模型*) → levels reported by the service in its model list → built-in levels recognized by model name (GPT / o-series, GLM 5.2+, DeepSeek V4, Kimi K3, Qwen4-Max / Qwen3.8, Doubao Seed 2.1, MiniMax M3.1 Flash, Grok 4.5+, Gemini 2.5+). When a level is selected, Lab sends `reasoning_effort` in requests; unchecking all levels offers only the bare model without that parameter, which is useful for services that reject it. Changes take effect after restarting Lab, and **Reset to Auto** (*恢复自动识别*) reverts manual selections.
 
@@ -40,8 +96,9 @@ Third-party models can be alternated with official models in the same session, a
 - Third-party tool calls are written to the session with placeholder signatures, while provider reasoning state is retained locally by Lab for subsequent requests to the same provider. Except for the ChatGPT subscription, Lab keeps the cacheable prefix of the tool list and system prompt stable. A small change to plugins, Skills or rules is first sent after the history. When the same connection and session see the new prompt twice in a row, Lab adopts it as the opening prompt so subsequent turns can reuse the growing history without restarting. Official OpenAI Responses requests limit the callable tools with `allowed_tools`; for other providers a note names the tools unavailable at this step and moves to the opening instructions when the restriction persists, and if the model still calls one, Lab answers with an error result and lets the model continue instead of passing the call to Antigravity. Third-party Chat Completions requests ask for streamed usage, and DeepSeek's cache-hit field is recognised; xAI connections send `x-grok-conv-id` per conversation so its calls reach the same cache server where possible. Cache hits are not guaranteed.
 
   > **Note**: Basic prompt-cache optimizations are in place for third-party APIs, but actual cache hits have not been tested yet. If you run into cache problems, please report them in an Issue. Thanks.
-- If an external request fails with a network error before receiving an HTTP response (such as a connection reset or DNS lookup failure), it retries up to 3 times (at 1, 2, and 4 second intervals). Deterministic errors such as refused redirects are not retried, nor are error HTTP statuses, failures after the response has started, or user cancellations. The final error shows the model, provider, and available failure details (such as the network error code), without automatically switching to another model.
-- **Show Cloud Request Inventory** (*显示云端请求清单*) displays request paths, status codes, and request structure statistics; the inventory does not log headers, tokens, conversation bodies, or file contents. **Export Model Diagnostics** (*导出模型诊断*) exports the model list passed from the language server to the UI. Inspect diagnostic files for model names, tool names, and other environment details before sharing them.
+- If an external request fails with a network error before receiving an HTTP response (such as a connection reset or DNS lookup failure), it retries up to 5 times (after 1, 2, 4, 8, and 16 seconds). Deterministic errors such as refused redirects are not retried, nor are error HTTP statuses, failures after the response has started, or user cancellations. The final error shows the model, provider, and available failure details (such as the network error code), without automatically switching to another model.
+- **Show Cloud Request Inventory** (*显示云端请求清单*) displays request paths, status codes, and request structure statistics; the inventory does not log headers, tokens, conversation bodies, or file contents. Inspect the inventory for model names, tool names, and other environment details before sharing it.
+- **Export Error Information…** (*导出错误信息…*) saves a text report for the current conversation, another conversation ID, or all conversations. It includes failures from official models, ChatGPT subscriptions, and third-party APIs, with the cause, status code, and request ID when available. Subagent errors are grouped under the main conversation. Lab keeps up to 500 redacted failures on this device for seven days and prunes them at startup and hourly. After an SSH reconnect, Lab can recover recent conversations that still report a failure.
 
 Electron `safeStorage` encrypts API keys, ChatGPT OAuth credentials, and saved Google account copies in Lab's user data directory. macOS uses Keychain, Windows uses DPAPI, and Linux requires an available GNOME Keyring or KWallet backend. The **Accounts & Model Connections…** window explains how to enable a keyring if one is unavailable. See [SECURITY.md](SECURITY.md) for details and vulnerability reporting.
 
@@ -54,10 +111,10 @@ Both Google and ChatGPT allow keeping multiple accounts signed in, with one "cur
 - **Remember account**: After signing in through the main window, the account appears under **Google Accounts** (*Google 账号*) marked as current.
 - **Add**: Click **Add Google Account** (*添加 Google 账号*); the main window becomes signed out (with the previous account saved), allowing you to sign in to another account in the main window.
 - **Import RT / JSON** (*导入 RT / JSON…*): Paste a bare refresh token, a Cockpit-style email-and-RT record, or a complete personal Antigravity backup, or select a file. If a file contains multiple accounts, select each one individually. Complete backups are checked with Google using their `access_token`; for a bare RT or an expired access token, Lab renews it with the same grant's RT and checks the email, client, `aicode` permission, and expiry. An email in the file is only a cross-check. Importing encrypts and saves the account without switching; click **Switch** to use it. Missing or expiring target credentials are renewed first, and a failed renewal leaves the current account signed in.
-- **Switch**: Click **Switch** (*切换*) on the target account's row. The language server restarts, and the main window reloads into that account. Local conversation history is shared across all accounts.
+- **Switch**: Click **Switch** (*切换*) on the target account's row. Standard and Lite can both renew saved sign-ins. When the target sign-in has expired or is about to expire, Lab verifies it separately with Google before restarting the main language server and switching accounts. Local conversation history is shared across all accounts.
 - **Remove**: Forgets the account locally only; it does not revoke Google authorization.
 
-**Distribution configuration**: When building from source, place the Google **installed** client JSON authorized for desktop redistribution at `build/source/google-oauth-client.json`, or point `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to it. It must match the client that issued the RT and the client used for native renewal. The build writes the configuration into the Lab copy, and `python3 scripts/package_installer.py` includes it in the installer. Builds without it can still use **Add Google Account** for native sign-in, but cannot import RTs.
+**Distribution configuration**: RT / JSON import is optional and disabled in default builds. To enable it, place the Google **installed** client JSON authorized for desktop redistribution at `build/source/google-oauth-client.json`, or point `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to it. It must match the client that issued the RT and the client used for native renewal. The build writes the configuration into the Lab copy; without it the interface hides **Import RT / JSON** and only **Add Google Account** native sign-in is available. `python3 scripts/package_installer.py` builds a package without import support unless `--google-import` is passed.
 
 Do not use the main window's built-in sign-out button when switching accounts: it causes Google to invalidate that account's credentials, preventing you from switching back to it later.
 
@@ -88,13 +145,20 @@ In **Accounts & Model Connections → Conversation History and Projects** (*账�
 
 ## One-click standalone installation
 
-Install a supported official Antigravity version first. Extract the entire project ZIP to a writable folder. On macOS, double-click **Install.command**; on Windows x64, double-click **Install.cmd**. On Linux x64, run `sh Install.command` from the extracted folder. The installer identifies the original app, obtains and verifies the build materials, and builds a separate **Antigravity Lab** on your computer.
+Start with a supported official Antigravity version. Extract the entire desktop installer ZIP to a writable folder. On macOS, double-click **Install.command**; on Windows x64, double-click **Install.cmd**. On Linux x64, run `sh Install.command` from the extracted folder. The installer identifies the original app, obtains and verifies the build materials, and builds a separate **Antigravity Lab** on your computer.
 
-The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. Existing destinations are preserved. Use `--install-dir` for a different parent or `--source` to locate a custom Antigravity installation.
+The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. When upgrading, the installer keeps your existing Lab app. To install the new version alongside it, choose another parent directory when prompted or pass `--install-dir`. Use `--source` to locate a custom Antigravity installation.
 
-The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. Optional `--zh` and `--linux-server` builds are described below.
+The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. All three desktop installers ask whether to enable the Chinese UI. Press Enter to keep English; non-interactive installs also default to English. Use `--zh` to point at your own translation checkout or `--no-zh` to turn it off. See [Local Build](#local-build) for supported versions and SSH setup.
 
-To package the installer, run `python3 scripts/package_installer.py` from the repository root. It creates `dist/Antigravity-Lab-Installer.zip` from the current commit and includes the RT import configuration from `build/source/google-oauth-client.json`.
+To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
+
+```sh
+python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/installers/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/installers/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-Lab-CLI-Installer.zip
+```
 
 ## Local Build
 
@@ -163,6 +227,8 @@ The build checks the original ASAR, unpacked resource tree, language server, and
 
 The Linux installer supplies an AppArmor profile bound to the Lab executable for systems that restrict Chromium's user namespaces. The DEB installs the profile on hosts with AppArmor ABI4. Google account management requires the keyring and Python bindings listed above. See the Chinese README's Linux section for dependency and setup details.
 
+The user installer or DEB package manages the Linux desktop entry, including Accounts & Model Connections, Show Cloud Request Inventory, and Export Error Information. Re-run the directory installer after moving a directory build.
+
 ### SSH Remote Hosts (Experimental)
 
 **Not yet verified against a real host or a real account.** Lab rewrites the original app's built-in SSH remote support: the host runs Lab's patched language server in Lab's own directories, fully isolated from the original app.
@@ -175,7 +241,7 @@ macOS and Windows builds need the official Linux x64 language server (shared wit
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
 ```
 
-If you don't need SSH, add `--no-ssh` (all three platforms): every SSH connection (new, `--ssh-host` on the command line, restored windows, automatic reconnects) is refused at the first step with an explanation; no forward is opened and no token is created. The SSH entry in the UI comes from the language server's built-in UI and still shows. On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. macOS and Windows builds without `--linux-server` (and without `--no-ssh`) fail when connecting, at the step that uploads the language server.
+The `Antigravity-Lab-Installer.zip` and `Google-Import.zip` one-click packages embed this language server: on macOS / Windows, installing Antigravity 2.36.0 enables SSH automatically with no separate `--linux-server`; other original versions do not match the embedded server and are treated as if it were absent. `Antigravity-Lab-Installer-Lite.zip` is the slim build: it embeds no language server and installs are built without SSH support (about 3 MB, all other features the same). To build any package without SSH, pass `--no-ssh` during installation (all three platforms): every SSH connection (new, `--ssh-host` on the command line, restored windows, automatic reconnects) is refused at the first step with an explanation; no forward is opened and no token is created. The SSH entry in the UI comes from the language server's built-in UI and still shows. On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. Manual builds without `--linux-server` (and without `--no-ssh`) fail when connecting, at the step that uploads the language server.
 
 #### Host Requirements
 
@@ -189,7 +255,7 @@ If you don't need SSH, add `--no-ssh` (all three platforms): every SSH connectio
 - **Third-party models depend on this computer**: once third-party connections are configured, all of the host's model requests (Google's included) go through the forward to this computer. After you disconnect, agents still running on the host cannot call any model; in the original app they keep working. Without third-party connections the host talks to Google directly, as in the original app.
 - **No per-host opt-out**: as long as Lab has third-party connections, every SSH host uses the forward.
 - **A remote server that is already running keeps its route**: a server started before you added third-party connections still talks to Google directly; use Stop Server in the remote window, then reconnect.
-- **Aliases for an older running server**: a server started before this update has no forward marker, so Lab warns that it cannot confirm the forward. Connecting using the original address saves its effective configuration; aliases with the same configuration can then use the forward. You can also stop the remote server and reconnect. Servers started after the update can identify this computer's forward.
+- **Connecting to an older server by alias**: if the server has no forwarding marker, Lab warns that it cannot confirm the forward. Connect once using the original address so aliases with the same configuration can reuse the forward, or stop the remote server and reconnect.
 - **When the port is taken**: if a session from before sleep still holds the port, the server started this time uses Google models only; restart the remote server once the old session is gone. If another user's process holds it, Lab gives the host a new port and token and tells you; a remote server still running cannot call any model until it restarts.
 - **Effect on commands the agents run on the host**: they inherit the uppercase `HTTP_PROXY`. curl, wget and apt ignore the uppercase variable and are unaffected; Go and Python tools fetching external plain `http://` URLs are refused (`https://` and local addresses are unaffected), so run such commands without `HTTP_PROXY`. These commands can also read the token; they already run as you.
 - **Other**: the development variables `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` have no effect in Lab. Remote windows may not show the Chinese UI. The usage plugin cannot read data on the host.
@@ -209,7 +275,7 @@ git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-z
 python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
 ```
 
-The build runs the localization project's UI compatibility check first and stops if it fails; after a new version of Antigravity is released, wait until `antigravity-zh` supports that version before building with the Chinese UI. The translation script runs only after the main UI document is ready, opens no debugging ports, and does not affect built-in browser tabs.
+The one-click installer embeds the localization project's `src/`, `runtime/`, and `locales/` in the ZIP and asks whether to enable Chinese at install time; no checkout is needed. Pass `--zh /path/to/antigravity-zh` to use your own checkout instead, or `--no-zh` to turn Chinese off. The build runs the localization project's UI compatibility check first and stops if it fails; after a new version of Antigravity is released, wait until `antigravity-zh` supports that version before building with the Chinese UI. The translation script runs only after the main UI document is ready, opens no debugging ports, and does not affect built-in browser tabs.
 
 ### Optional: Context & Usage Panel
 

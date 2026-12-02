@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { Readable } = require('node:stream');
+const { createGzip } = require('node:zlib');
 const { expectProbe, startCloudProxy } = require('../lab/cloud-proxy.cjs');
 
 async function listen(server) {
@@ -13,7 +15,7 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function fixture(context, handler) {
+async function fixture(context, handler, external) {
   const received = [];
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
@@ -24,7 +26,7 @@ async function fixture(context, handler) {
   const origin = await listen(upstream);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-proxy-test-'));
   const inventoryFile = path.join(directory, 'inventory.json');
-  const proxy = await startCloudProxy({ upstream: origin + '/', inventoryFile });
+  const proxy = await startCloudProxy({ upstream: origin + '/', inventoryFile, external });
   context.after(async () => {
     await proxy.close();
     upstream.closeAllConnections();
@@ -144,4 +146,33 @@ test('never forwards to a host named in the request line', async context => {
     assert.equal(status, 400);
   }
   assert.equal(received.length, 0);
+});
+
+test('rejects oversized catalogue and compressed experiment responses before rewriting', async context => {
+  const cataloguePath = '/v1internal:fetchAvailableModels';
+  const experimentsPath = '/v1internal:listExperiments';
+  function* largeDocument() {
+    const padding = Buffer.alloc(1024 * 1024, 0x20);
+    for (let i = 0; i < 64; i++) yield padding;
+    yield Buffer.from('{}');
+  }
+  const rewrite = context.mock.fn(document => document);
+  const { proxy } = await fixture(context, (request, response) => {
+    response.setHeader('content-type', 'application/json');
+    const body = Readable.from(largeDocument());
+    if (request.url === experimentsPath) {
+      response.setHeader('content-encoding', 'gzip');
+      body.pipe(createGzip()).pipe(response);
+    } else {
+      body.pipe(response);
+    }
+  }, { matches: () => false, rewriteCatalogue: rewrite, rewriteExperiments: rewrite });
+
+  for (const path of [cataloguePath, experimentsPath]) {
+    const response = await fetch(proxy.url + path, { method: 'POST', body: '{}' });
+    assert.equal(response.status, 502);
+    assert.match((await response.json()).error.message, /proxy limit/);
+    assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === path).statuses, { 502: 1 });
+  }
+  assert.equal(rewrite.mock.callCount(), 0);
 });

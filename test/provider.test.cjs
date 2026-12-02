@@ -156,6 +156,64 @@ test('rejects invalid tool arguments and an unfinished stream', async (context) 
   await assert.rejects(generate(options), /before a finish event/);
 });
 
+test('reports truncation and filtering with usage even when tool arguments are incomplete', async context => {
+  const reasons = ['length', 'content_filter'];
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    sendEvents(response, [
+      streamEvent({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'read_file', arguments: '{"path":' } }] }),
+      streamEvent({}, reasons.shift()),
+      { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+      '[DONE]',
+    ]);
+  }, context);
+
+  for (const reason of ['MAX_TOKENS', 'SAFETY']) {
+    const chunks = [];
+    await generate({ connection: { baseUrl, model: 'test' }, request: {
+      contents: [{ role: 'user', parts: [{ text: 'Read the file.' }] }],
+      tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+    }, onChunk: chunk => chunks.push(chunk) });
+    assert.equal(chunks.length, 2);
+    assert.deepEqual(chunks[0].candidates[0], { index: 0, content: { role: 'model', parts: [] }, finishReason: reason });
+    assert.equal(chunks[1].usageMetadata.totalTokenCount, 15);
+  }
+});
+
+test('keeps short gateway error explanations and ignores pages and raw payloads', async context => {
+  const replies = [
+    { type: 'text/plain; charset=utf-8', body: 'No available upstream for test-provider-key', detail: /No available upstream/ },
+    { type: 'application/json', body: JSON.stringify('Provider currently overloaded'), detail: /Provider currently overloaded/ },
+    { type: 'text/html', body: '<html><p>private-page</p></html>' },
+    { type: 'text/plain', body: '<!DOCTYPE html><html><p>private-page</p></html>' },
+    { type: 'application/json', body: JSON.stringify({ messages: [{ content: 'private-request' }] }) },
+    { type: 'text/plain', body: 'Gateway failed. Request body: {"messages":["private-request"]}', detail: /Gateway failed/ },
+    { type: 'text/plain', body: 'private-oversized-body' + '.'.repeat(16 * 1024) },
+  ];
+  let next = 0;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    const { type, body } = replies[next++];
+    response.writeHead(503, { 'content-type': type, 'x-request-id': 'req-gateway' });
+    response.write(body);
+    response.end();
+  }, context);
+  const options = {
+    connection: { baseUrl, model: 'local-model', apiKey: 'test-provider-key' },
+    request: { contents: [] },
+    onChunk() {},
+  };
+
+  for (const { detail } of replies) {
+    await assert.rejects(generate(options), error => {
+      assert.match(error.message, /HTTP 503.*request_id=req-gateway/);
+      if (detail) assert.match(error.message, detail);
+      assert.doesNotMatch(error.message, /test-provider-key|private-page|private-request|private-oversized-body/);
+      return true;
+    });
+  }
+});
+
 test('does not follow redirects and rejects unencrypted remote endpoints', async (context) => {
   const baseUrl = await serverFor((request, response) => {
     request.resume();

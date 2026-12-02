@@ -10,6 +10,9 @@ const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
   '/v1internal:fetchAvailableModels': { request: true, response: true, catalogue: true },
   '/v1internal:writeTrajectoryAcls': { request: true },
+  // Experiment flags decide which models may take Orchestrator roles and whether the CLI routes
+  // around the proxy; only those flags are kept.
+  '/v1internal:listExperiments': { response: true, orchestratorFlags: true },
 };
 const MAX_SAMPLE = 8 * 1024 * 1024;
 const MAX_DEPTH = 24;
@@ -81,17 +84,52 @@ function serializeShape(shape) {
   return out;
 }
 
-function decodeBody(buffer, encoding) {
+function decodeBody(buffer, encoding, maxOutputLength = MAX_SAMPLE) {
   switch ((encoding || 'identity').toLowerCase()) {
     case 'identity': return buffer;
-    case 'gzip': return zlib.gunzipSync(buffer);
-    case 'deflate': return zlib.inflateSync(buffer);
-    case 'br': return zlib.brotliDecompressSync(buffer);
+    case 'gzip': return zlib.gunzipSync(buffer, { maxOutputLength });
+    case 'deflate': return zlib.inflateSync(buffer, { maxOutputLength });
+    case 'br': return zlib.brotliDecompressSync(buffer, { maxOutputLength });
     default: throw new Error(`Unsupported content encoding: ${encoding}`);
   }
 }
 
 // Returns the JSON documents in a body: one for plain JSON, one per `data:` event for SSE.
+const MAX_FLAG_TEXT = 16 * 1024;
+
+function planExecuteFlag(name, stringValue) {
+  if (typeof stringValue !== 'string') return { name };
+  try {
+    const executionModel = JSON.parse(stringValue)?.executionModel;
+    if (typeof executionModel === 'string' && /^MODEL_[A-Z0-9_]{1,96}$/.test(executionModel)) {
+      return { name, stringValue: JSON.stringify({ executionModel }) };
+    }
+  } catch {
+    // The flag name is still useful when its value cannot be decoded.
+  }
+  return { name };
+}
+
+// Captures Orchestrator and routing flags; new diagnostics retain only known protocol fields.
+function orchestratorFlags(document, found = []) {
+  if (Array.isArray(document)) {
+    for (const item of document) orchestratorFlags(item, found);
+  } else if (document && typeof document === 'object') {
+    const name = ['name', 'flag', 'flagName', 'key', 'id'].map(key => document[key]).find(value => typeof value === 'string');
+    if (name && /orchestrator|aicode/i.test(name)) {
+      found.push(JSON.stringify(document).slice(0, MAX_FLAG_TEXT));
+    } else if (name === 'enable-inference-traffic-migration') {
+      const { boolValue } = document;
+      found.push(JSON.stringify(typeof boolValue === 'boolean' ? { name, boolValue } : { name }));
+    } else if (name === 'plan-execute-config') {
+      found.push(JSON.stringify(planExecuteFlag(name, document.stringValue)));
+    } else {
+      for (const value of Object.values(document)) orchestratorFlags(value, found);
+    }
+  }
+  return found;
+}
+
 function payloads(text, contentType) {
   if (!/event-stream/i.test(contentType || '')) return [JSON.parse(text)];
   return text.split(/\r?\n/).filter(line => line.startsWith('data:'))
@@ -110,27 +148,41 @@ function withVariant(variants = {}, hash, description) {
 
 class Inventory {
   constructor(file) {
+    // CLI runs supply a factory so a terminal with no requests creates no history.
     this.file = file;
+    this.externalCallsBytes = typeof file === 'function' ? 0 : undefined;
+    this.externalCallsIncomplete = false;
+    this.hasRecordedRequest = false;
     this.entries = new Map();
     this.timer = undefined;
     // Every external call of this run, one JSON line each, so long tasks are not cut to the
     // summary's recent window. Each prefix variant is described once, when first seen.
-    this.callsFile = file ? path.join(path.dirname(file), 'external-calls.jsonl') : undefined;
     this.loggedVariants = new Set();
-    this.appendCalls(() => fs.writeFileSync(this.callsFile, '', { mode: 0o600 }));
+    if (typeof file === 'string') this.appendCalls(calls => fs.writeFileSync(calls, '', { mode: 0o600 }));
+  }
+
+  resolveFile() {
+    if (typeof this.file === 'function') this.file = this.file();
+    return this.file;
   }
 
   appendCalls(write) {
-    if (!this.callsFile) return;
+    if (!this.file || this.externalCallsIncomplete) return false;
     try {
-      write();
+      const calls = path.join(path.dirname(this.resolveFile()), 'external-calls.jsonl');
+      write(calls);
+      return true;
     } catch (error) {
       // Diagnostic only; a failed write must not interrupt model traffic.
+      // Leave a possible partial write outside the CLI snapshot's last complete offset.
+      if (this.externalCallsBytes !== undefined) this.externalCallsIncomplete = true;
       console.error('无法保存外部调用记录：', error.message);
+      return false;
     }
   }
 
   logCall(url, model, call, shape) {
+    if (!this.file || this.externalCallsIncomplete) return;
     const lines = [];
     for (const [kind, hash, description] of [
       ['system', shape.system, shape.systemSections], ['tools', shape.tools, shape.toolList],
@@ -140,7 +192,9 @@ class Inventory {
       lines.push({ variant: kind, hash, description });
     }
     lines.push({ at: new Date().toISOString(), path: url, model, ...call });
-    this.appendCalls(() => fs.appendFileSync(this.callsFile, lines.map(line => JSON.stringify(line) + '\n').join('')));
+    const text = lines.map(line => JSON.stringify(line) + '\n').join('');
+    const written = this.appendCalls(calls => fs.appendFileSync(calls, text, { mode: 0o600 }));
+    if (written && this.externalCallsBytes !== undefined) this.externalCallsBytes += Buffer.byteLength(text);
   }
 
   entry(method, url) {
@@ -160,6 +214,12 @@ class Inventory {
     }
     if (model) entry.models[model] = (entry.models[model] || 0) + 1;
     entry.statuses[status] = (entry.statuses[status] || 0) + 1;
+    // The first completed request makes this run immediately discoverable from another terminal.
+    if (this.externalCallsBytes !== undefined && !this.hasRecordedRequest) {
+      this.hasRecordedRequest = true;
+      this.flush();
+      return;
+    }
     this.scheduleWrite();
   }
 
@@ -189,7 +249,10 @@ class Inventory {
   // Accumulates the provider's prompt-cache hits and keeps recent prefix hashes: a hash that
   // changes between turns of one conversation means the cacheable prefix is not stable. Each
   // distinct system prompt and tool set is described once, by paragraph and tool hashes.
-  externalCall(url, { model, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls }) {
+  externalCall(url, {
+    model, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
+    requestedServiceTier, serviceTier, failed,
+  }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: 0 };
     totals.promptTokens += usage?.promptTokenCount || 0;
@@ -200,6 +263,7 @@ class Inventory {
     const call = {
       session, requestType, userTurns, system: shape.system, tools: shape.tools, systemUpdate,
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
+      requestedServiceTier, serviceTier, failed,
       // Calls to tools AGY did not offer, answered by Lab; the usage is the last continuation's.
       ...(unofferedCalls ? { unofferedCalls } : {}),
     };
@@ -238,6 +302,7 @@ class Inventory {
       return;
     }
     this.addSample(entry, 'responseShape', documents, Boolean(target.catalogue));
+    if (target.orchestratorFlags) entry.orchestratorFlags = documents.flatMap(document => orchestratorFlags(document));
   }
 
   addSample(entry, field, documents, catalogue) {
@@ -266,12 +331,16 @@ class Inventory {
   }
 
   write() {
-    if (!this.file) return;
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    const content = JSON.stringify({ updatedAt: new Date().toISOString(), requests: this.snapshot() }, null, 2);
+    if (!this.file || (typeof this.file === 'function' && !this.entries.size)) return;
+    const content = JSON.stringify({
+      updatedAt: new Date().toISOString(), requests: this.snapshot(), externalCallsBytes: this.externalCallsBytes,
+      ...(this.externalCallsIncomplete && { externalCallsIncomplete: true }),
+    }, null, 2);
     try {
+      const file = this.resolveFile();
+      const temporary = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temporary, content + '\n', { mode: 0o600 });
-      fs.renameSync(temporary, this.file);
+      fs.renameSync(temporary, file);
     } catch (error) {
       // The inventory is diagnostic; a failed write must not interrupt model traffic.
       console.error('无法保存云端请求清单：', error.message);
@@ -282,6 +351,11 @@ class Inventory {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.write();
+  }
+
+  close() {
+    this.flush();
+    this.file = undefined;
   }
 }
 

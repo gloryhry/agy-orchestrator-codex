@@ -4,6 +4,7 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
+const { upstreamProblem, withProviderDetails } = require('./model-provider-error.cjs');
 const SIWC_ISSUER = 'https://auth.openai.com';
 const SIWC_RESOURCE_URL = 'https://api.openai.com/v1';
 const sharing = 'chatgpt.tokens.use.direct';
@@ -25,20 +26,18 @@ const messages = {
 const CLOCK_SKEW_SECONDS = 300;
 const fail = (code, message) => Object.assign(new Error(message), { code });
 function formatSiwcError(body, status) {
-  let value = body;
-  for (let i = 0; i < 4; i++) {
-    const next = value?.error ?? value?.detail;
-    if (!next) break;
-    value = next;
-  }
+  const value = upstreamProblem(body);
   const raw = typeof value === 'string' ? value : value?.code;
   const code = typeof raw === 'string' ? raw.replace(/^subscription_sharing_v2_/, 'subscription_sharing_') : '';
   if (grantErrors.has(code)) return fail(code, 'ChatGPT 登录已失效，请重新登录。');
   if (Object.hasOwn(messages, code)) return fail(code, `${messages[code]} (${code})`);
-  const fallback = { 401: 'ChatGPT 未接受授权，请重新登录。', 403: 'ChatGPT 拒绝了请求，请检查授权及账号资格。', 429: 'ChatGPT 请求过多，请稍后重试。', 400: 'ChatGPT 拒绝了请求格式。', 422: 'ChatGPT 不支持此请求格式。' };
+  const fallback = { 401: 'ChatGPT 未接受授权，请重新登录。', 403: 'ChatGPT 拒绝了请求。', 429: 'ChatGPT 请求过多，请稍后重试。', 400: 'ChatGPT 拒绝了请求格式。', 422: 'ChatGPT 不支持此请求格式。' };
   const identifiers = [value?.code, value?.param, Array.isArray(value?.[0]?.loc) ? value[0].loc.join('.') : undefined]
     .filter(item => typeof item === 'string' && /^[a-zA-Z0-9_.:[\]-]{1,100}$/.test(item));
   const diagnostics = [Number.isInteger(status) && status >= 100 && status <= 599 ? `HTTP ${status}` : '', ...identifiers].filter(Boolean);
+  if (identifiers.includes('service_tier') || identifiers.includes('body.service_tier')) {
+    return fail('siwc_request_failed', `ChatGPT 未接受 Fast 档位，可改选普通版重试。 (${diagnostics.join(', ')})`);
+  }
   const message = fallback[status] || (status >= 500 ? 'ChatGPT 服务暂不可用。' : 'ChatGPT 请求失败。');
   return fail('siwc_request_failed', diagnostics.length ? `${message} (${diagnostics.join(', ')})` : message);
 }
@@ -51,7 +50,7 @@ function wait(promise, signal) {
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 }
-function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourceUrl = SIWC_RESOURCE_URL,
+function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, providerMetadata, resourceUrl = SIWC_RESOURCE_URL,
   redirectPort = 0, openBrowser, fetch: remote = (...args) => fetch(...args), now = Date.now, sendHostId = false }) {
   let epoch = 0, login, rotation, metadata, keys;
   const empty = { status: 'disconnected', scopes: [] };
@@ -85,17 +84,21 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
     return { status: value.status, sharing: value.status === 'connected' && Boolean(value.credentials) && value.scopes.includes(sharing),
       ...(value.identity ? { account: value.identity } : {}) };
   }
-  async function json(url, init = {}, timeout = 15000) {
+  async function json(url, operation, init = {}, timeout = 15000) {
     const deadline = AbortSignal.timeout(timeout);
     const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
     const response = await remote(url, { ...init, signal, redirect: 'error' });
     const result = await response.json().catch(() => null);
     signal.throwIfAborted();
-    if (!response.ok) throw formatSiwcError(result, response.status);
+    if (!response.ok) {
+      const error = withProviderDetails(formatSiwcError(result, response.status), response);
+      error.message = `${operation}失败：${error.message}`;
+      throw error;
+    }
     return result;
   }
-  function discover() {
-    metadata ??= json(`${issuer}/.well-known/openid-configuration`).then(data => {
+  function getProviderMetadata() {
+    metadata ??= Promise.resolve(providerMetadata ?? json(`${issuer}/.well-known/openid-configuration`, '读取登录配置')).then(data => {
       if (data?.issuer !== issuer) throw new Error('无法验证 ChatGPT 登录配置。');
       for (const key of ['authorization_endpoint', 'token_endpoint', 'jwks_uri', 'revocation_endpoint']) {
         if (key === 'revocation_endpoint' && data[key] === undefined) continue;
@@ -134,13 +137,13 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
     if (header?.alg !== 'RS256' || (header.kid !== undefined && typeof header.kid !== 'string') || header.crit !== undefined || !claims) throw invalid('header');
     let key;
     try {
-      const { jwks_uri } = await discover();
+      const { jwks_uri } = await getProviderMetadata();
       const find = set => {
         const eligible = set?.keys?.filter(k => k?.kty === 'RSA' && (!k.alg || k.alg === 'RS256') && (!k.use || k.use === 'sig') && (!k.key_ops || k.key_ops.includes('verify'))) || [];
         return header.kid === undefined ? (eligible.length === 1 ? eligible[0] : undefined) : eligible.find(k => k.kid === header.kid);
       };
       key = find(keys);
-      if (!key) key = find(keys = await json(jwks_uri));
+      if (!key) key = find(keys = await json(jwks_uri, '读取签名密钥'));
       key = crypto.createPublicKey({ key, format: 'jwk' });
       if (key.asymmetricKeyDetails.modulusLength < 2048) throw new Error();
     } catch { throw fail('identity_verification_unavailable', '暂时无法获取 ChatGPT 签名密钥，请稍后重试。'); }
@@ -163,8 +166,11 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
       expiresAt: now() + data.expires_in * 1000, earliestRefreshAt: data.earliest_refresh_at } };
   }
   async function tokens(params, signal) {
-    const config = await wait(discover(), signal);
-    return json(config.token_endpoint, { method: 'POST', body: new URLSearchParams({ ...params, resource: resourceUrl }), signal }, 30000);
+    const config = await wait(getProviderMetadata(), signal);
+    const operation = params.grant_type === 'refresh_token' ? '续期登录凭据' : '用授权码换取登录凭据';
+    return json(config.token_endpoint, operation, {
+      method: 'POST', body: new URLSearchParams({ ...params, resource: resourceUrl }), signal,
+    }, 30000);
   }
   const random = () => crypto.randomBytes(32).toString('base64url');
   const hash = (value, encoding) => crypto.createHash('sha256').update(value).digest(encoding);
@@ -184,7 +190,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
     try {
       const state = random(), nonce = random(), verifier = random();
       const previous = saved.clientId;
-      const config = await wait(discover(), signal);
+      const config = await wait(getProviderMetadata(), signal);
       current(id, signal);
       let resolve, reject, settled = false;
       const callback = new Promise((ok, bad) => { resolve = ok; reject = bad; });
@@ -307,7 +313,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
     write({ ...empty, hostId: saved.hostId });
     let remoteRevoked = false;
     if (token) {
-      const config = await discover().catch(() => ({}));
+      const config = await getProviderMetadata().catch(() => ({}));
       if (config.revocation_endpoint) for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const response = await remote(config.revocation_endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
@@ -323,4 +329,4 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
   }
   return { signIn, signOut, getStatus, getSubject: () => read().subject, getAccessToken };
 }
-module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, formatSiwcError };
+module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, formatSiwcError, waitForSiwcOperation: wait };

@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const { isDeepStrictEqual } = require('node:util');
 
 const TOOL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const TOOL_SEEN_WRITE_INTERVAL = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 100;
 // A change larger than this share of the paragraphs is treated as a new prompt, not an update.
 const MAX_CHANGED_SHARE = 0.5;
@@ -87,10 +88,15 @@ function describeToolAvailability(session, stable, unavailable) {
 }
 
 class PromptStability {
-  constructor(file) {
+  constructor(file, withLock) {
     this.file = file;
-    this.catalogs = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    this.withLock = withLock;
+    this.catalogs = this.readCatalogs();
     this.sessions = new Map();
+  }
+
+  readCatalogs() {
+    return this.file && fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {};
   }
 
   // Returns the stable tool list for a connection after merging the tools of this request.
@@ -103,6 +109,9 @@ class PromptStability {
         catalog.push({ declaration, seenAt: now });
         changed = true;
       } else {
+        // Shared catalogues reload from disk. Renew active tools once a day even when
+        // their schema is unchanged, so another terminal won't expire them after 14 days.
+        if (this.withLock && now - entry.seenAt >= TOOL_SEEN_WRITE_INTERVAL) changed = true;
         if (!sameDeclaration(entry.declaration, declaration)) {
           entry.declaration = declaration;
           changed = true;
@@ -119,11 +128,20 @@ class PromptStability {
 
   // Rewrites a Gemini-format request for OpenAI's cache and returns what the provider
   // request needs: the tool names AGY offered and the optional system update.
-  apply(connectionId, request, { describeUnavailable = false } = {}) {
+  apply(connectionId, request, options = {}) {
+    if (!this.withLock) return this.applyRequest(connectionId, request, options);
+    return this.withLock(this.file, () => {
+      // Separate terminal processes share tool order, but each keeps its own live conversations.
+      this.catalogs = this.readCatalogs();
+      return this.applyRequest(connectionId, request, options);
+    });
+  }
+
+  applyRequest(connectionId, request, { describeUnavailable = false, sessionId = request.sessionId }) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
     const tools = this.stableTools(connectionId, offered);
-    const session = this.sessionFor(connectionId, request.sessionId);
+    const session = this.sessionFor(connectionId, sessionId);
     const stable = stableSystem(session, request.systemInstruction);
     const allowedTools = offered.map(declaration => declaration.name);
     let offeredNames;

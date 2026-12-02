@@ -18,6 +18,7 @@ from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from package_installer import package_installer  # noqa: E402
 from platform_linux import identify_source_version, identify_verified_source  # noqa: E402
 from test_linux import elf_fixture  # noqa: E402
+from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT  # noqa: E402
 
 
 class BuildDispatchTest(unittest.TestCase):
@@ -46,18 +47,70 @@ class BuildDispatchTest(unittest.TestCase):
 class InstallerPackageTest(unittest.TestCase):
     def test_packages_the_installer(self):
         client = {"client_id": "fixture-client", "client_secret": "fixture-secret"}
+        prefix = "Antigravity-Lab-Installer/"
+        config_name = prefix + "build/source/google-oauth-client.json"
         with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "installer.zip"
-            with patch("package_installer.read_google_oauth_client", return_value=client):
-                package_installer(output)
-            with zipfile.ZipFile(output) as archive:
+            default = Path(temporary) / "installer.zip"
+            package_installer(default)
+            with zipfile.ZipFile(default) as archive:
                 names = set(archive.namelist())
-                config = json.loads(archive.read("Antigravity-Lab-Installer/build/source/google-oauth-client.json"))
-            prefix = "Antigravity-Lab-Installer/"
             self.assertIn(prefix + "Install.command", names)
             self.assertIn(prefix + "scripts/install.py", names)
+            self.assertNotIn(config_name, names)
+            self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
+
+            optional = Path(temporary) / "installer-google-import.zip"
+            with patch("package_installer.read_google_oauth_client", return_value=client):
+                package_installer(optional, google_import=True)
+            with zipfile.ZipFile(optional) as archive:
+                names = set(archive.namelist())
+                config = json.loads(archive.read(config_name))
             self.assertEqual(config, {"installed": client})
             self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
+
+    def test_embeds_ssh_server_and_chinese_resources(self):
+        prefix = "Antigravity-Lab-Installer/"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            server = root / "language_server-linux-x64"
+            server.write_bytes(b"fake linux server")
+            zh = root / "antigravity-zh"
+            for name in ("src", "runtime", "locales"):
+                (zh / name).mkdir(parents=True)
+            (zh / "src" / "runtime-script.mjs").write_text("// runtime")
+            (zh / "runtime" / "translator.js").write_text("// translator")
+            (zh / "locales" / "desktop-0.json").write_text("[]")
+            output = root / "installer.zip"
+            with patch("package_installer.ssh_server_version", return_value="2.36.0"):
+                package_installer(output, ssh_server=server, zh_project=zh)
+            with zipfile.ZipFile(output) as archive:
+                names = set(archive.namelist())
+                manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+            self.assertIn(prefix + SSH_SERVER.as_posix(), names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/runtime/translator.js", names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/locales/desktop-0.json", names)
+            self.assertEqual(manifest, {"ssh_server_version": "2.36.0"})
+
+
+    def test_slim_package_omits_ssh_but_keeps_chinese(self):
+        prefix = "Antigravity-Lab-Installer/"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            zh = root / "antigravity-zh"
+            for name in ("src", "runtime", "locales"):
+                (zh / name).mkdir(parents=True)
+            (zh / "src" / "runtime-script.mjs").write_text("// runtime")
+            (zh / "runtime" / "translator.js").write_text("// translator")
+            (zh / "locales" / "desktop-0.json").write_text("[]")
+            output = root / "installer.zip"
+            package_installer(output, ssh=False, zh_project=zh)
+            with zipfile.ZipFile(output) as archive:
+                names = set(archive.namelist())
+                manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+            self.assertNotIn(prefix + SSH_SERVER.as_posix(), names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
+            self.assertEqual(manifest, {"ssh_disabled": True})
 
 
 class DesktopMainPatchTest(unittest.TestCase):

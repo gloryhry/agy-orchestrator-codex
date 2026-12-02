@@ -161,9 +161,11 @@ test('sends compatible providers plain Responses requests and skips what cannot 
     tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
   };
   const chunks = [];
-  await generateResponses({ connection, request, cache: { key: 'agy-lab-test' }, onChunk: chunk => chunks.push(chunk) });
+  await generateResponses({ connection, request, serviceTier: 'fast', cache: { key: 'agy-lab-test' },
+    onChunk: chunk => chunks.push(chunk) });
   assert.equal(received[0].include, undefined);
   assert.equal(received[0].prompt_cache_key, undefined);
+  assert.equal(received[0].service_tier, undefined);
   assert.equal(received[0].store, false);
   assert.deepEqual(chunks[0].candidates[0].content.parts[0], { text: '想一想', thought: true });
   const call = chunks[1].candidates[0].content.parts[0];

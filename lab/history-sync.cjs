@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { mergeProjects } = require('./history-projects.cjs');
+const { sameLink } = require('./shared-config.cjs');
 
 const HISTORY = ['conversations', 'brain', 'annotations', 'chapter_titles', 'presence'];
 const MODES = ['separate', 'shared'];
@@ -48,25 +49,30 @@ function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
   for (const { rel, target, source } of entries) {
     const current = fs.lstatSync(target, { throwIfNoEntry: false });
     const backup = `${target}.lab-local`;
-    const savedLink = path.join(staging, `${rel}.previous`);
+    const isShared = current?.isSymbolicLink() && sameLink(target, source, platform);
     if (mode === 'separate') {
+      if (current && !isShared) continue;
       const replacement = fs.lstatSync(backup, { throwIfNoEntry: false }) ? backup : null;
-      if (current?.isSymbolicLink() || (!current && replacement)) {
-        changes.push({ rel, target, previous: current ? savedLink : null, replacement, backup });
+      if (isShared || replacement) {
+        const previous = isShared ? path.join(staging, `${rel}.previous`) : null;
+        changes.push({ rel, target, previous, replacement, backup });
       }
       continue;
     }
     fs.mkdirSync(source, { recursive: true });
-    if (current?.isSymbolicLink() &&
-        path.resolve(path.dirname(target), fs.readlinkSync(target)) === path.resolve(source)) continue;
-    if (current && !current.isSymbolicLink() && fs.lstatSync(backup, { throwIfNoEntry: false })) {
+    if (rel === 'projects') {
+      // Opening "/." checks both listing and traversal, including an already-shared registry.
+      fs.opendirSync(source + path.sep + '.').closeSync();
+    }
+    if (isShared) continue;
+    if (current && fs.lstatSync(backup, { throwIfNoEntry: false })) {
       throw new Error(`无法保留 ${target}：${backup} 已存在。`);
     }
     const replacement = path.join(staging, `${rel}.link`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.symlinkSync(source, replacement, platform === 'win32' ? 'junction' : 'dir');
-    changes.push({ rel, target, previous: current ? (current.isSymbolicLink() ? savedLink : backup) : null,
-      replacement, backup, source });
+    fs.symlinkSync(path.resolve(source), replacement, platform === 'win32' ? 'junction' : 'dir');
+    // Keep the backup beside the original entry so relative user links still resolve there.
+    changes.push({ rel, target, previous: current ? backup : null, replacement, backup, source });
   }
   return changes;
 }
@@ -101,8 +107,11 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
         fs.renameSync(change.target, change.previous);
         change.moved = true;
       }
-      if (mode === 'shared' && change.rel === 'projects' && fs.existsSync(change.backup)) {
-        mergeProjects(change.backup, change.source, addedProjects);
+      if (mode === 'shared' && change.rel === 'projects') {
+        // A missing or dangling backup has no projects to merge; access errors must roll back.
+        if (fs.statSync(change.backup, { throwIfNoEntry: false })) {
+          mergeProjects(change.backup, change.source, addedProjects);
+        }
       }
       if (change.replacement) {
         fs.renameSync(change.replacement, change.target);

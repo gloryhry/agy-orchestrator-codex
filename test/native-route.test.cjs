@@ -68,13 +68,13 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(small.models[ids[0]].maxOutputTokens, 16000);
 
   const gpt = { ...connection, model: 'gpt-6.2-sol' };
-  const gptIds = variantsFor(gpt).variants.map(variant => variant.id);
+  const gptIds = variantsFor(gpt).map(variant => variant.id);
   const gptCatalogue = injectCatalogue(officialCatalogue(), [gpt], new SlotTable(file)).catalogue;
   assert.equal(gptCatalogue.models[gptIds[0]].maxOutputTokens, 128000);
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
 });
 
-test('reclaims retired placeholders while preserving live models and the last complete catalogue', context => {
+test('reclaims retired placeholders while preserving live assignments under capacity pressure', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
   const retired = Array.from({ length: 450 }, (_, i) => ['retired-' + i, 1200 + i]);
   fs.writeFileSync(file, JSON.stringify(Object.fromEntries([...retired, ['still-active', 1650]])));
@@ -82,13 +82,43 @@ test('reclaims retired placeholders while preserving live models and the last co
   const expected = { 'new-effort': 1201, 'still-active': 1650 };
   assert.deepEqual(table.assign(['new-effort', 'still-active'], [1200]), expected);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
-  assert.throws(() => table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), /编号已用完/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
+  const limited = { 'still-active': 1650 };
+  assert.deepEqual(table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), limited);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), limited);
   assert.deepEqual(table.assign(Object.keys(expected), [1200]), expected);
 
   const original = officialCatalogue();
   assert.deepEqual(injectCatalogue(original, [], new SlotTable(file)).catalogue, original);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), {});
+});
+
+test('publishes only assigned Standard and Fast variants when placeholders run out', context => {
+  const slots = new SlotTable();
+  const original = officialCatalogue();
+  for (let slot = 1201; slot <= 1647; slot++) original.models[`official-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
+  const standard = { id: 'luna', model: 'gpt-6-luna', authType: 'siwc', effortOverride: ['low', 'high'] };
+  const before = injectCatalogue(original, [standard], slots).catalogue;
+  const omitted = { id: 'extra', model: 'coder', baseUrl: 'https://models.example.test', effortOverride: ['high'] };
+  const enabled = { ...standard, fastMode: true };
+  const errors = context.mock.method(console, 'error', () => {});
+  const { catalogue, variants, skipped } = injectCatalogue(original, [enabled, omitted], slots);
+
+  const standardIds = ['agy-ext-luna-low', 'agy-ext-luna-high'];
+  const ids = [...standardIds, 'agy-ext-luna-fast-low'];
+  for (const id of standardIds) assert.deepEqual(catalogue.models[id], before.models[id]);
+  assert.equal(catalogue.models['agy-ext-luna-fast-low'].model, 'MODEL_PLACEHOLDER_M1650');
+  assert.equal(catalogue.models['agy-ext-luna-fast-high'], undefined);
+  assert.equal(catalogue.models['agy-ext-extra-high'], undefined);
+  assert.deepEqual(catalogue.groupedModels['agy-ext-luna'], before.groupedModels['agy-ext-luna']);
+  assert.deepEqual(catalogue.groupedModels['agy-ext-luna-fast'].supportedThinkingLevels,
+    [{ thinkingSuffix: 'low', thinkingDisplayName: 'Low' }]);
+  assert.equal(catalogue.groupedModels['agy-ext-extra'], undefined);
+  assert.deepEqual([...variants.keys()], ids);
+  assert.deepEqual(skipped.map(item => [item.connectionId, item.id]), [
+    ['luna', 'agy-ext-luna-fast-high'], ['extra', 'agy-ext-extra-high'],
+  ]);
+  assert.deepEqual(catalogue.agentModelSorts[0].groups[0].modelIds, ['gemini-4-neon-low', ...ids]);
+  assert.match(errors.mock.calls[0].arguments[0], /agy-ext-luna-fast-high.*agy-ext-extra-high/);
 });
 
 test('keeps signatures scoped to the call history, connection and session', context => {
@@ -102,7 +132,7 @@ test('keeps signatures scoped to the call history, connection and session', cont
   assert.equal(first.thoughtSignature, PLACEHOLDER_SIGNATURE);
 
   const firstHistory = { role: 'model', parts: [{ functionCall: { name: 'read_file', args: { offset: 0, Path: 'a' } },
-    thoughtSignature: PLACEHOLDER_SIGNATURE }] };
+    thoughtSignature: 'skip/thought/signature/validator' }] };
   const result = { functionResponse: { name: 'read_file', response: { output: 'sample' } } };
   const firstTurn = [user, firstHistory, { role: 'model', parts: [result] }];
   const second = call('second', 'second-state');
@@ -171,8 +201,8 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
     provider.push({ headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
     const reply = providerReplies[provider.length - 1];
     if (reply.status) {
-      response.writeHead(reply.status);
-      response.end();
+      response.writeHead(reply.status, reply.headers);
+      response.end(reply.body);
       return;
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -219,6 +249,76 @@ function generation(proxy, envelope) {
 function events(text) {
   return text.split('\r\n\r\n').filter(Boolean).map(event => JSON.parse(event.slice(6)));
 }
+
+test('reports upstream HTTP and partial-stream errors in the same Cloud Code generation', async context => {
+  const { proxy } = await nativeFixture(context, [
+    {
+      status: 429,
+      headers: { 'content-type': 'application/json', 'x-request-id': 'req-limited' },
+      body: JSON.stringify({
+        error: { code: 'rate_limit_exceeded', type: 'throttled', message: 'Limit reached for provider-key' },
+        request: { messages: ['private-prompt'] },
+      }),
+    },
+    { events: [
+      { choices: [{ index: 0, delta: { content: 'Partial reply' } }] },
+      { error: { code: 'overloaded', message: 'Service is overloaded', request_id: 'req-partial' } },
+    ] },
+  ]);
+  const envelope = { model: GROUP, request: { contents: [{ role: 'user', parts: [{ text: 'private-prompt' }] }] } };
+
+  const rejected = await generation(proxy, envelope);
+  assert.equal(rejected.status, 400);
+  const { error } = await rejected.json();
+  assert.equal(error.status, 'FAILED_PRECONDITION');
+  assert.match(error.message, /local-coder.*HTTP 429.*code=rate_limit_exceeded.*type=throttled.*request_id=req-limited.*Limit reached/);
+  assert.doesNotMatch(error.message, /provider-key|private-prompt/);
+
+  const interrupted = await generation(proxy, envelope);
+  assert.equal(interrupted.status, 200);
+  const [chunk, block, final] = (await interrupted.text()).split('\r\n\r\n');
+  assert.match(chunk, /^data: .*Partial reply/);
+  assert.equal(final, '');
+  const failure = JSON.parse(block).error;
+  assert.equal(failure.status, 'FAILED_PRECONDITION');
+  assert.match(failure.message, /local-coder.*HTTP 200.*code=overloaded.*request_id=req-partial.*Service is overloaded/);
+  const { statuses, recentCalls } = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
+  assert.deepEqual(statuses, { 200: 1, 400: 1 });
+  assert.deepEqual(recentCalls.map(call => call.failed), [true, true]);
+});
+
+test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
+  const { proxy } = await nativeFixture(context, [], true);
+  const fetchNormally = globalThis.fetch;
+  context.mock.method(globalThis, 'fetch', (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+    return Promise.resolve(Response.json({
+      error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'Shared usage reached its limit' },
+    }, { status: 429, headers: { 'x-request-id': 'req-subscription' } }));
+  });
+  const response = await generation(proxy, {
+    model: `${GROUP}-medium`,
+    request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error.message,
+    /ChatGPT 订阅共享额度已达上限.*HTTP 429.*request_id=req-subscription.*Shared usage reached its limit/);
+});
+
+test('does not expose unrelated fields from a failed Responses event', async context => {
+  const { proxy, connections } = await nativeFixture(context, [{ events: [
+    { type: 'response.failed', response: { status: 'failed', output: [{ text: 'private-output' }] } },
+  ] }]);
+  connections[0].wireApi = 'responses';
+  const response = await generation(proxy, {
+    model: GROUP,
+    request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+  });
+  assert.equal(response.status, 400);
+  const { error } = await response.json();
+  assert.match(error.message, /reported a response error.*HTTP 200/);
+  assert.doesNotMatch(error.message, /private-output|"response"/);
+});
 
 test('rejects a cached external model locally after its effort or connection is removed', async context => {
   const { proxy, connections, google, provider } = await nativeFixture(context, []);
@@ -362,6 +462,105 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await (await generation(proxy, official)).text();
   assert.equal(google.find(row => row.url.startsWith('/v1internal:streamGenerateContent')).body.toString(), JSON.stringify(official));
   await proxy.close();
+});
+
+test('routes concurrent ordinary and Fast SIWC selections independently and records the tier served', { timeout: 10000 }, async context => {
+  const { proxy, connections } = await nativeFixture(context, [], true);
+  connections[0].fastMode = true;
+  const upstreamFetch = globalThis.fetch;
+  const sent = new Map();
+  const tiers = new Map([['Ordinary', 'default'], ['Fast', 'priority'], ['Downgraded', 'default'], ['Unknown', undefined]]);
+  const ordinaryStarted = Promise.withResolvers();
+  const releaseOrdinary = Promise.withResolvers();
+  context.signal.addEventListener('abort', releaseOrdinary.resolve, { once: true });
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') {
+      assert.equal(new URL(url).hostname, '127.0.0.1');
+      return upstreamFetch(url, options);
+    }
+    const payload = JSON.parse(options.body);
+    const prompt = payload.input.at(-1).content;
+    sent.set(prompt, payload);
+    if (prompt === 'Ordinary') {
+      ordinaryStarted.resolve();
+      await releaseOrdinary.promise;
+    }
+    const event = tiers.has(prompt)
+      ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers.get(prompt) } }
+      : { type: 'response.failed', response: { error: { code: 'unsupported_value', param: 'service_tier' } } };
+    return new Response(`data: ${JSON.stringify(event)}\n\n`);
+  });
+  const ordinary = `${GROUP}-high`;
+  const fast = `${GROUP}-fast-high`;
+  const send = (model, text) => generation(proxy, { model, request: {
+    sessionId: 'shared-session', contents: [{ role: 'user', parts: [{ text }] }],
+  } });
+  const success = async (model, prompt) => {
+    const result = await send(model, prompt);
+    assert.equal(result.status, 200, prompt);
+    await result.text();
+  };
+  const ordinaryCall = success(ordinary, 'Ordinary');
+  try {
+    await ordinaryStarted.promise;
+    await success(fast, 'Fast');
+  } finally {
+    releaseOrdinary.resolve();
+    await ordinaryCall;
+  }
+  await success(fast, 'Downgraded');
+  await success(fast, 'Unknown');
+  const rejected = await send(fast, 'Rejected');
+  assert.equal(rejected.status, 400);
+  assert.match((await rejected.json()).error.message, /改选普通版.*service_tier/);
+
+  delete connections[0].fastMode;
+  const disabled = await send(fast, 'Disabled');
+  assert.equal(disabled.status, 400);
+  assert.match((await disabled.json()).error.message, /请重新选择模型/);
+  assert.equal(sent.has('Disabled'), false);
+  assert.equal(Object.hasOwn(sent.get('Ordinary'), 'service_tier'), false);
+  for (const prompt of ['Fast', 'Downgraded', 'Unknown', 'Rejected']) {
+    assert.equal(sent.get(prompt).service_tier, 'fast', prompt);
+  }
+  assert.ok([...sent.values()].every(payload => payload.model === 'gpt-5.4' && payload.reasoning.effort === 'high'));
+  const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
+  const recorded = entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier, call.failed]);
+  assert.deepEqual(new Map(recorded.slice(0, 2).map(([requested, actual]) => [requested, actual])),
+    new Map([[undefined, 'default'], ['fast', 'priority']]));
+  assert.deepEqual(recorded.slice(2), [
+    ['fast', 'default', undefined],
+    ['fast', undefined, undefined],
+    ['fast', undefined, true],
+  ]);
+});
+
+test('replays encrypted reasoning to a Responses gateway after a ProtoJSON tool round trip', async context => {
+  const reasoning = { type: 'reasoning', id: 'rs_read', encrypted_content: 'opaque-state', summary: [] };
+  const toolCall = { type: 'function_call', id: 'fc_read', call_id: 'call_read', name: 'read_file', arguments: '{"path":"a.txt"}' };
+  const reply = output => ({ events: [{ type: 'response.completed', response: { status: 'completed', output } }] });
+  const { proxy, provider, connections } = await nativeFixture(context, [reply([reasoning, toolCall]), reply([])]);
+  Object.assign(connections[0], { model: 'gpt-6-luna', wireApi: 'responses' });
+  const contents = [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }];
+  const request = { sessionId: 'executor-session', contents, tools: [{ functionDeclarations: [{ name: 'read_file' }] }] };
+  const send = () => generation(proxy, { model: GROUP + '-high', request });
+
+  const first = await send();
+  assert.equal(first.status, 200);
+  const part = events(await first.text())[0].response.candidates[0].content.parts[0];
+  assert.equal(part.thoughtSignature, PLACEHOLDER_SIGNATURE);
+  // The host reads this bytes field as base64url and serializes its history as standard base64.
+  part.thoughtSignature = Buffer.from(part.thoughtSignature, 'base64url').toString('base64');
+  delete part.functionCall.id;
+  contents.push({ role: 'model', parts: [part] }, { role: 'model', parts: [
+    { functionResponse: { name: 'read_file', response: { output: 'line one' } } },
+  ] });
+  const second = await send();
+  assert.equal(second.status, 200);
+  await second.text();
+  assert.deepEqual(provider[1].payload.input.slice(1), [
+    reasoning, toolCall, { type: 'function_call_output', call_id: 'call_read', output: '{"output":"line one"}' },
+  ]);
 });
 
 test('replays distinct Responses states for repeated calls after AGY strips their IDs', async context => {

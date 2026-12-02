@@ -6,13 +6,13 @@
 const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
-const path = require('node:path');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
+const { readBody, MAX_BODY } = require('./http-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
+const EXPERIMENTS_PATH = '/v1internal:listExperiments';
 
-const MAX_BODY = 64 * 1024 * 1024;
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade', 'host',
@@ -36,17 +36,6 @@ function jsonBody(body, contentType) {
   }
 }
 
-async function readBody(request) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > MAX_BODY) throw new Error('Request body exceeds the proxy limit');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
-
 function collectResponse(incoming, inventory, request) {
   const chunks = [];
   let size = 0;
@@ -61,22 +50,46 @@ function collectResponse(incoming, inventory, request) {
 }
 
 // Sends a rewritten copy of a successful JSON response; the original bytes are still sampled.
-function rewriteResponse(incoming, response, inventory, request, rewrite) {
+function rewriteResponse(incoming, response, inventory, request, rewrite, record) {
   const chunks = [];
-  incoming.on('data', chunk => chunks.push(chunk));
+  let size = 0;
+  function rejectOversizedResponse() {
+    record(502);
+    response.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({ error: { code: 502, message: 'Cloud response exceeds the proxy limit' } }));
+  }
+  incoming.on('data', chunk => {
+    if (response.writableEnded || response.destroyed) return;
+    size += chunk.length;
+    if (size > MAX_BODY) {
+      chunks.length = 0;
+      rejectOversizedResponse();
+      incoming.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
   incoming.on('end', () => {
+    if (response.writableEnded || response.destroyed) return;
     const original = Buffer.concat(chunks);
     inventory.sampleResponse(request.method, request.url, original, incoming.headers);
     const headers = forwardedHeaders(incoming.rawHeaders, ['content-encoding', 'content-length']);
     let body;
     try {
-      body = Buffer.from(JSON.stringify(rewrite(JSON.parse(decodeBody(original, incoming.headers['content-encoding']).toString('utf8')))));
+      const decoded = decodeBody(original, incoming.headers['content-encoding'], MAX_BODY);
+      body = Buffer.from(JSON.stringify(rewrite(JSON.parse(decoded.toString('utf8')))));
     } catch (error) {
-      console.error('无法向模型目录加入外部模型：', error.message);
+      if (error.code === 'ERR_BUFFER_TOO_LARGE') {
+        rejectOversizedResponse();
+        return;
+      }
+      console.error('无法在云端响应中加入外部模型：', error.message);
+      record(incoming.statusCode);
       response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
       response.end(original);
       return;
     }
+    record(incoming.statusCode);
     response.writeHead(incoming.statusCode, incoming.statusMessage, [...headers, 'Content-Length', String(body.length)]);
     response.end(body);
   });
@@ -96,12 +109,15 @@ function forward({ upstream, agent, inventory }, request, response, body, model,
   const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders)];
   if (request.headers['content-length'] === undefined && body.length) headers.push('Content-Length', String(body.length));
   const outgoing = client.request(target, { method: request.method, agent, headers }, incoming => {
-    record(incoming.statusCode);
-    incoming.on('error', () => response.destroy());
+    incoming.on('error', () => {
+      record('upstream-error');
+      if (!response.destroyed && !response.writableEnded) response.destroy();
+    });
     if (rewrite && incoming.statusCode === 200) {
-      rewriteResponse(incoming, response, inventory, request, rewrite);
+      rewriteResponse(incoming, response, inventory, request, rewrite, record);
       return;
     }
+    record(incoming.statusCode);
     response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
     if (inventory.wantsResponse(request.url)) collectResponse(incoming, inventory, request);
     incoming.pipe(response);
@@ -111,6 +127,7 @@ function forward({ upstream, agent, inventory }, request, response, body, model,
   });
   outgoing.on('error', error => {
     record('upstream-error');
+    if (response.writableEnded || response.destroyed) return;
     if (response.headersSent) {
       response.destroy();
       return;
@@ -139,7 +156,7 @@ function expectProbe() {
 }
 
 // `external` optionally serves generations for external models and extends the catalogue:
-// { matches(model), handle(envelope, response), rewriteCatalogue(catalogue) }.
+// { matches(model), handle(envelope, response), rewriteCatalogue(catalogue), rewriteExperiments?(document) }.
 async function startCloudProxy({ upstream, inventoryFile, external }) {
   const upstreamUrl = new URL(upstream);
   if (upstreamUrl.pathname !== '/' || upstreamUrl.search) throw new Error('Cloud endpoint must be an origin');
@@ -181,7 +198,8 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
       return;
     }
     if (body.length) inventory.sampleRequest(request.method, request.url, value);
-    const rewrite = external && pathname === CATALOGUE_PATH ? external.rewriteCatalogue : undefined;
+    const rewrites = { [CATALOGUE_PATH]: external?.rewriteCatalogue, [EXPERIMENTS_PATH]: external?.rewriteExperiments };
+    const rewrite = Object.hasOwn(rewrites, pathname) ? rewrites[pathname] : undefined;
     forward(context, request, response, body, model, rewrite);
   };
   const server = http.createServer(handle);
@@ -197,54 +215,12 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     // For other entry points (the SSH gate) that authenticate before handing over.
     handle,
     async close() {
-      inventory.flush();
       server.closeAllConnections();
       agent.destroy();
       await new Promise(resolve => server.close(resolve));
+      inventory.close();
     },
   };
 }
 
-let shared;
-
-function inventoryPath() {
-  const { app } = require('electron');
-  return path.join(app.getPath('userData'), 'cloud-request-inventory.json');
-}
-
-// Returns the endpoint the main language server should use; starts the proxy once per process.
-function nativeRoute() {
-  const { app } = require('electron');
-  const connections = require('./connections.cjs');
-  const { generate } = require('./provider.cjs');
-  const { SlotTable } = require('./native-models.cjs');
-  const { SignatureStore } = require('./native-signatures.cjs');
-  const { createNativeRoute } = require('./native-route.cjs');
-  const { PromptStability } = require('./prompt-stability.cjs');
-  const data = app.getPath('userData');
-  return createNativeRoute({
-    listConnections: connections.listConnections,
-    getConnection: connections.resolveConnection,
-    generate,
-    slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
-    signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
-    stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
-  });
-}
-
-// The proxy in front of `officialEndpoint`, started once per process.
-function sharedProxy(officialEndpoint) {
-  shared ??= startCloudProxy({
-    upstream: officialEndpoint, inventoryFile: inventoryPath(), external: nativeRoute(),
-  }).catch(error => {
-    shared = undefined;
-    throw error;
-  });
-  return shared;
-}
-
-async function cloudEndpoint(officialEndpoint) {
-  return (await sharedProxy(officialEndpoint)).url;
-}
-
-module.exports = { startCloudProxy, sharedProxy, cloudEndpoint, expectProbe, inventoryPath };
+module.exports = { startCloudProxy, expectProbe };

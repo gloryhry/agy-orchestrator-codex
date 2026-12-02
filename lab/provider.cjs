@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
 
 // `cache.systemUpdate` states, after the history, what changed in the stable system prompt
@@ -77,9 +78,9 @@ function cachedTokens(usage) {
   return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
 }
 
-async function generate({ connection, request, signal, onChunk, reasoningEffort, cache }) {
+async function generate({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
   if (usesResponses(connection, request, reasoningEffort)) {
-    return generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache });
+    return generateResponses({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache });
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
   const payload = requestFor(connection, request, reasoningEffort, cache);
@@ -88,9 +89,12 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   });
-  if (!response.ok) throw await httpError(response);
-  if (!response.body) throw new Error('The model provider returned an empty response');
+  if (!response.ok) throw await httpError(response, connection.apiKey);
+  return consumeProviderStream(response, signal, connection.apiKey,
+    () => readCompletions(response, onChunk, connection.apiKey));
+}
 
+async function readCompletions(response, onChunk, apiKey) {
   const calls = new Map();
   let finished = false;
   for await (const data of sseData(response.body)) {
@@ -101,7 +105,9 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
     } catch {
       throw new Error('The model provider returned invalid stream data');
     }
-    if (event.error) throw new Error('The model provider reported a stream error');
+    if (event.error) {
+      throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
+    }
     const choice = event.choices?.find((item) => item.index === 0 || item.index == null);
     if (choice) {
       const delta = choice.delta || {};
@@ -130,7 +136,9 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
         if (choice.finish_reason === 'tool_calls' && !calls.size) {
           throw new Error('The model reported tool calls without returning any');
         }
-        await onChunk(responseChunk(toolParts(calls), finishReasonFor(choice.finish_reason)));
+        const finishReason = finishReasonFor(choice.finish_reason);
+        const parts = finishReason === 'STOP' ? toolParts(calls) : [];
+        await onChunk(responseChunk(parts, finishReason));
         finished = true;
       }
     }

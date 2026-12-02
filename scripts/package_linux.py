@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from release_common import package_filename, parse_version
+from install_linux import desktop_actions
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,8 +60,7 @@ def desktop_entry():
         'Exec=/opt/agy-lab/agy-lab %u\nIcon=com.local.agy-lab\n'
         'Terminal=false\nStartupWMClass=agy-lab\nCategories=Development;\n'
         'MimeType=x-scheme-handler/agy-lab;\nX-AGY-Lab-Owner=com.local.agy-lab\n'
-        'Actions=Connections;\n\n[Desktop Action Connections]\nName=账号与模型连接…\n'
-        'Exec=/opt/agy-lab/agy-lab --agy-lab-open-connections\n'
+        + desktop_actions('/opt/agy-lab/agy-lab')
     )
 
 

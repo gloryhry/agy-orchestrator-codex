@@ -49,6 +49,16 @@ test('keeps catalogue values except account fields', () => {
   assert.equal(row.responseShape.fields.project.fields.id, 'string');
 });
 
+test('skips compressed diagnostic samples that exceed the sampling budget after decoding', () => {
+  const inventory = new Inventory();
+  const paddedSample = '{}'.padStart(8 * 1024 * 1024 + 1);
+  inventory.sampleResponse('POST', '/v1internal:fetchAvailableModels',
+    zlib.gzipSync(paddedSample), { ...json, 'content-encoding': 'gzip' });
+  const [row] = inventory.snapshot();
+  assert.equal(row.sampleErrors, 1);
+  assert.equal(row.responseShape, undefined);
+});
+
 test('merges every event of a streamed response', () => {
   const inventory = new Inventory();
   const events = [
@@ -130,4 +140,24 @@ test('logs every external call and describes each prefix variant once', t => {
   assert.equal(lines.at(-1).model, 'agy-ext-test');
   assert.equal(inventory.snapshot()[0].recentCalls.length, 200);
   clearTimeout(inventory.timer);
+});
+
+test('experiment responses keep Orchestrator and routing diagnostics without extra fields', () => {
+  const inventory = new Inventory();
+  const body = Buffer.from(JSON.stringify({ flags: [
+    { name: 'orchestrator-model-roles', stringValue: '{"planner":["gemini-4-neon"]}' },
+    { name: 'unrelated-flag', stringValue: 'private-value' },
+    { name: 'enable-orchestrator-model-selection', boolValue: true },
+    { name: 'enable-inference-traffic-migration', boolValue: true, account: 'private-account' },
+    { name: 'plan-execute-config', stringValue: '{"executionModel":"MODEL_PLACEHOLDER_M669","account":"private-account"}' },
+  ] }));
+  inventory.sampleResponse('POST', '/v1internal:listExperiments', body, json);
+  const [entry] = inventory.snapshot();
+  assert.deepEqual(entry.orchestratorFlags.map(flag => JSON.parse(flag)), [
+    { name: 'orchestrator-model-roles', stringValue: '{"planner":["gemini-4-neon"]}' },
+    { name: 'enable-orchestrator-model-selection', boolValue: true },
+    { name: 'enable-inference-traffic-migration', boolValue: true },
+    { name: 'plan-execute-config', stringValue: '{"executionModel":"MODEL_PLACEHOLDER_M669"}' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(entry), /private-value|private-account/);
 });

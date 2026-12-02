@@ -5,15 +5,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createSiwcAuth, SIWC_RESOURCE_URL } = require('../lab/siwc.cjs');
+const Module = require('node:module');
+const { createSiwcAuth, SIWC_ISSUER, SIWC_RESOURCE_URL } = require('../lab/siwc.cjs');
 const { generate } = require('../lab/provider.cjs');
 const { discoverModels } = require('../lab/model-discovery.cjs');
 const { variantsFor } = require('../lab/native-models.cjs');
 
-const issuer = 'https://auth.example.test';
 const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const scope = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
 function fixture(t, options = {}) {
+  const issuer = options.issuer ?? 'https://auth.example.test';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-siwc-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const storageFile = path.join(dir, 'state');
@@ -37,7 +38,7 @@ function fixture(t, options = {}) {
     const data = `${encode({ alg: 'RS256', kid })}.${encode({ iss: issuer, sub: 'account', aud: options.aud || 'assigned', nonce: options.nonce || nonce, iat: Math.floor(state.time / 1000) + (options.skew || 0), exp: Math.floor(state.time / 1000) + (options.skew || 0) + 600 })}`;
     return `${data}.${options.badSignature ? 'AAAA' : crypto.sign('RSA-SHA256', Buffer.from(data), pair.privateKey).toString('base64url')}`;
   }
-  const auth = createSiwcAuth({ issuer, storageFile, encryption, now: () => state.time,
+  const runtime = { issuer, storageFile, encryption, now: () => state.time,
     async fetch(url, init) {
       assert.equal(init.redirect, 'error');
       const endpoint = new URL(url).pathname;
@@ -55,6 +56,7 @@ function fixture(t, options = {}) {
       }
       assert.equal(init.body.get('redirect_uri'), state.callback);
       assert.equal(crypto.createHash('sha256').update(init.body.get('code_verifier')).digest('base64url'), state.challenge);
+      if (options.denyExchange) return new Response(null, { status: 403 });
       return Response.json({ access_token: 'first-token', refresh_token: 'first-refresh', token_type: 'Bearer', expires_in: 120, scope, id_token: jwt(state.nonce, 'initial') });
     },
     async openBrowser(url) {
@@ -73,9 +75,48 @@ function fixture(t, options = {}) {
       assert.equal(reply.status, 200);
       assert.doesNotMatch(await reply.text(), /private-code|assigned|access_denied/);
     },
-  });
-  return { auth, state, storageFile };
+  };
+  return { auth: createSiwcAuth(runtime), runtime, state, storageFile };
 }
+
+test('desktop completes browser sign-in when the OIDC discovery URL returns 403', async t => {
+  const { runtime, storageFile } = fixture(t, { issuer: SIWC_ISSUER });
+  const electron = {
+    app: { getPath: () => path.dirname(storageFile) },
+    safeStorage: { isEncryptionAvailable: runtime.encryption.isAvailable,
+      encryptString: runtime.encryption.encrypt, decryptString: runtime.encryption.decrypt },
+  };
+  const load = Module._load;
+  t.mock.method(Module, '_load', function (name, ...args) {
+    return name === 'electron' ? electron : load.call(this, name, ...args);
+  });
+  const localFetch = globalThis.fetch;
+  const steps = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const target = new URL(url);
+    if (target.hostname === '127.0.0.1') return localFetch(url, init);
+    assert.equal(target.origin, SIWC_ISSUER);
+    steps.push(target.pathname);
+    if (target.pathname === '/.well-known/openid-configuration') return new Response(null, { status: 403 });
+    if (target.pathname === '/api/accounts/oauth/token') return runtime.fetch(SIWC_ISSUER + '/token', init);
+    assert.equal(target.pathname, '/.well-known/jwks.json');
+    return runtime.fetch(SIWC_ISSUER + '/keys', init);
+  });
+  const accounts = require('../lab/siwc-desktop.cjs');
+  const [account] = await accounts.add({ openBrowser(url) {
+    const target = new URL(url);
+    assert.equal(target.origin, SIWC_ISSUER);
+    steps.push(target.pathname);
+    return runtime.openBrowser(url);
+  } });
+  assert.equal(account.sharing, true);
+  assert.deepEqual(steps, ['/api/accounts/authorize', '/api/accounts/oauth/token', '/.well-known/jwks.json']);
+});
+
+test('identifies a 403 returned by the authorization code exchange', async t => {
+  const { auth } = fixture(t, { denyExchange: true });
+  await assert.rejects(auth.signIn(), { code: 'siwc_request_failed', message: '用授权码换取登录凭据失败：ChatGPT 拒绝了请求。 (HTTP 403)' });
+});
 
 test('verifies OAuth, encrypts credentials, checkpoints rotation and revokes', async t => {
   const { auth, state, storageFile } = fixture(t);
@@ -156,7 +197,7 @@ test('uses the fixed subscription endpoint for catalog and Responses without API
     return replies.shift();
   });
   assert.deepEqual(await discoverModels(connection), [{ id: 'example', displayName: 'Example' }]);
-  assert.match(variantsFor(connection).label, /ChatGPT 订阅/);
+  assert.match(variantsFor(connection)[0].label, /ChatGPT 订阅/);
   const run = () => generate({ connection, cacheKey: 'unused', request: { systemInstruction: { parts: [{ text: 'Guide' }] }, contents: [{ role: 'user', parts: [{ text: 'Hi' }] }], generationConfig: { maxOutputTokens: 40 } }, onChunk() {} });
   await run();
   await assert.rejects(run(), /重新登录/);

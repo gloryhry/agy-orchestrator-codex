@@ -6,7 +6,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from bundle_context import MACOS_CAP_OFFSETS  # noqa: E402
-from bundle_login import IMAGE_BASE, MACOS_LAYOUTS  # noqa: E402
+from bundle_login import IMAGE_BASE, MACOS_LAYOUTS, patch_macos_layout  # noqa: E402
+from bundle_cli import CLI_STORAGE_LITERALS, MACOS_CLI_CAP_OFFSETS, MACOS_CLI_LAYOUTS  # noqa: E402
+import tempfile  # noqa: E402
 
 
 def adrp_add_target(pc, adrp, add):
@@ -19,7 +21,7 @@ def adrp_add_target(pc, adrp, add):
 
 class MacLayoutTest(unittest.TestCase):
     def test_instruction_templates_target_native_literals(self):
-        layouts = set(MACOS_LAYOUTS.values())
+        layouts = set(MACOS_LAYOUTS.values()) | set(MACOS_CLI_LAYOUTS.values())
         for layout in layouts:
             native_offsets = {
                 "account": layout.native_account_offset,
@@ -47,6 +49,37 @@ class MacLayoutTest(unittest.TestCase):
 
     def test_context_cap_versions_match_login_versions(self):
         self.assertEqual(set(MACOS_CAP_OFFSETS), set(MACOS_LAYOUTS))
+        self.assertEqual(set(MACOS_CLI_CAP_OFFSETS), set(MACOS_CLI_LAYOUTS))
+
+    def test_cli_layout_redirects_every_load_to_its_own_names(self):
+        layout = MACOS_CLI_LAYOUTS["1.5.16"]
+        with tempfile.TemporaryFile() as stream:
+            # A sparse stand-in holding only the bytes the patch checks.
+            stream.write(bytes.fromhex("cffaedfe0c000001"))
+            for offset, value in ((layout.native_account_offset, b"antigravity"),
+                                  (layout.native_fallback_offset, b".gemini"),
+                                  (layout.native_plugin_offset, b"antigravity.plugins")):
+                stream.seek(offset)
+                stream.write(value)
+            for load in layout.loads:
+                stream.seek(load.offset)
+                stream.write(bytes.fromhex(load.expected_hex))
+            stream.seek(layout.cave_offset + 64)
+            stream.write(b"\0")
+            patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
+            stream.seek(layout.cave_offset)
+            self.assertEqual(stream.read(len(CLI_STORAGE_LITERALS)), CLI_STORAGE_LITERALS)
+            names = {"account": b"agy-lab-cli", "fallback": b".agy-cli", "plugin": b"agy-lab-cli.plugins"}
+            for load in layout.loads:
+                stream.seek(load.offset)
+                word0, word1, word2 = struct.unpack("<III", stream.read(12))
+                target = adrp_add_target(IMAGE_BASE + load.offset, word0, word1) - IMAGE_BASE
+                stream.seek(target)
+                self.assertEqual(stream.read(len(names[load.literal]) + 1), names[load.literal] + b"\0")
+                if load.length_register is not None:
+                    self.assertEqual(word2, 0xD2800100 | load.length_register)
+            with self.assertRaisesRegex(ValueError, "not empty"):
+                patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
 
 
 if __name__ == "__main__":

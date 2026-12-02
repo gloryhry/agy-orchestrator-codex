@@ -69,7 +69,13 @@ def patch_ssh_args(remote):
 def patch_remote_manager(remote):
     def transform(source):
         anchor = "            createTransport: (socksPort) => (0, transport_1.openTransport)(entry.hostId, socksPort),"
-        return replace_once(source, anchor, "            labHostId: entry.hostId,\n" + anchor, "SSH connection options")
+        source = replace_once(source, anchor, "            labHostId: entry.hostId,\n" + anchor, "SSH connection options")
+        ready = "            this.onConnected(entry, sshSession);\n"
+        return replace_once(
+            source, ready,
+            ready + "            require('../lab/error-backends.cjs').setSshErrorBackend(entry.hostId, conn, sshSession.discovery);\n",
+            "SSH error monitoring lifecycle",
+        )
 
     update_file(remote / "remoteManager.js", transform)
 

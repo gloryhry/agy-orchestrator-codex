@@ -1474,7 +1474,7 @@ diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed
 diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidecars/monitor/pricing.mjs
 --- agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 01:36:41
 +++ agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 03:08:08
-@@ -6,6 +6,48 @@
+@@ -6,6 +6,49 @@
  const ARGON_INTRO_END = Date.UTC(2026, 11, 1); // 2026-12-01 00:00:00 UTC
  const FLASH3_INTRO_END = Date.UTC(2027, 0, 1); // 2027-01-01 00:00:00 UTC
  
@@ -1498,7 +1498,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
 +const OPENAI_CATALOG = Object.fromEntries(OPENAI_RATES.map(([id, name, short, long]) =>
 +  [id, { name, tiers: [openAiTier(272_000, short), openAiTier(Infinity, long)] }]));
 +
-+// AGY Lab labels external models "<model> · <ChatGPT 订阅 | provider host> (<effort>)".
++// The Fast subscription variant uses the same model and subscription source for estimates.
 +const EXTERNAL_LABEL = /^([\w.-]+) · (.+?)(?: \([^)]*\))?$/;
 +const SUBSCRIPTION_SOURCE = 'ChatGPT 订阅';
 +const OPENAI_SOURCES = new Set([SUBSCRIPTION_SOURCE, 'api.openai.com']);
@@ -1507,7 +1507,8 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
 +  const label = typeof info === 'string' ? info : info?.modelDisplayName;
 +  const matched = stripModelPath(label).match(EXTERNAL_LABEL);
 +  if (!matched) return null;
-+  const [, model, source] = matched;
++  const [, model, labelSource] = matched;
++  const source = labelSource === `${SUBSCRIPTION_SOURCE} Fast` ? SUBSCRIPTION_SOURCE : labelSource;
 +  return { model, source, billing: source === SUBSCRIPTION_SOURCE ? 'chatgpt' : 'key' };
 +}
 +
@@ -1523,7 +1524,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  export const MODEL_CATALOG = {
    'gemini-4-hydrogen': { name: 'Gemini 4 Hydrogen', input: 1.5, cached: 0.075, output: 7.5 },
    'gemini-4-argon': {
-@@ -82,6 +124,7 @@
+@@ -82,6 +125,7 @@
    'claude-opus-4': { name: 'Claude Opus 4', input: 15.0, cached: 1.5, cacheWrite: 18.75, output: 75.0 },
    'claude-sonnet-4': { name: 'Claude Sonnet 4', input: 3.0, cached: 0.3, cacheWrite: 3.75, output: 15.0 },
    'gpt-oss-120b': { name: 'GPT-OSS 120B', input: 0.15, cached: 0.075, output: 0.6 },
@@ -1531,7 +1532,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  };
  
  const NAME_PATTERNS = [
-@@ -172,6 +215,8 @@
+@@ -172,6 +216,8 @@
  export function matchModelName(raw) {
    const cleaned = stripModelPath(raw);
    if (!cleaned) return null;
@@ -1540,7 +1541,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    for (const [pattern, id] of NAME_PATTERNS) {
      if (pattern.test(cleaned)) return id;
    }
-@@ -186,6 +231,9 @@
+@@ -186,6 +232,9 @@
      return matchModelName(cleaned) || ROUTE_ALIASES[cleaned.toLowerCase()] || null;
    }
    if (typeof info === 'number') return ENUM_TO_ID[info] || null;
@@ -1550,7 +1551,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    const resp = stripModelPath(info.responseModel);
    const full = stripModelPath(info.responseModelFull);
    return matchModelName(full)
-@@ -223,7 +271,9 @@
+@@ -223,7 +272,9 @@
    const cached = turn.cached || 0;
    const cacheWrite = turn.cacheWrite || 0;
    const output = turn.output || 0;
@@ -1561,7 +1562,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    if (!rates) return null;
    const inputCost = (input / 1e6) * rates.input;
    const cacheCost = (cached / 1e6) * rates.cached + (cacheWrite / 1e6) * rates.cacheWrite;
-@@ -249,25 +299,34 @@
+@@ -249,25 +300,34 @@
    return disp || id || (info.model ? `#${info.model}` : '');
  }
  
@@ -1612,7 +1613,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    });
  }
  
-@@ -277,25 +336,17 @@
+@@ -277,25 +337,17 @@
    const fallbackWhen = options.fallbackWhen ?? null;
    const resolved = resolveTurnModels(turns);
    return turns.map((turn, i) => {
@@ -1645,7 +1646,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
      };
    });
  }
-@@ -373,6 +424,32 @@
+@@ -373,6 +425,32 @@
    };
  }
  
@@ -1678,7 +1679,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  /** 汇总整场会话的等价 API 价格、单模型明细与覆盖情况。 */
  export function summarizeCosts(turns, options = {}) {
    return aggregatePriced(priceTurns(turns, options));
-@@ -391,8 +468,8 @@
+@@ -391,8 +469,8 @@
    { id: 'claude', name: 'Claude / GPT', hint: 'Claude · GPT-OSS' },
  ]);
  

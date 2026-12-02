@@ -60,15 +60,6 @@ function effortsFor(connection) {
   return connection.effortOverride ?? connection.reasoningEfforts ?? knownEfforts(connection.model);
 }
 
-function reasoningVariants(connection) {
-  const model = connection.model;
-  const id = model.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'external-model';
-  return [
-    { id, label: model },
-    ...effortsFor(connection).map(effort => ({ id: id + '-' + effort, label: model + ' · ' + effort, effort })),
-  ];
-}
-
 const OPENAI_ORIGIN = 'https://api.openai.com';
 
 function isOfficialOpenAI(connection) {
@@ -88,4 +79,4 @@ function usesResponses(connection, request, effort) {
     (effort !== undefined || request.tools?.length > 0);
 }
 
-module.exports = { effortsFor, reasoningVariants, usesResponses, isOfficialOpenAI, wireApiChoosable };
+module.exports = { effortsFor, usesResponses, isOfficialOpenAI, wireApiChoosable };

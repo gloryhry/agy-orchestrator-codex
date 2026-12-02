@@ -70,15 +70,19 @@ def _patch_macos(binary):
         version = plistlib.load(stream).get("CFBundleShortVersionString")
     if version not in MACOS_CAP_OFFSETS:
         raise ValueError(f"unsupported language server version: {version!r}")
-    cap_offset = MACOS_CAP_OFFSETS[version]
     with binary.open("r+b") as stream:
-        if stream.read(8) != bytes.fromhex("cffaedfe0c000001"):
-            raise ValueError("expected an ARM64 Mach-O language server")
-        stream.seek(cap_offset)
-        if stream.read(len(MACOS_CAP_CODE)) != MACOS_CAP_CODE:
-            raise ValueError(f"unsupported checkpoint cap code at {cap_offset:#x}")
-        stream.seek(cap_offset + 20)
-        stream.write(ARM64_NOP)
+        patch_macos_cap(stream, MACOS_CAP_OFFSETS[version])
+
+
+def patch_macos_cap(stream, cap_offset):
+    stream.seek(0)
+    if stream.read(8) != bytes.fromhex("cffaedfe0c000001"):
+        raise ValueError("expected an ARM64 Mach-O language server")
+    stream.seek(cap_offset)
+    if stream.read(len(MACOS_CAP_CODE)) != MACOS_CAP_CODE:
+        raise ValueError(f"unsupported checkpoint cap code at {cap_offset:#x}")
+    stream.seek(cap_offset + 20)
+    stream.write(ARM64_NOP)
 
 
 def patch_x64_cap(image, patch, function_name):

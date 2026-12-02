@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { configureClient, exchangeGoogleRefreshToken } = require('../lab/google-oauth.cjs');
+const { configureClient, exchangeGoogleRefreshToken, isConfigured } = require('../lab/google-oauth.cjs');
 
 const DESKTOP_CLIENT = { client_id: 'test-client-id', client_secret: 'test-client-secret' };
 configureClient(DESKTOP_CLIENT);
@@ -13,6 +13,14 @@ const tokenResponse = {
 };
 const userinfo = { email: ' User@Example.test ', email_verified: true };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+
+test('reports whether the desktop client is configured', () => {
+  assert.equal(isConfigured(), true);
+  configureClient(null);
+  assert.equal(isConfigured(), false);
+  configureClient(DESKTOP_CLIENT);
+  assert.equal(isConfigured(), true);
+});
 
 test('renews an RT with the public desktop client and verifies the email', async () => {
   const calls = [];

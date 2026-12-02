@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from package_linux import APP_ID, TEMPLATES, desktop_entry, package_linux
+from install_linux import desktop_entry as user_desktop_entry
 from verify_linux import protocol_evidence, verify_linux
 
 
@@ -20,6 +21,21 @@ class FixtureTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+
+
+class DesktopActionParityTest(unittest.TestCase):
+    def test_user_and_deb_launchers_expose_the_desktop_menu_actions(self):
+        project = Path(__file__).resolve().parents[1]
+        actions = json.loads(subprocess.check_output(
+            ['node', '-p', 'JSON.stringify(require("./lab/menu-actions.cjs"))'],
+            cwd=project, encoding='utf-8'))
+        expected = 'Actions=' + ''.join(action['actionId'] + ';' for action in actions) + '\n'
+        for entry in (desktop_entry(), user_desktop_entry(Path('/tmp/Lab 中文 a% b$'))):
+            self.assertIn(expected, entry)
+            for action in actions:
+                self.assertIn('[Desktop Action ' + action['actionId'] + ']\n', entry)
+                self.assertIn('Name=' + action['label'] + '\n', entry)
+                self.assertIn(' ' + action['flag'] + '\n', entry)
 
 
 @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb is unavailable')

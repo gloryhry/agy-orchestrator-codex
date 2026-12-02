@@ -19,6 +19,86 @@ test('converts Gemini integer keywords encoded as strings', () => {
   assert.deepEqual(properties.maxItems, { type: 'integer', description: '12' });
 });
 
+for (const schemaField of ['parametersJsonSchema', 'parameters']) {
+  test(`preserves literal values and the input schema in ${schemaField}`, () => {
+    const record = { type: 'UPDATE', minItems: '007' };
+    const values = {
+      const: record,
+      enum: [record, [record, 'UPDATE'], '007'],
+      default: [record, '007'],
+      example: { operations: [record], type: 'UPDATE' },
+      examples: ['UPDATE', record, [record, '007']],
+    };
+    const schema = schemaField === 'parameters'
+      ? { type: 'OBJECT', properties: {
+        type: { type: 'OBJECT', const: values.const },
+        default: { type: 'ARRAY', minItems: '2', default: values.default },
+        maxItems: { type: 'OBJECT', example: values.example },
+        const: { type: 'ARRAY', maxItems: '3', examples: values.examples },
+        enum: { type: 'STRING', minLength: '1', enum: values.enum },
+      } }
+      : { type: 'object', properties: { steps: { type: 'array', minItems: 2, ...values } } };
+    const original = structuredClone(schema);
+    const [tool] = toolsFor({ tools: [{ functionDeclarations: [{ name: 'update_steps', [schemaField]: schema }] }] });
+    assert.deepEqual(schema, original);
+    if (schemaField === 'parametersJsonSchema') {
+      assert.deepEqual(tool.function.parameters, original);
+    } else {
+      assert.deepEqual(tool.function.parameters, { type: 'object', properties: {
+        type: { ...original.properties.type, type: 'object' },
+        default: { ...original.properties.default, type: 'array', minItems: 2 },
+        maxItems: { ...original.properties.maxItems, type: 'object' },
+        const: { ...original.properties.const, type: 'array', maxItems: 3 },
+        enum: { ...original.properties.enum, type: 'string', minLength: 1 },
+      } });
+    }
+  });
+}
+
+test('converts Gemini subschemas without treating map keys as schema keywords', () => {
+  const child = { type: 'ARRAY', minItems: '7', maxItems: '9' };
+  const schema = {
+    type: 'OBJECT', minProperties: '1', maxProperties: '10',
+    properties: {
+      type: child, default: child, maxItems: child, const: child, enum: child,
+      tuple: { type: 'ARRAY', items: [child] },
+      label: { type: 'STRING', minLength: '2', maxLength: '12' },
+      count: { type: 'INTEGER' }, active: { type: 'BOOLEAN' },
+    },
+    items: child, prefixItems: [child], additionalProperties: child, contains: child,
+    not: child, if: child, then: child, else: child,
+    allOf: [child], anyOf: [child], oneOf: [child],
+    $defs: { type: child }, definitions: { default: child }, patternProperties: { maxItems: child },
+    dependentSchemas: { const: child }, dependencies: { enum: child, tuple: ['type', 'default'] },
+  };
+  const original = structuredClone(schema);
+  const [tool] = toolsFor({ tools: [{ functionDeclarations: [{ name: 'update_steps', parameters: schema }] }] });
+  assert.deepEqual(schema, original);
+  const result = tool.function.parameters;
+  const converted = { type: 'array', minItems: 7, maxItems: 9 };
+  assert.equal(result.type, 'object');
+  assert.equal(result.minProperties, 1);
+  assert.equal(result.maxProperties, 10);
+  for (const key of ['type', 'default', 'maxItems', 'const', 'enum']) {
+    assert.deepEqual(result.properties[key], converted, `properties.${key}`);
+  }
+  assert.deepEqual(result.properties.tuple, { type: 'array', items: [converted] });
+  assert.deepEqual(result.properties.label, { type: 'string', minLength: 2, maxLength: 12 });
+  assert.deepEqual(result.properties.count, { type: 'integer' });
+  assert.deepEqual(result.properties.active, { type: 'boolean' });
+  for (const key of ['items', 'additionalProperties', 'contains', 'not', 'if', 'then', 'else']) {
+    assert.deepEqual(result[key], converted, key);
+  }
+  for (const key of ['prefixItems', 'allOf', 'anyOf', 'oneOf']) {
+    assert.deepEqual(result[key], [converted], key);
+  }
+  assert.deepEqual(result.$defs, { type: converted });
+  assert.deepEqual(result.definitions, { default: converted });
+  assert.deepEqual(result.patternProperties, { maxItems: converted });
+  assert.deepEqual(result.dependentSchemas, { const: converted });
+  assert.deepEqual(result.dependencies, { enum: converted, tuple: ['type', 'default'] });
+});
+
 test('pairs tool results sent in model-role contents', () => {
   const messages = messagesFor({ contents: [
     { role: 'user', parts: [{ text: 'run tests' }] },
@@ -32,6 +112,33 @@ test('pairs tool results sent in model-role contents', () => {
     { role: 'tool', tool_call_id: 'call_1', content: '{"output":"2 failed"}' },
     { role: 'assistant', content: 'Two tests fail.' },
   ]);
+});
+
+test('replays a Gemini handoff to ChatGPT without empty thought items', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const connection = { authType: 'siwc', model: 'gpt-6' };
+  const call = { functionCall: { name: 'exit_plan_mode', args: { plan: 'Update the sample.' } } };
+  const result = { functionResponse: { name: 'exit_plan_mode', response: 'Plan mode is off.' } };
+  const request = { contents: [
+    { role: 'user', parts: [{ text: 'Update the sample.' }] },
+    { role: 'model', parts: [{ thought: true, thoughtSignature: 'sig' }] },
+    { role: 'model', parts: [{ thoughtSignature: 'sig' }] },
+    { role: 'model', parts: [call] },
+    { role: 'model', parts: [result] },
+  ] };
+  assert.deepEqual(messagesFor(request).map(message => message.role), ['user', 'assistant', 'tool']);
+  assert.deepEqual(requestFor(connection, request).input, [
+    { role: 'user', content: 'Update the sample.' },
+    { type: 'function_call', call_id: 'call_history_1', name: 'exit_plan_mode', arguments: '{"plan":"Update the sample."}' },
+    { type: 'function_call_output', call_id: 'call_history_1', output: 'Plan mode is off.' },
+  ]);
+
+  const inlineData = { mimeType: 'application/pdf', data: 'AA==' };
+  for (const part of [{ inlineData }, { thought: true, inlineData }]) {
+    const attachment = { contents: [{ role: 'model', parts: [part] }] };
+    assert.throws(() => messagesFor(attachment), /does not support this message attachment/);
+    assert.throws(() => requestFor(connection, attachment), /does not support this message attachment/);
+  }
 });
 
 test('sends a model-role tool attachment in Chat and Responses requests', () => {
@@ -128,22 +235,22 @@ test('places attachments after all parallel tool results and before later messag
   ]);
 });
 
-test('retries a request that failed before any response, up to three times', async () => {
+test('retries a request that failed before any response, up to five times', async () => {
   const { postStream } = require('../lab/provider-wire.cjs');
   const reset = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('other side closed'), { code: 'ECONNRESET' }) });
   let calls = 0;
   const ok = { ok: true };
   const recovered = await postStream('https://example.test', {}, {
-    delay: 0, fetch: async () => { calls += 1; if (calls < 3) throw reset(); return ok; },
+    delay: 0, fetch: async () => { calls += 1; if (calls < 6) throw reset(); return ok; },
   });
   assert.equal(recovered, ok);
-  assert.equal(calls, 3);
+  assert.equal(calls, 6);
 
   calls = 0;
   await assert.rejects(postStream('https://example.test', {}, {
     delay: 0, fetch: async () => { calls += 1; throw reset(); },
-  }), /fetch failed \(ECONNRESET: other side closed\)，已自动重试 3 次/);
-  assert.equal(calls, 4);
+  }), /fetch failed \(ECONNRESET: other side closed\)，已自动重试 5 次/);
+  assert.equal(calls, 6);
 });
 
 test('does not retry a request the caller cancelled', async () => {
@@ -154,5 +261,21 @@ test('does not retry a request the caller cancelled', async () => {
   await assert.rejects(postStream('https://example.test', { signal: controller.signal }, {
     delay: 0, fetch: async () => { calls += 1; throw new DOMException('aborted', 'AbortError'); },
   }));
+  assert.equal(calls, 1);
+});
+
+test('cancelling during the retry delay ends the request immediately', { timeout: 2000 }, async () => {
+  const { postStream } = require('../lab/provider-wire.cjs');
+  const controller = new AbortController();
+  let calls = 0;
+  const request = postStream('https://example.test', { signal: controller.signal }, {
+    delay: 10000,
+    fetch: async () => {
+      calls++;
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    },
+  });
+  setImmediate(() => controller.abort());
+  await assert.rejects(request, { name: 'AbortError' });
   assert.equal(calls, 1);
 });

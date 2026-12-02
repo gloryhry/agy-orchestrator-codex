@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
 
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 
@@ -144,7 +145,7 @@ function toolFields(request, allowedTools) {
 
 // `cache` carries the prompt-cache key, the callable tools when `request.tools` is a stable
 // superset, and a system-instruction update to append after the history.
-function requestFor(connection, request, effort, cache = {}) {
+function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {
@@ -154,7 +155,7 @@ function requestFor(connection, request, effort, cache = {}) {
   // Other providers may not accept developer messages after the history.
   if (cache.systemUpdate) input.push({ role: isCompatible(connection) ? 'user' : 'developer', content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
-  if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key);
+  if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
   const payload = {
     model: connection.model,
     input,
@@ -163,8 +164,8 @@ function requestFor(connection, request, effort, cache = {}) {
     // The AGY language server discards call IDs from tool results.
     parallel_tool_calls: false,
   };
-  // Other providers may reject parameters they do not know and rarely return encrypted
-  // reasoning, so the cache key and the reasoning replay are OpenAI's only.
+  // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
+  // they return is still replayed with the corresponding tool call.
   if (!isCompatible(connection)) {
     payload.include = ['reasoning.encrypted_content'];
     if (cache.key) payload.prompt_cache_key = cache.key;
@@ -180,9 +181,10 @@ function requestFor(connection, request, effort, cache = {}) {
 // `prompt_cache_options` (tested 2026-11-26); reasoning replay and the single-call rule apply only
 // when tools are sent. The system prompt goes in a leading developer message: from GPT-6.2 on,
 // top-level `instructions` follow the input and are never cached.
-function subscriptionRequest(connection, input, effort, tools, cacheKey) {
+function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
+  if (serviceTier === 'fast') payload.service_tier = serviceTier;
   if (effort) payload.reasoning = { effort };
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
@@ -247,28 +249,33 @@ async function emitCompleted(response, onChunk, openai) {
   }
 }
 
-// Resolves with the provider's cache-write count, which has no Gemini usage field.
-async function generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache }) {
+// Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
+async function generateResponses({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
-  const payload = requestFor(connection, request, reasoningEffort, cache);
+  const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
   const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...clientHeaders(connection, cache?.session) };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   });
-  if (!response.ok) {
-    if (isSiwc) throw formatSiwcError(await response.json().catch(() => null), response.status);
-    throw await httpError(response);
-  }
-  if (!response.body) throw new Error('The model provider returned an empty response');
+  if (!response.ok) throw await httpError(response, connection.apiKey, isSiwc ? formatSiwcError : undefined);
+  return consumeProviderStream(response, signal, connection.apiKey,
+    () => readResponses(response, onChunk, { openai, isSiwc, apiKey: connection.apiKey }));
+}
 
+async function readResponses(response, onChunk, { openai, isSiwc, apiKey }) {
   let finished = false;
   let completed;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
-    const event = JSON.parse(data);
+    let event;
+    try {
+      event = JSON.parse(data);
+    } catch {
+      throw new Error('The model provider returned invalid stream data');
+    }
     if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
       await onChunk(responseChunk([{ text: event.delta }]));
     } else if (event.type === 'response.reasoning_summary_text.delta' ||
@@ -280,15 +287,18 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
       completed = event.response;
       finished = true;
     } else if (event.type === 'response.failed' || event.type === 'error') {
-      if (isSiwc) throw formatSiwcError(event.response || event, response.status);
-      // OpenAI has used several shapes for stream errors; fall back to the raw event.
-      const error = event.error || event.response?.error || event;
-      const detail = [error.code, error.message].filter(Boolean).join(': ') || JSON.stringify(event);
-      throw new Error(`The model provider reported a response error${detail ? `: ${detail.slice(0, 500)}` : ''}`);
+      const error = isSiwc ? formatSiwcError(event.response || event, response.status)
+        : new Error('The model provider reported a response error');
+      throw withProviderDetails(error, response, event, apiKey);
     }
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
-  return { cacheWriteTokens: completed.usage?.input_tokens_details?.cache_write_tokens };
+  const outcome = { cacheWriteTokens: completed.usage?.input_tokens_details?.cache_write_tokens };
+  const actualTier = completed.service_tier;
+  if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(actualTier)) {
+    outcome.serviceTier = actualTier;
+  }
+  return outcome;
 }
 
 module.exports = { generateResponses, requestFor };

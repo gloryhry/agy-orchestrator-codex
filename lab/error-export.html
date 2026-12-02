@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'">
+  <title>导出错误信息</title>
+  <link rel="stylesheet" href="connections.css">
+  <style>
+    main { padding: 22px; }
+    label { display: block; font-weight: 600; margin-bottom: 7px; }
+    select { width: 100%; height: 32px; padding: 0 8px; font: inherit; color: var(--text); background: var(--control); border: 1px solid var(--control-line); border-radius: 6px; }
+    #summary { margin: 8px 0; min-height: 20px; }
+    footer { display: flex; align-items: center; gap: 8px; margin-top: 22px; }
+    footer small { margin-right: auto; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <label for="scope">导出范围</label>
+    <select id="scope" autofocus></select>
+    <p id="summary" class="muted" role="status"></p>
+    <footer>
+      <small>本机保留 7 天，最多 500 条</small>
+      <button id="cancel">取消</button>
+      <button id="save" class="primary" disabled>存为文本…</button>
+    </footer>
+  </main>
+</body>
+</html>

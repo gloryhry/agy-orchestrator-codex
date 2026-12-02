@@ -1,0 +1,23 @@
+Antigravity Lab CLI
+
+准备官方 agy 1.5.16、Python 3.9+ 和 Node.js 22+，完整解压本包。
+With the official agy 1.5.16, Python 3.9+, and Node.js 22+ installed, extract this ZIP.
+
+进入本文件所在目录，在终端运行 / From this folder, run in a terminal:
+  macOS / Linux:  python3 scripts/install_cli.py
+  Windows:        py -3 scripts/install_cli.py
+
+安装器从 PATH 查找原版 agy。也可以用 --source 指定官方可执行文件，
+或用 --output 指定一个空目录，生成可移动的同平台副本。
+The installer finds the official agy on PATH. Use --source to select its executable,
+or --output to build a portable copy in an empty directory for the same platform.
+
+首次使用 / First run:
+  agy-lab init
+  agy-lab --help
+
+如果命令不在 PATH 上，使用安装器打印的完整路径。
+If the command isn't on PATH, use the full path printed by the installer.
+
+使用说明 / Usage: https://github.com/Fanch-hui/agy-lab#独立终端命令-agy-lab
+Official agy 1.5.16: https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16

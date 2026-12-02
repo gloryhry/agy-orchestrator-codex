@@ -107,13 +107,4 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
   return { list, add, signIn, setActive, remove, getAccessToken };
 }
 
-let singleton;
-function defaults() {
-  if (!singleton) {
-    const { app, safeStorage } = require('electron');
-    singleton = createSiwcAccounts({ directory: app.getPath('userData'), encryption: require('./credential-storage.cjs').credentialStorage(safeStorage) });
-  }
-  return singleton;
-}
-module.exports = { createSiwcAccounts,
-  ...Object.fromEntries(['list', 'add', 'signIn', 'setActive', 'remove', 'getAccessToken'].map(key => [key, (...args) => defaults()[key](...args)])) };
+module.exports = { createSiwcAccounts };

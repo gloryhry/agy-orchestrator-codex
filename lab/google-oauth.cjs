@@ -27,6 +27,7 @@ function loadClient() {
 
 let desktopClient = loadClient();
 const clientId = () => desktopClient?.client_id ?? null;
+const isConfigured = () => desktopClient !== null;
 
 function configureClient(client) {
   desktopClient = client && typeof client.client_id === 'string' && client.client_id ? client : null;
@@ -149,4 +150,4 @@ async function exchangeGoogleRefreshToken(refreshToken, { client = desktopClient
   };
 }
 
-module.exports = { AICODE_SCOPE, clientId, configureClient, exchangeGoogleRefreshToken };
+module.exports = { AICODE_SCOPE, clientId, configureClient, exchangeGoogleRefreshToken, isConfigured };

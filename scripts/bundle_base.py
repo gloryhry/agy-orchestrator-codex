@@ -12,6 +12,8 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+from bundle_binary import sha256_file
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER_OAUTH_CONFIG = Path("build/source/google-oauth-client.json")
@@ -38,14 +40,6 @@ TEAM_BOUND_ENTITLEMENTS = {
 
 def run(*args):
     subprocess.run([str(value) for value in args], check=True)
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def tree_sha256(root):
@@ -291,7 +285,7 @@ def patch_language_server(app_root):
             source,
             "    const loginShellEnv = await shellEnvReads.take();",
             """    const loginShellEnv = await shellEnvReads.take();
-    const labCloudEndpoint = await require('./lab/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
+    const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
     const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT) : null;""",
             "language-server startup",
         )
@@ -324,6 +318,21 @@ def patch_language_server(app_root):
             "        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;",
             "        const isSelfRestart = (code === LS_RESTART_EXIT_CODE && !signal) || await require('./lab/ls-restart.cjs').beforeRestart();",
             "language-server restart request",
+        )
+
+    update_file(path, transform)
+
+
+def patch_error_backend(app_root):
+    path = app_root / "dist" / "authBootstrap.js"
+
+    def transform(source):
+        anchor = "        _activeLsCsrfToken = params.csrfToken;\n    }\n}"
+        return replace_once(
+            source, anchor,
+            "        _activeLsCsrfToken = params.csrfToken;\n    }\n"
+            "    require('./lab/error-backends.cjs').setLocalErrorBackend(_activeLsPort, _activeLsCsrfToken);\n}",
+            "language server error monitoring lifecycle",
         )
 
     update_file(path, transform)
@@ -433,7 +442,7 @@ def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
     excluded = ([] if chinese else ['zh.cjs', 'zh-runtime.js'])
-    excluded += ['google-oauth-client.json', '__pycache__', '*.pyc']
+    excluded += ['google-oauth-client.json', 'cli-*.cjs', '__pycache__', '*.pyc']
     # The sidecar bootstrap is copied into the payload, not the Electron module directory.
     excluded.append('context-speed-bootstrap.mjs')
     if not context_speed:
@@ -453,6 +462,7 @@ def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_
     patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)
     patch_language_server(app_root)
+    patch_error_backend(app_root)
     patch_wsl(app_root)
     patch_ssh(app_root, enabled=ssh)
     patch_menu(app_root)
