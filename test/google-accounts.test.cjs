@@ -4,62 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
-const { createGoogleAccounts } = require('../lab/google-accounts.cjs');
 const { AICODE_SCOPE, exchangeGoogleRefreshToken } = require('../lab/google-oauth.cjs');
-const { createKeychainSlot } = require('../lab/google-credential-slot.cjs');
-
-function payload(email, refreshToken) {
-  return { token: { refresh_token: refreshToken, access_token: 'access-fixture', token_type: 'Bearer',
-    expiry: '2030-01-01T00:00:00Z' }, id_token_email: email };
-}
-function encoded(data) {
-  return 'go-keyring-base64:' + Buffer.from(JSON.stringify(data)).toString('base64');
-}
-function value(email, token = 'refresh-fixture') {
-  return encoded(payload(email, token));
-}
-function legacy(email, token) {
-  return { email, value: encoded({ token: { refresh_token: token }, id_token_email: email }) };
-}
-function fixture(t, { refresh } = {}) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-google-accounts-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const storageFile = path.join(directory, 'google-accounts.json');
-  const key = crypto.randomBytes(32);
-  let writes = 0;
-  const encryption = {
-    isAvailable: () => true,
-    encrypt(text) {
-      writes++;
-      const iv = crypto.randomBytes(12), cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-      const ciphertext = Buffer.concat([cipher.update(text), cipher.final()]);
-      return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]);
-    },
-    decrypt(data) {
-      const cipher = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
-      cipher.setAuthTag(data.subarray(12, 28));
-      return Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString();
-    },
-  };
-  const slot = {
-    value: undefined, writes: 0, removals: 0,
-    payloadOf: createKeychainSlot({ service: 'test', account: 'test' }).payloadOf,
-    valueFromPayload: createKeychainSlot({ service: 'test', account: 'test' }).valueFromPayload,
-    async read() { return this.value; },
-    async write(next) { this.writes++; this.value = next; },
-    async remove() { this.removals++; this.value = undefined; },
-  };
-  const restart = { count: 0, gate: undefined };
-  const restartWith = async action => { restart.count++; await restart.gate; return action(); };
-  const accounts = createGoogleAccounts({ storageFile, encryption, slot, restartWith, refresh });
-  const stored = () => JSON.parse(encryption.decrypt(Buffer.from(JSON.parse(fs.readFileSync(storageFile)).encrypted, 'base64')));
-  const seedStore = data => fs.writeFileSync(storageFile, JSON.stringify({
-    version: 1, encrypted: encryption.encrypt(JSON.stringify(data)).toString('base64'),
-  }));
-  const reopen = nextRefresh => createGoogleAccounts({ storageFile, encryption, slot, restartWith, refresh: nextRefresh });
-  return { accounts, slot, restart, storageFile, stored, seedStore, reopen, writes: () => writes };
-}
+const { payload, encoded, value, legacy, fixture } = require('./helpers/google-accounts.cjs');
 
 test('a Linux slot without Secret Service reports unsupported without touching stored accounts', async t => {
   const { accounts, slot, restart, storageFile } = fixture(t);
@@ -78,6 +24,258 @@ test('lists an empty slot without writing a store', async t => {
   const { accounts, storageFile } = fixture(t);
   assert.deepEqual(await accounts.list(), { supported: true, accounts: [] });
   assert.equal(fs.existsSync(storageFile), false);
+});
+
+test('automatic renewal skips an empty backup store without consulting native credentials', async t => {
+  const { accounts, slot, storageFile } = fixture(t, { refresh: () => assert.fail('nothing to renew') });
+  slot.isAvailable = () => assert.fail('no need to check the native store');
+  slot.read = () => assert.fail('no need to read the native account');
+  await accounts.renewSavedAccounts();
+  assert.equal(fs.existsSync(storageFile), false);
+});
+
+test('prepares backup credentials before the manual threshold and leaves the current login alone', async t => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const expiring = payload('soon@example.test', 'soon');
+  expiring.token.expiry = new Date(now + 7 * 60 * 1000).toISOString();
+  const calls = [];
+  const { accounts, seedStore, slot, restart } = fixture(t, { refresh: async token => {
+    calls.push(token);
+    return payload(`${token}@example.test`, `${token}-renewed`);
+  } });
+  const current = payload('current@example.test', 'current');
+  current.token.expiry = new Date(now).toISOString();
+  const undated = payload('undated@example.test', 'undated');
+  delete undated.token.expiry;
+  seedStore({ accounts: [
+    { email: current.id_token_email, value: encoded(current) },
+    { email: expiring.id_token_email, value: encoded(expiring) },
+    legacy('expired@example.test', 'expired'),
+    { email: undated.id_token_email, value: encoded(undated) },
+    { email: 'ready@example.test', value: value('ready@example.test') },
+  ] });
+  slot.value = encoded(current);
+
+  assert.equal((await accounts.list()).accounts[1].needsRefresh, undefined);
+  await accounts.renewSavedAccounts();
+  assert.deepEqual(calls, ['soon', 'expired', 'undated']);
+  assert.equal(slot.value, encoded(current));
+  assert.equal(slot.writes, 0);
+  assert.equal(restart.count, 0);
+
+  await accounts.switchTo(expiring.id_token_email);
+  assert.equal(slot.value, value(expiring.id_token_email, 'soon-renewed'));
+  assert.deepEqual(calls, ['soon', 'expired', 'undated']);
+});
+
+test('switches to other accounts while a background request runs and shares a request for its target', async t => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const calls = [];
+  const first = legacy('first@example.test', 'first');
+  const second = legacy('second@example.test', 'second');
+  const ready = { email: 'ready@example.test', value: value('ready@example.test') };
+  const { accounts, seedStore, slot } = fixture(t, { refresh: async token => {
+    calls.push(token);
+    if (token === 'first') {
+      started.resolve();
+      await finish.promise;
+    }
+    return payload(`${token}@example.test`, `${token}-renewed`);
+  } });
+  seedStore({ accounts: [first, second, ready] });
+  let notifications = 0;
+  const unsubscribe = accounts.onRenewalChange(() => { notifications++; });
+  const background = accounts.renewSavedAccounts();
+  assert.equal(accounts.renewSavedAccounts(), background);
+  await started.promise;
+  assert.equal((await accounts.list()).accounts[0].refreshing, true);
+  await accounts.switchTo(ready.email);
+  assert.equal(slot.value, ready.value);
+  await accounts.switchTo(second.email);
+  assert.equal(slot.value, value(second.email, 'second-renewed'));
+
+  const switchFirst = accounts.switchTo(first.email);
+  finish.resolve();
+  await Promise.all([switchFirst, background]);
+  unsubscribe();
+  assert.deepEqual(calls, ['first', 'second']);
+  assert.equal(slot.value, value(first.email, 'first-renewed'));
+  assert.ok(notifications >= 2);
+});
+
+test('an in-flight background renewal cannot overwrite a removed and newly imported account', async t => {
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const saved = payload('saved@example.test', 'saved');
+  saved.token.expiry = '2000-01-01T00:00:00Z';
+  const { accounts, seedStore, stored } = fixture(t, { refresh: async (token, { onRotation }) => {
+    started.resolve();
+    await resume.promise;
+    await onRotation('obsolete-rotation');
+    return payload(saved.id_token_email, 'obsolete-rotation');
+  } });
+  seedStore({ accounts: [{ email: saved.id_token_email, value: encoded(saved) }] });
+
+  const round = accounts.renewSavedAccounts();
+  await started.promise;
+  await accounts.remove(saved.id_token_email);
+  await accounts.restore(saved);
+  resume.resolve();
+  await round;
+  assert.deepEqual(stored().accounts, [{ email: saved.id_token_email, value: encoded(saved) }]);
+});
+
+test('switches a removed and re-added email using its new authorization while the old request is pending', async t => {
+  const oldStarted = Promise.withResolvers();
+  const finishOld = Promise.withResolvers();
+  const newStarted = Promise.withResolvers();
+  const finishNew = Promise.withResolvers();
+  const email = 'saved@example.test';
+  const replacement = payload(email, 'new-authorization');
+  replacement.token.expiry = '2000-01-01T00:00:00Z';
+  const { accounts, seedStore, slot } = fixture(t, { refresh: async (token, { onRotation }) => {
+    if (token === 'old') {
+      oldStarted.resolve();
+      await finishOld.promise;
+      await onRotation('obsolete-rotation');
+      throw Object.assign(new Error('obsolete failure'), { code: 'GOOGLE_REAUTH_REQUIRED' });
+    }
+    assert.equal(token, 'new-authorization');
+    newStarted.resolve();
+    await finishNew.promise;
+    return payload(email, 'new-rotation');
+  } });
+  seedStore({ accounts: [legacy(email, 'old')] });
+
+  const background = accounts.renewSavedAccounts();
+  await oldStarted.promise;
+  await accounts.remove(email);
+  await accounts.restore(replacement);
+  const switching = accounts.switchTo(email);
+  await newStarted.promise;
+  finishOld.resolve();
+  await background;
+  assert.equal((await accounts.list()).accounts[0].refreshing, true);
+  finishNew.resolve();
+  await switching;
+  assert.equal(slot.value, value(email, 'new-rotation'));
+});
+
+test('an obsolete successful renewal leaves the new authorization failure visible', async t => {
+  const oldStarted = Promise.withResolvers();
+  const finishOld = Promise.withResolvers();
+  const email = 'saved@example.test';
+  const replacement = payload(email, 'replacement');
+  replacement.token.expiry = '2000-01-01T00:00:00Z';
+  const { accounts, seedStore, stored } = fixture(t, { refresh: async token => {
+    if (token === 'old') {
+      oldStarted.resolve();
+      await finishOld.promise;
+      return payload(email, 'obsolete');
+    }
+    assert.equal(token, 'replacement');
+    throw Object.assign(new Error('replacement revoked'), { code: 'GOOGLE_REAUTH_REQUIRED' });
+  } });
+  seedStore({ accounts: [legacy(email, 'old')] });
+
+  const background = accounts.renewSavedAccounts();
+  await oldStarted.promise;
+  await accounts.restore(replacement);
+  await assert.rejects(accounts.switchTo(email), /replacement revoked/);
+  finishOld.resolve();
+  await background;
+  assert.equal((await accounts.list()).accounts[0].refreshError, '请重新登录这个 Google 账号。');
+  assert.equal(stored().accounts[0].value, encoded(replacement));
+});
+
+test('retains a rotated token when a same-token reimport replaces the saved access token', async t => {
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const saved = payload('saved@example.test', 'saved');
+  saved.token.expiry = '2000-01-01T00:00:00Z';
+  const reimport = payload(saved.id_token_email, 'saved');
+  reimport.token.access_token = 'reimported-access';
+  const { accounts, seedStore, stored } = fixture(t, { refresh: async (token, { onRotation }) => {
+    started.resolve();
+    await resume.promise;
+    await onRotation('rotated');
+    return payload(saved.id_token_email, 'rotated');
+  } });
+  seedStore({ accounts: [{ email: saved.id_token_email, value: encoded(saved) }] });
+
+  const round = accounts.renewSavedAccounts();
+  await started.promise;
+  await accounts.restore(reimport);
+  resume.resolve();
+  await round;
+  assert.deepEqual(stored().accounts, [{ email: saved.id_token_email, value: encoded(reimport), pendingRefreshToken: 'rotated' }]);
+});
+
+test('switching a reimport with the same authorization waits and then uses the rotated token', async t => {
+  const started = Promise.withResolvers();
+  const finishOld = Promise.withResolvers();
+  const calls = [];
+  const email = 'saved@example.test';
+  const reimport = payload(email, 'same-token');
+  const { accounts, seedStore, slot } = fixture(t, { refresh: async (token, { onRotation }) => {
+    calls.push(token);
+    if (token === 'same-token') {
+      started.resolve();
+      await finishOld.promise;
+      await onRotation('rotated');
+      throw new Error('verification interrupted after rotation');
+    }
+    assert.equal(token, 'rotated');
+    return payload(email, token);
+  } });
+  seedStore({ accounts: [legacy(email, 'same-token')] });
+
+  const background = accounts.renewSavedAccounts();
+  await started.promise;
+  await accounts.restore(reimport);
+  const switching = accounts.switchTo(email);
+  await new Promise(setImmediate);
+  assert.equal(slot.writes, 0);
+  assert.deepEqual(calls, ['same-token']);
+  finishOld.resolve();
+  await Promise.all([switching, background]);
+  assert.deepEqual(calls, ['same-token', 'rotated']);
+  assert.equal(slot.value, value(email, 'rotated'));
+});
+
+test('backs off transient failures and pauses revoked credentials until they are replaced', async t => {
+  let now = Date.parse('2026-12-01T00:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const { accounts, seedStore, slot } = fixture(t, { refresh: async token => {
+    calls.push(token);
+    if (token === 'transient') throw new Error('offline');
+    if (token === 'revoked') throw Object.assign(new Error('revoked'), { code: 'GOOGLE_REAUTH_REQUIRED' });
+    return payload('revoked@example.test', 'renewed');
+  } });
+  const transient = legacy('transient@example.test', 'transient');
+  const revoked = legacy('revoked@example.test', 'revoked');
+  seedStore({ accounts: [transient, revoked] });
+
+  await accounts.renewSavedAccounts();
+  await accounts.renewSavedAccounts();
+  assert.deepEqual(calls, ['transient', 'revoked']);
+  assert.deepEqual((await accounts.list()).accounts.map(row => row.refreshError), [
+    '自动续期未成功，点「切换」可重试。', '请重新登录这个 Google 账号。',
+  ]);
+  await assert.rejects(accounts.switchTo(revoked.email), /revoked/);
+  assert.equal(slot.writes, 0);
+  now += 16 * 60 * 1000;
+  const replacement = payload(revoked.email, 'replacement');
+  replacement.token.expiry = new Date(now + 60 * 1000).toISOString();
+  await accounts.restore(replacement);
+  assert.equal((await accounts.list()).accounts[1].refreshError, undefined);
+
+  await accounts.renewSavedAccounts();
+  assert.deepEqual(calls, ['transient', 'revoked', 'revoked', 'transient', 'replacement']);
+  assert.equal((await accounts.list()).accounts[1].needsRefresh, undefined);
 });
 
 test('captures current login encrypted and updates refreshed credentials', async t => {
@@ -281,6 +479,24 @@ test('renews a saved refresh-only account before switching to it', async t => {
     { email: old.email, current: true },
     { email: current.email, current: false },
   ]);
+});
+
+test('keeps the background away from an incomplete native login while allowing manual repair', async t => {
+  const login = legacy('saved@example.test', 'saved');
+  let renewals = 0;
+  const { accounts, seedStore, slot, restart } = fixture(t, { refresh: async () => {
+    renewals++;
+    return payload(login.email, 'repaired');
+  } });
+  seedStore({ accounts: [login] });
+  slot.value = login.value;
+
+  await accounts.renewSavedAccounts();
+  assert.equal(renewals, 0);
+  await accounts.switchTo(login.email);
+  assert.equal(renewals, 1);
+  assert.equal(slot.value, value(login.email, 'repaired'));
+  assert.equal(restart.count, 1);
 });
 
 test('renews an expiring saved account before switching', async t => {

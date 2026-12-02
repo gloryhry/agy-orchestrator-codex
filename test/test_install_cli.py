@@ -103,6 +103,16 @@ class CliInstallTest(unittest.TestCase):
         self.assertEqual(existing.read_text(), "keep")
         self.assertFalse(self.bin_dir.exists())
 
+    def test_installs_over_the_staging_directory_of_a_killed_first_run(self):
+        (self.cli_dir / ".agy-cli-install-left").mkdir(parents=True)
+        self.assertTrue(self.install().is_file())
+
+    def test_command_keeps_the_stable_path_of_a_package_managed_node(self):
+        stable = self.root / "opt" / "node"
+        stable.parent.mkdir()
+        stable.symlink_to(self.node)
+        self.assertEqual(install_cli.find_executable(stable, "node"), stable)
+
     def test_desktop_module_is_not_packaged(self):
         self.launcher.write_text("require('electron');\n", encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "不支持的模块依赖：electron"):

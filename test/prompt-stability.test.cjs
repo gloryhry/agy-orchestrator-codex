@@ -43,8 +43,10 @@ test('keeps the tool list and system prompt stable across a plan-mode switch', c
   assert.deepEqual(names(back), names(plan));
   assert.deepEqual(plan.allowedTools, ['read_file', 'exit_plan_mode']);
   assert.deepEqual(plan.request.systemInstruction, execute.request.systemInstruction);
-  assert.match(plan.systemUpdate, /no longer apply:\n\nMode: execute the steps\.\n\nThey are replaced by:\n\nMode: write a plan first\./);
-  assert.equal(back.systemUpdate, undefined);
+  const wire = result => requestFor({ model: 'gpt-test' }, result.request, 'low', result).input;
+  assert.match(wire(plan).at(-1).content,
+    /no longer apply:\n\nMode: execute the steps\.\n\nThey are replaced by:\n\nMode: write a plan first\./);
+  assert.deepEqual(wire(back), wire(execute));
   assert.deepEqual(new PromptStability(file).stableTools('c1', []).map(declaration => declaration.name),
     ['read_file', 'enter_plan_mode', 'exit_plan_mode']);
 });
@@ -56,6 +58,27 @@ test('starts a new base when the system prompt changes too much', () => {
   const result = stability.apply('c1', agyRequest(other, ['read_file']));
   assert.equal(result.systemUpdate, undefined);
   assert.match(result.request.systemInstruction.parts[0].text, /^A different agent\./);
+});
+
+test('keeps executor updates across auxiliary requests and discards them when the host replaces the history', () => {
+  const stability = new PromptStability();
+  const send = (instructions, tools, contents) => {
+    const prepared = stability.apply('c1', agyRequest(instructions, tools, { contents }));
+    return requestFor({ model: 'gpt-test' }, prepared.request, 'high', prepared).input;
+  };
+  const user = text => ({ role: 'user', parts: [{ text }] });
+  const original = [user('Original task')];
+  const planning = [...original, user('Review the next step')];
+  const rule = ['Wait for approval on the original task.'];
+  send(BASE, ['enter_plan_mode'], original);
+  const previous = send(rule, ['exit_plan_mode'], planning);
+  send(['Summarize the task.'], [], [user('Background request')]);
+  const resumed = send(rule, ['exit_plan_mode'], [...planning, user('Continue')]);
+  assert.deepEqual(resumed.slice(0, previous.length), previous);
+  // Even an equal-length replacement with the same last message can belong to a new branch.
+  const replacement = send(['Current instructions.'], ['exit_plan_mode'], [user('New task'), planning.at(-1)]);
+  assert.match(replacement[0].content, /Current instructions/);
+  assert.doesNotMatch(JSON.stringify(replacement), /original task|Mode: execute/i);
 });
 
 test('adopts repeated rule changes per connection and cancels a transient change on return', () => {
@@ -80,7 +103,7 @@ test('limits callable tools with allowed_tools and appends the update last', () 
   const stable = stability.apply('c1', agyRequest([...BASE.slice(0, 2), 'Mode: plan.', BASE[3]], ['read_file', 'exit_plan_mode'],
     { toolConfig: { functionCallingConfig: { mode: 'ANY' } } }));
   const payload = requestFor({ model: 'gpt-test' }, stable.request, 'low',
-    { key: 'k', allowedTools: stable.allowedTools, systemUpdate: stable.systemUpdate });
+    { ...stable, key: 'k' });
   assert.deepEqual(payload.tools.map(item => item.name), ['read_file', 'enter_plan_mode', 'exit_plan_mode']);
   assert.deepEqual(payload.tool_choice, {
     type: 'allowed_tools', mode: 'required',
@@ -151,12 +174,14 @@ test('defers repeated plan and availability changes for long histories and resto
     const result = send(changed, ['read_file', 'exit_plan_mode']);
     assert.deepEqual(result.request.systemInstruction, initial.request.systemInstruction);
     assert.deepEqual(result.request.tools, initial.request.tools);
-    assert.match(result.systemUpdate, /Mode: plan first/);
-    assert.match(result.systemUpdate, /overrides earlier tool-availability notes/);
+    assert.equal(result.historyUpdates.length, 1);
+    assert.match(result.historyUpdates[0].text, /Mode: plan first/);
+    assert.match(result.historyUpdates[0].text, /Tool availability update/);
   }
   const restored = send(BASE, ['read_file', 'enter_plan_mode']);
   assert.deepEqual(restored.request.systemInstruction, initial.request.systemInstruction);
   assert.equal(restored.systemUpdate, undefined);
+  assert.deepEqual(restored.historyUpdates, []);
 });
 
 test('adopts a lasting long-history rule after the bounded cost threshold', () => {

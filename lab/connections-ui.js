@@ -12,8 +12,12 @@ const selectedModels = new Set();
 const activeAccount = () => accounts.find(account => account.active);
 const accountName = account => account.account?.email || account.account?.name || 'ChatGPT 账号';
 
+function cleanError(error) {
+  return error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
 function reportError(error) {
-  $('status').textContent = error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  $('status').textContent = cleanError(error);
 }
 
 function updateControls() {
@@ -91,15 +95,15 @@ function sourceInput() {
     : { baseUrl: $('baseUrl').value, apiKey: $('apiKey').value };
 }
 
-async function runBusy(message, operation) {
+async function runBusy(message, operation, status = $('status')) {
   if (busy) return;
   busy = true;
   updateControls();
-  $('status').textContent = message;
+  status.textContent = message;
   try {
     await operation();
   } catch (error) {
-    reportError(error);
+    status.textContent = cleanError(error);
   } finally {
     busy = false;
     updateControls();
@@ -150,28 +154,35 @@ function wireApiField(row) {
   return select;
 }
 
-function fastModeField(row, testFast) {
+function subscriptionSpeedField(row, speed, test) {
+  const field = document.createElement('div');
   const label = document.createElement('label');
   const box = document.createElement('input');
+  const testSpeed = button(`测试 ${speed.label}`, () => test(speed.id));
+  const caption = `同时提供 ${speed.label} 版`;
+  field.className = 'subscription-speed';
   label.className = 'check';
+  label.title = `选用 ${speed.label} 版可能消耗更多订阅额度`;
   box.type = 'checkbox';
-  box.checked = row.fastMode === true;
+  box.checked = speed.enabled;
   box.disabled = busy;
-  label.title = '选用 Fast 版会消耗更多订阅额度';
-  box.setAttribute('aria-label', row.model + '：同时提供 Fast 版');
+  box.setAttribute('aria-label', `${row.model}：${caption}`);
+  testSpeed.hidden = !speed.enabled;
+  testSpeed.title = `发送一次 ${speed.label} 请求，检查服务端是否接受并查看返回档位`;
   box.onchange = () => runBusy('正在保存…', async () => {
     const enabled = box.checked;
     try {
-      await api.setFastMode(row.id, enabled);
+      await api.setSubscriptionSpeed(row.id, speed.id, enabled);
     } catch (error) {
       box.checked = !enabled;
       throw error;
     }
-    testFast.hidden = !enabled;
-    $('status').textContent = `重启 Lab 后，模型选择器和 Orchestrator 将${enabled ? '同时显示普通版和 Fast 版' : '只显示普通版'}：${row.model}。`;
+    testSpeed.hidden = !enabled;
+    $('status').textContent = `重启 Lab 后，模型选择器和 Orchestrator 将${enabled ? '显示' : '隐藏'} ${row.model} 的 ${speed.label} 版。`;
   });
-  label.append(box, '同时提供 Fast 版');
-  return label;
+  label.append(box, caption);
+  field.append(label, testSpeed);
+  return field;
 }
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -293,10 +304,8 @@ async function renderConnections() {
       item.className = 'subscription-model';
       const header = document.createElement('div');
       header.className = 'subscription-model-header';
-      const testFast = button('测试 Fast', () => test('fast'));
-      testFast.hidden = !row.fastMode;
-      testFast.title = '发送一次 Fast 请求，查看实际速度档位';
-      header.append(title, fastModeField(row, testFast), testFast);
+      header.append(title);
+      for (const speed of row.speedOptions) header.append(subscriptionSpeedField(row, speed, test));
       item.append(header);
     } else {
       item.append(title);
@@ -305,6 +314,12 @@ async function renderConnections() {
     item.append(effortsField(row), contextField(row), add, chat, tools, remove);
     $('list').append(item);
   }
+}
+
+function accountState({ status, sharing }) {
+  if (status === 'unreadable') return '登录文件无法读取，请移除后重新添加';
+  if (status !== 'connected') return '登录已失效';
+  return sharing ? '已授权订阅共享' : '已登录，未授权订阅共享';
 }
 
 function renderAccounts(next) {
@@ -324,8 +339,7 @@ function renderAccounts(next) {
       name.append(current);
     }
     name.append(document.createTextNode(accountName(account)));
-    address.textContent = account.status === 'connected'
-      ? (account.sharing ? '已授权订阅共享' : '已登录，未授权订阅共享') : '登录已失效';
+    address.textContent = accountState(account);
     title.append(name, address);
     item.append(title);
     if (!account.active) item.append(button('切换', () => runBusy('正在切换账号…', async () => {
@@ -333,8 +347,10 @@ function renderAccounts(next) {
       if (sourceMode === 'siwc') clearModels();
       $('status').textContent = `已切换到 ${accountName(account)}，后续请求使用该账号。`;
     })));
-    item.append(button(account.status === 'connected' ? '重新授权' : '重新登录',
-      () => signIn(() => api.siwcSignIn(account.id, account.status === 'connected'))));
+    if (account.status !== 'unreadable') {
+      item.append(button(account.status === 'connected' ? '重新授权' : '重新登录',
+        () => signIn(() => api.siwcSignIn(account.id, account.status === 'connected'))));
+    }
     item.append(button('移除', () => runBusy('正在移除 ChatGPT 账号…', async () => {
       const result = await api.siwcRemove(account.id);
       renderAccounts(result.accounts);

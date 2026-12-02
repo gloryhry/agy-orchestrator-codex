@@ -111,7 +111,7 @@ class ElectronPreparationTest(unittest.TestCase):
                 installer_dependencies.prepare_asar(environment)
             self.assertEqual(commands, [(
                 ["/fixture/npm.cmd" if sys.platform == "win32" else "/fixture/npm",
-                 "install", "--include=dev", "--no-save", "--no-package-lock", "--ignore-scripts"],
+                 "ci", "--include=dev", "--ignore-scripts"],
                 project, environment, True,
             )])
 

@@ -76,15 +76,19 @@ function replayPrefix(input, content, prefix) {
          typeof input.at(-1).content === 'string') {
     actual = input.pop().content + actual;
   }
-  if (actual !== expected) throw new Error('Cannot replay the assistant message preceding this tool call');
+  // A reply continued after a rejected tool call reaches the host as one message, so it can
+  // start with text that precedes the provider's own message.
+  if (!actual.endsWith(expected)) throw new Error('Cannot replay the assistant message preceding this tool call');
+  const earlier = actual.slice(0, actual.length - expected.length);
+  if (earlier) input.push({ role: 'assistant', content: earlier });
   input.push(...prefix);
 }
 
-function inputFor(request) {
+function inputFor(request, historyUpdates, updateRole) {
   const signatures = callSignatures(request);
   const originalCallIds = new Map();
   const input = [];
-  for (const message of messagesFor(request)) {
+  for (const message of messagesFor(request, historyUpdates, updateRole)) {
     if (message.role === 'tool') {
       input.push({
         type: 'function_call_output',
@@ -158,11 +162,12 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
       request.generationConfig.responseMimeType !== 'text/plain') {
     throw new Error('The selected provider does not support this response format');
   }
-  const input = inputFor(request);
   const profile = cacheProfileFor(connection);
   const openaiStyle = !isCompatible(connection) || profile === 'openai';
   // Other providers may not accept developer messages after the history.
-  if (cache.systemUpdate) input.push({ role: openaiStyle ? 'developer' : 'user', content: cache.systemUpdate });
+  const updateRole = openaiStyle ? 'developer' : 'user';
+  const input = inputFor(request, cache.historyUpdates, updateRole);
+  if (cache.systemUpdate) input.push({ role: updateRole, content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools, Boolean(cache.preserveTools) || connection.authType === 'siwc');
   if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
   const payload = {
@@ -280,12 +285,13 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   });
-  if (!response.ok) throw await httpError(response, connection.apiKey, isSiwc ? formatSiwcError : undefined);
+  const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
+  if (!response.ok) throw await httpError(response, connection.apiKey, formatError);
   return consumeProviderStream(response, signal, connection.apiKey,
-    () => readResponses(response, onChunk, { openai, isSiwc, apiKey: connection.apiKey }));
+    () => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey }));
 }
 
-async function readResponses(response, onChunk, { openai, isSiwc, apiKey }) {
+async function readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey }) {
   let finished = false;
   let completed;
   for await (const data of sseData(response.body)) {
@@ -307,7 +313,7 @@ async function readResponses(response, onChunk, { openai, isSiwc, apiKey }) {
       completed = event.response;
       finished = true;
     } else if (event.type === 'response.failed' || event.type === 'error') {
-      const error = isSiwc ? formatSiwcError(event.response || event, response.status)
+      const error = formatError ? formatError(event.response || event, response.status)
         : new Error('The model provider reported a response error');
       throw withProviderDetails(error, response, event, apiKey);
     }

@@ -2,6 +2,61 @@
 
 let googleAccounts = [];
 let googleImportAvailable = false;
+const googleAccountRows = new Map();
+
+function googleAccountRow(email) {
+  const row = document.createElement('li');
+  const title = document.createElement('div');
+  const name = document.createElement('div');
+  const badge = document.createElement('span');
+  const feedback = document.createElement('p');
+  title.className = 'grow';
+  name.className = 'name';
+  badge.className = 'current';
+  feedback.className = 'account-feedback';
+  feedback.setAttribute('role', 'status');
+  name.append(badge, document.createTextNode(email));
+  title.append(name, feedback);
+
+  let account;
+  let switching = false;
+  let hasSwitchMessage = false;
+  const select = button('切换', async () => {
+    const pending = account.refreshing || account.needsRefresh;
+    switching = true;
+    hasSwitchMessage = true;
+    try {
+      await runBusy(pending ? '正在续期并切换…' : '正在切换…', async () => {
+        renderGoogleAccounts(await api.googleSwitch(email));
+        feedback.textContent = account.current ? '已切换，主窗口会重新加载。' : '请在主窗口查看登录状态。';
+      }, feedback);
+    } finally { switching = false; }
+  });
+  const remove = button('移除', () => runBusy('正在移除…', async () => {
+    const wasCurrent = account.current;
+    renderGoogleAccounts(await api.googleRemove(email));
+    $('status').textContent = wasCurrent
+      ? `已移除 ${email}，主窗口已退出登录。` : `已移除 ${email}。`;
+  }), 'quiet danger');
+  row.append(title, select, remove);
+  function update(next) {
+    if (!switching && (account?.current !== next.current || (next.refreshing && !account?.refreshing) ||
+        (account?.needsRefresh && !next.needsRefresh && !next.refreshError))) {
+      hasSwitchMessage = false;
+    }
+    if (!hasSwitchMessage) feedback.textContent = next.refreshError || '';
+    account = next;
+    let label = '';
+    if (account.current) label = '当前';
+    else if (account.refreshing) label = '正在续期';
+    else if (account.needsRefresh && !account.refreshError) label = '待自动续期';
+    badge.textContent = label;
+    badge.hidden = !label;
+    select.hidden = account.current;
+  }
+  return { row, update };
+}
+
 function renderGoogleAccounts(result) {
   $('googleSection').hidden = !result.supported;
   if (!result.supported) return;
@@ -12,34 +67,23 @@ function renderGoogleAccounts(result) {
     $('googleImportOpen').setAttribute('aria-expanded', 'false');
   }
   googleAccounts = result.accounts;
-  $('googleAccounts').replaceChildren(...googleAccounts.map(account => {
-    const row = document.createElement('li');
-    const title = document.createElement('div');
-    const name = document.createElement('div');
-    title.className = 'grow';
-    name.className = 'name';
-    if (account.current || account.needsRefresh) {
-      const status = document.createElement('span');
-      status.className = 'current';
-      status.textContent = account.current ? '当前' : '需续期';
-      name.append(status);
+  const list = $('googleAccounts');
+  const emails = new Set(googleAccounts.map(account => account.email.toLowerCase()));
+  for (const [email, view] of googleAccountRows) {
+    if (emails.has(email)) continue;
+    view.row.remove();
+    googleAccountRows.delete(email);
+  }
+  googleAccounts.forEach((account, index) => {
+    const key = account.email.toLowerCase();
+    let view = googleAccountRows.get(key);
+    if (!view) {
+      view = googleAccountRow(account.email);
+      googleAccountRows.set(key, view);
     }
-    name.append(document.createTextNode(account.email));
-    title.append(name);
-    row.append(title);
-    if (!account.current) row.append(button('切换', () => runBusy('正在切换…', async () => {
-      const result = await api.googleSwitch(account.email);
-      renderGoogleAccounts(result);
-      const selected = result.accounts.find(row => row.current);
-      $('status').textContent = selected ? `已选择 ${selected.email}，主窗口会重新加载。` : '请在主窗口查看登录状态。';
-    })));
-    row.append(button('移除', () => runBusy('正在移除…', async () => {
-      renderGoogleAccounts(await api.googleRemove(account.email));
-      $('status').textContent = account.current
-        ? `已移除 ${account.email}，主窗口已退出登录。` : `已移除 ${account.email}。`;
-    }), 'quiet danger'));
-    return row;
-  }));
+    view.update(account);
+    if (list.children[index] !== view.row) list.insertBefore(view.row, list.children[index] || null);
+  });
   $('googleEmpty').hidden = googleAccounts.length > 0;
   updateControls();
 }
@@ -57,7 +101,6 @@ $('googleAdd').onclick = () => runBusy('正在准备登录…', async () => {
 const backupInput = $('googleBackupText');
 const backupRows = $('googleBackupRows');
 const backupStatus = $('googleBackupStatus');
-const cleanError = error => error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 let fileContents = '';
 let backupPreview = [];
 let previewText = '';
@@ -212,4 +255,5 @@ $('googleBackupSubmit').onclick = () => runBusy('正在向 Google 验证账号�
   $('status').textContent = message;
 });
 window.addEventListener('focus', () => { if (!busy) void refreshGoogleAccounts(); });
+api.onGoogleRenewalChange(refreshGoogleAccounts);
 void refreshGoogleAccounts();

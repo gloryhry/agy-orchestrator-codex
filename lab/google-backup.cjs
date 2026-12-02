@@ -49,6 +49,8 @@ function profileFromInfo(accessToken, refreshToken, idToken, info) {
   };
 }
 
+const ACCESS_REJECTED = 'GOOGLE_ACCESS_REJECTED';
+
 async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, { fetchImpl = fetch, signal } = {}) {
   let info;
   try {
@@ -63,7 +65,7 @@ async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, 
     });
     if (response.status === 400 || response.status === 401) {
       if (!refreshToken) {
-        throw new Error('这份备份的访问令牌已失效，请重新导出或使用 Google 登录。');
+        throw Object.assign(new Error('这份备份的访问令牌已失效，请重新导出或使用 Google 登录。'), { code: ACCESS_REJECTED });
       }
       const profile = await exchangeGoogleRefreshToken(refreshToken, { fetchImpl, signal });
       verifyEmail(email, profile.id_token_email);
@@ -72,7 +74,7 @@ async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, 
     if (!response.ok) throw new Error(`Google 验证服务返回 HTTP ${response.status}，请稍后重试。`);
     info = await response.json();
   } catch (error) {
-    if (error instanceof TypeError || error instanceof SyntaxError) {
+    if (error instanceof TypeError || error instanceof SyntaxError || error.name === 'TimeoutError') {
       throw new Error('未能从 Google 取得验证结果，请检查网络后重试。');
     }
     throw error;
@@ -98,7 +100,10 @@ async function verifyRenewedGoogleProfile(profile, email, options) {
   // Check the new access token directly: a rejected token must not trigger a second renewal.
   const verified = await verifyAccessToken({
     accessToken: profile.token.access_token, email, idToken: profile.id_token,
-  }, options);
+  }, options).catch(error => {
+    if (error.code !== ACCESS_REJECTED) throw error;
+    throw new Error('Google 未接受已保存的访问令牌，请重新登录这个账号。');
+  });
   return { ...profile, id_token_email: verified.id_token_email,
     token: { ...profile.token, expiry: verified.token.expiry } };
 }

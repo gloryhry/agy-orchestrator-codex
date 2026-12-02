@@ -123,15 +123,15 @@ agy-lab --continue --model MODEL_ID -p "继续上一次任务"
 
 `agy-lab discover <连接 ID>` 列出该服务商提供的模型及推理档位，加 `--add <模型>...` 按同一地址和密钥写入新连接；`agy-lab models --refresh` 从服务商更新已有连接的推理档位，并只补充未设置的上下文。
 
-两种模式都按会话发送缓存路由标识，`prompt_cache_key` 在能识别会话 ID 时也按连接、模型和会话派生，`--continue` / `--resume` 沿用原标识。与桌面版一样，第三方 API 和 ChatGPT 订阅都会稳定系统提示前缀；小改动先在历史末尾说明，短历史连续两次收到相同新提示后采纳，长历史按变更成本延迟采纳（最多 20 次）。前缀基线与本会话工具快照保存在 `native-prompt-sessions.json`（权限 `0600`，最多 500 个会话、7 天保留），重启后可恢复；不额外保存用户消息、工具结果或 API 凭据。多个终端可共用配置目录并通过锁协调更新。
+两种模式都按会话发送缓存路由标识，`prompt_cache_key` 在能识别会话 ID 时也按连接、模型和会话派生，`--continue` / `--resume` 沿用原标识。CLI 与桌面版使用相同的规划模式与系统提示缓存处理：进出规划模式时的指令与工具限制留在切换发生的那一轮；规划模式外的小改动先在历史末尾说明，短历史连续两次收到相同新提示后采纳，长历史按变更成本延迟采纳（最多 20 次）。前缀基线与本会话工具快照保存在 `native-prompt-sessions.json`（权限 `0600`，最多 500 个会话、7 天保留），重启后可恢复；不额外保存用户消息、工具结果或 API 凭据。多个终端可共用配置目录并通过锁协调更新，各自的工具调用推理记录也会保留。
 
 **CLI 网关缓存配置：** `connections.json` 可选 `cacheProfile`，仅适用于 API 连接：`auto`（默认，识别官方 OpenAI、xAI 和 OpenRouter Claude）、`openai`（向确认支持的中转发送 `prompt_cache_key`，Responses 同时请求加密推理）、`anthropic`（向确认支持的 Chat Completions 网关注入消息块 `cache_control`）、`xai`（为中转发送 `x-grok-conv-id`）或 `off`（不注入这些可选缓存字段/专用头，不关闭服务商自动缓存）。未知端点默认不注入；自行指定前请确认网关支持，避免参数错误。桌面连接不新增配置界面。OpenRouter 的 Claude Chat Completions 自动启用缓存断点；Anthropic 直接 OpenAI 兼容层不支持提示缓存，不能靠该配置补足原生 Messages 接口能力。
 
 ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行以添加多个账号），`agy-lab chatgpt` 查看账号，`use <序号>` 切换，`logout <序号>` 移除。登录后运行 `agy-lab discover chatgpt --add <模型>`，或手动添加 `{"id": "...", "auth": "chatgpt", "model": "..."}`。凭据以密文保存在配置目录，密钥存放在系统钥匙串（macOS 钥匙串、Windows DPAPI、Linux Secret Service 的 `secret-tool`），与桌面 Lab 的账号互不相通。
 
-**订阅模型的 Fast 版**：用 `agy-lab fast <模型 ID> on` 为该连接添加 Fast 选项。新启动的 CLI 会话中，普通版和 Fast 版可分别选择，各自提供相同的推理档位。例如，连接 ID 为 `luna` 时，`agy-lab models` 会同时列出 `agy-ext-luna-high` 和 `agy-ext-luna-fast-high`，可用 `--model` 选择其中之一。只有选用 Fast 版的调用才请求加速并可能消耗更多额度。两版在 `local` 和 `google` 模式都可用；在 `google` 模式还可分别担任 Orchestrator 的规划者和执行者。用 `off` 隐藏 Fast 版，省略最后一项可查看设置；`test` 单独发起一次 Fast 请求并显示服务端实际档位。
+**订阅模型的速度档位**：用 `agy-lab fast <模型 ID> on` 或 `agy-lab ultra-fast <模型 ID> on` 独立启用 Fast 或 Ultra Fast。以 `luna` 为例，三个 High 版的模型 ID 分别是 `agy-ext-luna-high`、`agy-ext-luna-fast-high` 和 `agy-ext-luna-ultrafast-high`。新启动的 CLI 会话可用 `agy-lab models` 查看选项，并用 `--model` 选择。`local` 和 `google` 模式均可选择；Google 模式下，Orchestrator 的规划者和执行者也可各选各的速度。两个命令都支持 `off` 隐藏相应档位，省略最后一项查看设置，或用 `test` 发起一次消耗订阅额度的请求，检查服务端是否接受并查看返回的档位字段。
 
-Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
+Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。Orchestrator 的主模型和执行模型都可从当前账号的普通对话模型及已添加的 Lab 模型中选择。Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
 
 **导出 CLI 云端请求清单：** 在另一个终端运行 `agy-lab requests`，会把最近更新的一次运行导出为当前目录下的 JSON，并打印文件路径。`local` 和 `google` 用同一条命令。用 `agy-lab requests --list` 查看运行 ID 和模式，`agy-lab requests 运行ID` 导出其中一次，或用 `agy-lab requests --all --output 请求清单.json` 将全部保留记录写入指定的新文件。
 
@@ -149,17 +149,17 @@ Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）�
    - **ChatGPT 订阅（实验性）**：点 **Sign in with ChatGPT**，在浏览器完成授权并允许订阅共享，再点 **获取订阅模型**。可用性取决于账号资格、授权和服务端支持；该连接使用订阅共享额度，达到上限后不会自动切到 API 计费。
 3. 选中模型并点 **添加所选模型**，然后重启 Lab。新增或删除连接都要重启才会更新模型列表。模型与推理档位会出现在原生模型选择器及 **Settings → Models → Orchestrator Settings** 的角色列表中。
 
-在「已添加的模型」为 ChatGPT 订阅连接勾选 **同时提供 Fast 版**，重启 Lab 后，模型选择器和 Orchestrator 的两个角色列表都会提供普通版和带 **Fast** 后缀的版本。原先选好的模型继续使用普通版。例如，可以让规划者用普通版 High、执行者用 Fast 版 High，两者共用同一订阅连接。取消勾选后重启即可从列表移除 Fast 版。**测试对话** 使用普通版；**测试 Fast** 会单独申请加速，并显示服务端实际返回的档位：`fast` 或 `priority` 表示 Fast，`default` 表示标准速度。
+在「已添加的模型」里，ChatGPT 订阅连接可独立勾选 **同时提供 Fast 版** 和 **同时提供 Ultra Fast 版**。重启 Lab 后，模型选择器和 Orchestrator 的两个角色列表会在普通版旁显示已启用的版本，推理档位不变。勾选不会切换当前模型；取消勾选并重启会隐藏对应版本。**测试对话** 使用普通版；**测试 Fast** 和 **测试 Ultra Fast** 各发送一次加速请求，检查服务端是否接受并显示响应里的 `service_tier` 字段：`fast` 或 `priority` 表示 Fast，`ultrafast` 表示 Ultra Fast；ChatGPT 订阅后端即使实际已提速，响应也可能回显 `default`，是否提速请以实际输出速度为准。加速是否可用取决于当前账号、模型和服务端，可能消耗更多订阅额度；如果被拒绝，Lab 不会自动改用另一档重试。
 
 推理档位按以下顺序确定：你在「已添加的模型」里通过 **推理** 手动勾选的档位 → 服务在模型列表中上报的档位 → 按模型名识别的内置档位（GPT / o 系列、GLM 5.2+、DeepSeek V4、Kimi K3、Qwen4-Max / Qwen3.8、豆包 Seed 2.1、MiniMax M3.1 Flash、Grok 4.5+、Gemini 2.5+）。选中某个档位时，Lab 在请求里带上 `reasoning_effort`；全部取消勾选则只提供不带该参数的模型本身，适用于不接受这个参数的服务。修改后重启 Lab 生效，**恢复自动识别** 可撤销手动选择。
 
-第三方模型可以与官方模型在同一会话中交替使用，也可以担任 Orchestrator 的规划者或执行者。读写文件、运行命令和工具审批仍由 Antigravity 处理。
+在 **Orchestrator Settings** 里，当前账号可用的原生对话模型和已添加的 Lab 模型都可以选作主模型或执行模型。第三方模型也可以与官方模型在同一会话中交替使用。读写文件、运行命令和工具审批仍由 Antigravity 处理。
 
 ### 请求去向与诊断
 
 - 只有选中第三方模型的生成请求会转给对应服务。Lab 重建请求，不复制 Google 的请求头或项目元数据，但**会将生成所需的对话、代码片段及工具结果发给选定服务商**。Google 登录、额度和官方模型请求仍发往 Google；Lab 只在返回的模型目录中追加本地连接。
-- 第三方工具调用以占位签名写入会话，服务商推理状态由 Lab 在本机保留供续接使用；存储上限为 20,000 条，命中会续期，容量淘汰仍可能影响很旧的会话。API 和 ChatGPT 订阅都使用会话级系统提示基线与工具快照，其他会话新增工具或种子目录到期不再修改当前会话的目录。首轮已有的不可用工具说明直接固定为基线；后续小改动先在历史末尾说明，短历史连续两次相同后采纳，长历史延迟采纳。官方 OpenAI Responses 用 `allowed_tools` 限定可调用工具；ChatGPT 订阅和兼容服务采用方案 A：说明不可用工具并在本机拦截违规调用、回复错误后继续生成，不将其交给 Antigravity，不向订阅发送 `allowed_tools`。无工具请求仍稳定系统提示，但兼容接口不会凭空附加工具。当前会话真正新增工具、修改工具 Schema、重大指令变化或历史压缩仍可能需要重建前缀。
-- Chat Completions 请求要求流式用量，缓存统计识别标准字段、DeepSeek 字段及兼容服务的 `cache_read_input_tokens` / `cache_creation_input_tokens` 等读写字段；服务未上报不能视为确定未命中。xAI 按会话发送 `x-grok-conv-id`。服务端缓存保留时间、账号切换和路由由服务商管理，稳定请求前缀不保证缓存命中。
+- **规划模式与缓存**：在同一会话进出规划模式时，Lab 把新指令和工具限制留在切换发生的那一轮；两种模式的工具定义都已见过后，来回切换可复用此前的完整请求前缀（包括 ChatGPT 订阅）。API 和 ChatGPT 订阅都使用会话级系统提示基线与工具快照，其他会话新增工具或种子目录到期不再修改当前会话目录；历史被压缩或改写后，以宿主发来的历史为准。首轮已有的不可用工具说明直接固定在开头基线；规划模式外的小改动先在历史末尾说明，短历史连续两次相同后采纳，长历史延迟采纳（最多 20 次）。官方 OpenAI Responses 用 `allowed_tools` 限定可调用工具；ChatGPT 订阅和兼容服务采用方案 A：说明不可用工具并在本机拦截违规调用、回复错误后继续生成，不将其交给 Antigravity，不向订阅发送 `allowed_tools`。无工具请求仍稳定系统提示，但兼容接口不会凭空附加工具。
+- 第三方工具调用以占位签名写入会话，服务商推理状态由 Lab 在本机保留供续接使用；存储上限为 20,000 条，命中会续期，容量淘汰仍可能影响很旧的会话。Chat Completions 请求要求流式用量，缓存统计识别标准字段、DeepSeek 字段及兼容服务的 `cache_read_input_tokens` / `cache_creation_input_tokens` 等读写字段；服务未上报不能视为确定未命中。xAI 按会话发送 `x-grok-conv-id`。服务端缓存保留时间、账号切换和路由由服务商管理，稳定请求前缀不保证缓存命中。
 
   > **提示**：第三方 API 做了基础的缓存优化，但尚未测试实际缓存命中情况。若缓存有问题，请提交 Issue 反馈，谢谢。
 - 如果外部请求在收到 HTTP 响应前因网络错误失败（如连接被重置、DNS 解析失败），最多重试 5 次（间隔 1、2、4、8、16 秒）；拒绝重定向等确定性错误不重试；收到错误状态、响应开始后失败或用户取消时不重试。最终错误会显示模型、服务商及可用的失败原因（如网络错误码），不会自动换用其他模型。
@@ -177,7 +177,8 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 - **记住账号**：在主窗口登录后，该账号会出现在「Google 账号」一栏并标为当前。
 - **添加**：点 **添加 Google 账号**，主窗口变为未登录（原账号已保存），再在主窗口登录另一个账号。
 - **导入 RT / JSON**：选择文件或粘贴单独的 Refresh Token、Cockpit 风格的「邮箱 + RT」记录，或完整的 Antigravity 个人账号备份。文件有多个账号时可逐个勾选。完整备份会先用 `access_token` 向 Google 核对；只有 RT、或 `access_token` 已过期时，Lab 会用同一授权的 RT 换取新访问令牌，并核对邮箱、客户端、`aicode` 权限和期限。文件里的邮箱只作交叉核对。导入只加密保存，不切换当前账号；点账号旁的 **切换** 才会用于主窗口，目标凭据缺失或即将过期时会先续期，续期失败不会退出当前账号。
-- **切换**：在目标账号一行点 **切换**。标准版和 Lite 也能续期已保存的账号：目标登录已过期或即将到期时，Lab 先独立向 Google 验证，成功后才重启主语言服务并切换账号。本地的历史对话所有账号共用。
+- **自动续期**：Lab 运行时会在已保存的备用账号登录凭证到期前约 10 分钟处理续期，启动和电脑唤醒时也会检查。如果原生服务确认登录可用但没有写回新凭证，Lab 会核对实际登录的邮箱，允许在 45 分钟内切回这份登录。临时失败会在 15 分钟后重试，也可以点 **切换** 重试；如果账号旁提示重新登录，通过 **添加 Google 账号** 完成授权。
+- **切换**：在目标账号一行点 **切换**。已续期的账号可直接切换。若该账号正在续期，Lab 会接着完成同一次请求；其他账号的后台续期不挡住切换。切换时主窗口会重新加载，本地历史对话由所有账号共用。
 - **移除**：只在本机忘记该账号，不会撤销 Google 授权。
 
 **发行版配置**：RT / JSON 导入是可选功能，默认构建不启用。需要时，将获准随桌面应用分发的 Google **installed** 客户端 JSON 放在 `build/source/google-oauth-client.json`，或用 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 指定位置；客户端须与 RT 的签发和原生续期一致。构建会把配置写入 Lab 副本；没有配置时界面不显示「导入 RT / JSON…」，只能使用「添加 Google 账号」原生登录。`python3 scripts/package_installer.py` 默认生成不带导入功能的安装包，加 `--google-import` 才会把配置打进 ZIP。
@@ -213,7 +214,7 @@ Lab 启动时把全局规则 `~/.gemini/GEMINI.md` 和全局 Skills 目录链接
 
 需要 Python 3.10+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
 
-1. 在仓库根目录运行 `npm ci` 安装已锁定的构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
+1. 在仓库根目录运行 `npm ci` 按锁定版本安装构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1)获取对应平台的 Electron zip 和 `SHASUMS256.txt`，放进 `build/source/`，将校验清单改名为 `electron-44.9.1-SHASUMS256.txt`。
 3. 按平台运行下方命令。已有成品不会被覆盖；需要并排构建时，可用 `--output` 指定 `dist/` 下的其他输出路径。
 

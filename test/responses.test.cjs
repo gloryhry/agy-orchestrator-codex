@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { generateResponses } = require('../lab/responses.cjs');
+const { generateResponses, requestFor } = require('../lab/responses.cjs');
 
 async function serverFor(handler, context) {
   const server = http.createServer(handler);
@@ -192,7 +192,6 @@ test('states host updates to compatible providers as a user message', () => {
   assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
 });
 
-
 test('official OpenAI retains cache routing and encrypted replay with redundant wireApi', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const connection = { model: 'gpt-5.4', baseUrl: 'https://api.openai.com/v1', wireApi: 'responses' };
@@ -257,3 +256,21 @@ for (const [name, fields] of [
     assert.equal(outcome.cacheWriteTokens, 5);
   });
 }
+
+test('replays a reply that continued after a rejected tool call and reached the host as one message', () => {
+  const call = { type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{}' };
+  const prefix = [{ type: 'reasoning', encrypted_content: 'state' },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Reading instead.' }] }];
+  const thoughtSignature = Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64');
+  const history = text => ({ contents: [
+    { role: 'user', parts: [{ text: 'Go.' }] },
+    { role: 'model', parts: [...text.map(part => ({ text: part })), { functionCall: { id: 'call_1', name: 'read_file', args: {} }, thoughtSignature }] },
+    { role: 'user', parts: [{ functionResponse: { id: 'call_1', name: 'read_file', response: {} } }] },
+  ] });
+  const connection = { model: 'gpt-6.2-sol', authType: 'siwc' };
+  assert.deepEqual(requestFor(connection, history(['I will edit. ', 'Reading instead.']), 'low').input, [
+    { role: 'user', content: 'Go.' }, { role: 'assistant', content: 'I will edit. ' },
+    ...prefix, call, { type: 'function_call_output', call_id: 'call_1', output: '{}' },
+  ]);
+  assert.throws(() => requestFor(connection, history(['Something else.']), 'low'), /Cannot replay/);
+});

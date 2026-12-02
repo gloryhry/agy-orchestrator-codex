@@ -84,12 +84,16 @@ button.danger { color: var(--danger); }
 #list, #siwcAccounts, #googleAccounts { list-style: none; margin: 0; padding: 0; }
 #list li, #siwcAccounts li, #googleAccounts li { display: flex; align-items: center; gap: 2px; min-height: 48px; padding: 6px 10px 6px 14px; }
 #list .subscription-model { flex-wrap: wrap; row-gap: 6px; }
-.subscription-model-header { flex: 0 0 100%; display: flex; align-items: center; gap: 8px; }
-.subscription-model-header .check { font-size: 12px; white-space: nowrap; }
+.subscription-model-header { flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.subscription-model-header > .grow { flex-basis: 100%; }
+.subscription-speed { display: flex; align-items: center; gap: 6px; }
+.subscription-speed .check { font-size: 12px; white-space: nowrap; }
 #list .name, #siwcAccounts .name, #googleAccounts .name { font-weight: 500; }
 #list .address, #siwcAccounts .address { font-size: 11px; color: var(--muted); }
 #list .slot-warning { font-size: 11px; color: var(--danger); }
 .current { font-size: 11px; color: var(--muted); margin-right: 6px; }
+.account-feedback { font-size: 12px; }
+.account-feedback:not(:empty) { margin-top: 3px; }
 #list .context { display: flex; align-items: center; gap: 4px; margin-right: 6px; font-size: 11px; color: var(--muted); }
 #list .context input { width: 56px; height: 22px; padding: 0 6px; text-align: right; }
 #list .wire { font: inherit; font-size: 11px; color: var(--muted); height: 22px; margin-right: 6px; padding: 0 4px; border: 0; border-radius: 6px; background: var(--field); outline: none; }

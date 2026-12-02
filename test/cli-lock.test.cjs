@@ -28,3 +28,16 @@ test('a new CLI acquires the lock after its owner terminates unexpectedly', { ti
   await withCliLock(resource, () => fs.writeFileSync(resource, 'recovered'));
   assert.deepEqual(fs.readdirSync(state), ['tools.json']);
 });
+
+test('reclaims an old lock whose process ID now belongs to another process', { timeout: 5000 }, async t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cli-lock-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const resource = path.join(state, 'tools.json');
+  const marker = path.join(resource + '.lock', `${process.pid}-00000000-0000-4000-8000-000000000000`);
+  fs.mkdirSync(path.dirname(marker));
+  fs.writeFileSync(marker, '');
+  await assert.rejects(withCliLock(resource, () => assert.fail('held'), AbortSignal.timeout(200)));
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  fs.utimesSync(marker, old, old);
+  assert.equal(await withCliLock(resource, () => 'recovered'), 'recovered');
+});

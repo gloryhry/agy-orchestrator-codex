@@ -37,6 +37,10 @@ function requestSignal(signal) {
   return signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000);
 }
 
+function temporaryFailure(message) {
+  return Object.assign(new Error(message), { retryableRenewal: true, renewalHint: message });
+}
+
 async function googleJson(url, options, fetchImpl, signal) {
   let response;
   let body;
@@ -46,24 +50,26 @@ async function googleJson(url, options, fetchImpl, signal) {
     signal.throwIfAborted();
   } catch (error) {
     if (signal.aborted) {
-      if (signal.reason?.name === 'TimeoutError') throw new Error('连接 Google 超时，请检查网络后重试。');
+      if (signal.reason?.name === 'TimeoutError') throw temporaryFailure('连接 Google 超时，请检查网络后重试。');
       throw error;
     }
-    throw new Error('无法连接 Google 或读取响应，请检查网络后重试。');
+    throw temporaryFailure('无法连接 Google 或读取响应，请检查网络后重试。');
   }
   return { response, body };
 }
 
 function tokenError(response, body) {
   if (body?.error === 'invalid_grant') {
-    return new Error('Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。');
+    return Object.assign(new Error('Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。'), {
+      code: 'GOOGLE_REAUTH_REQUIRED',
+    });
   }
   if (body?.error === 'invalid_client') return new Error('Google 未接受 OAuth 客户端配置。');
   if (response.status === 401) {
     return new Error('Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。');
   }
   if (response.status === 429 || response.status >= 500) {
-    return new Error('Google 服务暂时不可用，请稍后重试。');
+    return temporaryFailure('Google 服务暂时不可用，请稍后重试。');
   }
   return new Error(`Google 拒绝了令牌请求（HTTP ${response.status}）。`);
 }
@@ -79,7 +85,7 @@ async function requireDesktopScope(token, fetchImpl, signal) {
       },
     }, fetchImpl, signal);
     if (response.status === 429 || response.status >= 500) {
-      throw new Error('Google 服务暂时不可用，请稍后重试。');
+      throw temporaryFailure('Google 服务暂时不可用，请稍后重试。');
     }
     if (!response.ok) throw new Error(`无法向 Google 核实账号授权范围（HTTP ${response.status}），请稍后重试。`);
     scopes = body?.scope;
@@ -129,7 +135,7 @@ async function exchangeGoogleRefreshToken(refreshToken, { client = desktopClient
   }, fetchImpl, combined);
   if (!info.response.ok) {
     if (info.response.status === 429 || info.response.status >= 500) {
-      throw new Error('Google 服务暂时不可用，请稍后重试。');
+      throw temporaryFailure('Google 服务暂时不可用，请稍后重试。');
     }
     throw new Error('无法读取 Google 账号信息，请使用「添加 Google 账号」重新授权。');
   }

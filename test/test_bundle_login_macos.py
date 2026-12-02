@@ -1,6 +1,7 @@
 import struct
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -17,6 +18,21 @@ def adrp_add_target(pc, adrp, add):
         immediate -= 1 << 21
     page = (pc >> 12) + immediate
     return (page << 12) + ((add >> 10) & 0xFFF)
+
+
+def write_fixture(stream, layout):
+    """Write a sparse stand-in holding only the bytes the patch checks."""
+    stream.write(bytes.fromhex("cffaedfe0c000001"))
+    for offset, value in ((layout.native_account_offset, b"antigravity"),
+                          (layout.native_fallback_offset, b".gemini"),
+                          (layout.native_plugin_offset, b"antigravity.plugins")):
+        stream.seek(offset)
+        stream.write(value)
+    for load in layout.loads:
+        stream.seek(load.offset)
+        stream.write(bytes.fromhex(load.expected_hex))
+    stream.seek(layout.cave_offset + 64)
+    stream.write(b"\0")
 
 
 class MacLayoutTest(unittest.TestCase):
@@ -47,6 +63,21 @@ class MacLayoutTest(unittest.TestCase):
                     if load.literal == "fallback":
                         self.assertEqual(word2, 0xB2400BE0 | load.length_register)
 
+    def test_every_version_redirects_all_plugin_name_loads(self):
+        for layout in set(MACOS_LAYOUTS.values()) | set(MACOS_CLI_LAYOUTS.values()):
+            self.assertEqual(sum(load.literal == "plugin" for load in layout.loads), 7)
+
+    def test_refuses_a_binary_with_an_unlisted_plugin_name_load(self):
+        layout = MACOS_LAYOUTS["2.36.0"]
+        incomplete = replace(layout, loads=layout.loads[:-1])
+        with tempfile.TemporaryFile() as stream:
+            write_fixture(stream, layout)
+            with self.assertRaisesRegex(ValueError, hex(layout.loads[-1].offset)):
+                patch_macos_layout(stream, incomplete)
+            stream.seek(layout.cave_offset)
+            self.assertEqual(stream.read(48), bytes(48))
+            patch_macos_layout(stream, layout)
+
     def test_context_cap_versions_match_login_versions(self):
         self.assertEqual(set(MACOS_CAP_OFFSETS), set(MACOS_LAYOUTS))
         self.assertEqual(set(MACOS_CLI_CAP_OFFSETS), set(MACOS_CLI_LAYOUTS))
@@ -54,18 +85,7 @@ class MacLayoutTest(unittest.TestCase):
     def test_cli_layout_redirects_every_load_to_its_own_names(self):
         layout = MACOS_CLI_LAYOUTS["1.5.16"]
         with tempfile.TemporaryFile() as stream:
-            # A sparse stand-in holding only the bytes the patch checks.
-            stream.write(bytes.fromhex("cffaedfe0c000001"))
-            for offset, value in ((layout.native_account_offset, b"antigravity"),
-                                  (layout.native_fallback_offset, b".gemini"),
-                                  (layout.native_plugin_offset, b"antigravity.plugins")):
-                stream.seek(offset)
-                stream.write(value)
-            for load in layout.loads:
-                stream.seek(load.offset)
-                stream.write(bytes.fromhex(load.expected_hex))
-            stream.seek(layout.cave_offset + 64)
-            stream.write(b"\0")
+            write_fixture(stream, layout)
             patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
             stream.seek(layout.cave_offset)
             self.assertEqual(stream.read(len(CLI_STORAGE_LITERALS)), CLI_STORAGE_LITERALS)

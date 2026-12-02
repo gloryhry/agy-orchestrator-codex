@@ -7,6 +7,7 @@ const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
 const { effortsFor, wireApiChoosable } = require('./reasoning.cjs');
+const { SUBSCRIPTION_SPEEDS, subscriptionSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
 const credentials = require('./credential-storage.cjs').credentialStorage(safeStorage);
@@ -29,16 +30,22 @@ function write(rows) {
   fs.renameSync(file + '.tmp', file);
 }
 
-function publicRow({ id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, fastMode }) {
-  return {
+function publicRow(row) {
+  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi } = row;
+  const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
-    ...(authType === 'siwc' ? { authType } : {}),
-    ...(authType === 'siwc' && fastMode === true ? { fastMode } : {}),
     ...(wireApi ? { wireApi } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
     ...(effortOverride ? { effortOverride } : {}),
   };
+  if (authType === 'siwc') {
+    result.authType = authType;
+    for (const { field } of SUBSCRIPTION_SPEEDS) {
+      if (row[field] === true) result[field] = true;
+    }
+  }
+  return result;
 }
 
 function listConnections() {
@@ -69,6 +76,9 @@ function setContextTokens(id, value) {
 function describeConnections() {
   return listConnections().map(row => ({
     ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
+    ...(row.authType === 'siwc' && {
+      speedOptions: SUBSCRIPTION_SPEEDS.map(({ id, field, label }) => ({ id, label, enabled: row[field] === true })),
+    }),
   }));
 }
 
@@ -101,14 +111,15 @@ function setWireApi(id, value) {
   return publicRow(row);
 }
 
-function setFastMode(id, enabled) {
-  if (typeof enabled !== 'boolean') throw new Error('Fast 设置无效。');
+function setSubscriptionSpeed(id, selection, enabled) {
+  const speed = subscriptionSpeed(selection);
+  if (!speed || typeof enabled !== 'boolean') throw new Error('速度档位设置无效。');
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType !== 'siwc') throw new Error('此设置仅适用于 ChatGPT 订阅连接。');
-  if (enabled) row.fastMode = true;
-  else delete row.fastMode;
+  if (enabled) row[speed.field] = true;
+  else delete row[speed.field];
   write(rows);
   return publicRow(row);
 }
@@ -177,6 +188,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
-  setReasoningEfforts, setWireApi, setFastMode,
+  setReasoningEfforts, setWireApi, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels,
 };

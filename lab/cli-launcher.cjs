@@ -4,19 +4,22 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { format } = require('node:util');
 
 const { configDirectory, initializeCliConfig, openCliConnections } = require('./cli-config.cjs');
 const { createCliChatgpt, runChatgptCommand } = require('./cli-chatgpt.cjs');
 const { runCliErrors } = require('./cli-errors.cjs');
 const { runCliRequests } = require('./cli-requests.cjs');
-const { createModelCatalog, runDiscoverCommand, runFastCommand } = require('./cli-models.cjs');
+const { createModelCatalog, runDiscoverCommand, runSpeedCommand } = require('./cli-models.cjs');
 const { startCliCloudProxy, startCliRuntime } = require('./cli-runtime.cjs');
 const { MODEL_PREFIX, variantsFor } = require('./native-models.cjs');
+const { subscriptionSpeed } = require('./subscription-speed.cjs');
 const HELP = `agy-lab init                    创建模型配置并显示文件路径
 agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新推理档位和上下文
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
 agy-lab chatgpt [list|login|use|logout]  管理 ChatGPT 订阅账号
 agy-lab fast <模型 ID> [on|off|test]  查看或切换是否提供 Fast 版；test 消耗订阅额度测试一次
+agy-lab ultra-fast <模型 ID> [on|off|test]  查看或切换是否提供 Ultra Fast 版；test 消耗订阅额度测试一次
 agy-lab mode [google|local]     查看或切换登录方式
 agy-lab errors [会话ID|--all|--list] [--output 文件]  导出会话错误，默认最近出错的会话
 agy-lab requests [运行ID|--all|--list] [--output 文件]  导出 local / google 请求清单，默认最近更新的一次
@@ -90,7 +93,8 @@ function selectModel(models, requested, profile, headless) {
       if (/orchestrator/i.test(requested)) throw new Error(ROLE_LIMIT);
       throw new Error('模型不可用或名称不唯一。' + MODEL_HINT);
     }
-    const standardId = modelId.replace(/^(agy-ext-[a-z0-9]+)-fast(?=-|$)/, '$1');
+    const standardId = modelId.replace(/^(agy-ext-[a-z0-9]+)-([a-z]+)(?=-|$)/,
+      (id, group, speed) => subscriptionSpeed(speed) ? group : id);
     if (standardId !== modelId && models.some(({ id, serviceTier }) => id === standardId && !serviceTier)) return standardId;
   }
   // Offering a faster copy must not make a formerly unambiguous headless command prompt for a model.
@@ -112,21 +116,37 @@ function modelSettings(models, port) {
   return { modelProvider: 'gemini', customModelsConfig: { customModels } };
 }
 
+// The official CLI draws its interface on this terminal. Messages from the local services wait
+// until it exits; repeated ones are kept once.
+function holdDiagnostics() {
+  const { error: print } = console;
+  const held = new Set();
+  console.error = (...values) => held.add(format(...values));
+  return () => {
+    console.error = print;
+    for (const message of held) print(message);
+  };
+}
+
 function launch(binary, args, env) {
+  const releaseDiagnostics = holdDiagnostics();
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { stdio: 'inherit', env });
     // The child shares the terminal foreground group and gets interactive Ctrl+C itself.
     const interrupt = () => {};
-    const terminate = () => child.kill('SIGTERM');
+    // Waiting for the child lets the session directory and local services be cleaned up.
+    const terminate = signal => child.kill(signal);
     process.on('SIGINT', interrupt);
     process.on('SIGTERM', terminate);
+    process.on('SIGHUP', terminate);
     child.once('error', reject);
     child.once('close', (code, signal) => {
       process.off('SIGINT', interrupt);
       process.off('SIGTERM', terminate);
+      process.off('SIGHUP', terminate);
       resolve(code ?? (signal === 'SIGINT' ? 130 : 1));
     });
-  });
+  }).finally(releaseDiagnostics);
 }
 
 function readInstall(directory) {
@@ -220,10 +240,7 @@ async function main(args, directory = __dirname) {
     await runDiscoverCommand(args.slice(1), createModelCatalog(data, connections));
     return 0;
   }
-  if (args[0] === 'fast') {
-    await runFastCommand(args.slice(1), data, connections);
-    return 0;
-  }
+  if (await runSpeedCommand(args, data, connections)) return 0;
   if (args.length === 2 && args[0] === 'models' && args[1] === '--refresh') {
     const problems = await createModelCatalog(data, connections).refresh();
     for (const problem of problems) process.stderr.write(problem + '\n');

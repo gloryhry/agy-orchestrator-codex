@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from bundle_cli import google_login_target, patch_cli  # noqa: E402
 SUPPORTED_CLI_VERSION = "1.5.16"
 PRODUCT = "Antigravity Lab CLI"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+STAGING_PREFIX = ".agy-cli-install-"
 LAUNCHER = PROJECT_ROOT / "lab" / "cli-launcher.cjs"
 
 
@@ -42,7 +44,7 @@ def find_executable(requested, name):
     result = str(requested.expanduser()) if requested else shutil.which(name)
     if not result or not Path(result).is_file():
         raise RuntimeError(f"找不到 {name}。请先安装它或指定其路径。")
-    return Path(result).resolve()
+    return Path(os.path.abspath(result))
 
 
 def check_node(node):
@@ -150,7 +152,8 @@ def check_existing(cli_dir, entry, source, windows):
         with marker.open(encoding="utf-8") as stream:
             if json.load(stream).get("product") != PRODUCT:
                 raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
-    elif cli_dir.exists() and any(cli_dir.iterdir()):
+    elif cli_dir.exists() and any(not path.name.startswith(STAGING_PREFIX) for path in cli_dir.iterdir()):
+        # An installer killed during its first run leaves only its staging directory.
         raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
     if entry and os.path.lexists(entry) and (entry.is_symlink() or not entry.is_file() or not is_owned_entry(entry, windows)):
         raise RuntimeError(f"命令已存在，已保留：{entry}")
@@ -179,7 +182,7 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     cli_dir.mkdir(parents=True, exist_ok=True)
     if entry:
         bin_dir.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".agy-cli-install-", dir=cli_dir))
+    staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=cli_dir))
     pending_entry = None
     installed = []
     keep_staging = False
@@ -246,14 +249,26 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     return entry or (cli_dir / command)
 
 
+def interrupt_on_termination():
+    """Let closing the terminal or a plain kill run the installer's rollback and cleanup."""
+    def interrupt(_signal, _frame):
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), interrupt)
+
+
 def main():
+    interrupt_on_termination()
     parser = argparse.ArgumentParser(description="安装独立的 agy-lab 终端命令")
     parser.add_argument("--source", type=Path, help="官方 agy 可执行文件；默认从 PATH 查找")
     parser.add_argument("--bin-dir", type=Path, help="agy-lab 命令存放目录")
     parser.add_argument("--output", type=Path, help="构建到空目录；该目录可复制到有 Node.js 22 的同平台机器")
     args = parser.parse_args()
     try:
-        source = find_executable(args.source, "agy")
+        source = find_executable(args.source, "agy").resolve()
+        # The command keeps the path as found: package managers replace the versioned target.
         node = find_executable(None, "node")
         if args.output and args.bin_dir:
             raise RuntimeError("--output 与 --bin-dir 不能同时指定。")

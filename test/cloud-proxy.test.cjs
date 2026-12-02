@@ -176,3 +176,18 @@ test('rejects oversized catalogue and compressed experiment responses before rew
   }
   assert.equal(rewrite.mock.callCount(), 0);
 });
+
+test('refuses requests from web pages, including rebound host names', async context => {
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('ok'));
+  const { port } = new URL(proxy.url);
+  const send = headers => new Promise((resolve, reject) => {
+    http.request({ host: '127.0.0.1', port, path: '/v1internal:test', method: 'POST', headers }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on('error', reject).end('{}');
+  });
+  assert.equal(await send({ origin: 'https://page.example.test', 'content-type': 'text/plain; x=json' }), 403);
+  assert.equal(await send({ host: `rebound.example.test:${port}` }), 403);
+  assert.equal(received.length, 0);
+  assert.equal(await send({}), 200);
+});

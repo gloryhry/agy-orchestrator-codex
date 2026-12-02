@@ -464,12 +464,15 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await proxy.close();
 });
 
-test('routes concurrent ordinary and Fast SIWC selections independently and records the tier served', { timeout: 10000 }, async context => {
+test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independently', { timeout: 10000 }, async context => {
   const { proxy, connections } = await nativeFixture(context, [], true);
-  Object.assign(connections[0], { model: 'gpt-6.2-astra', fastMode: true });
+  Object.assign(connections[0], { model: 'gpt-6.2-astra', fastMode: true, ultraFastMode: true });
   const upstreamFetch = globalThis.fetch;
   const sent = new Map();
-  const tiers = new Map([['Ordinary', 'default'], ['Fast', 'priority'], ['Downgraded', 'default'], ['Unknown', undefined]]);
+  const tiers = new Map([
+    ['Ordinary', 'default'], ['Fast', 'priority'], ['Ultra Fast', 'ultrafast'],
+    ['Downgraded', 'priority'], ['Unknown', undefined],
+  ]);
   const ordinaryStarted = Promise.withResolvers();
   const releaseOrdinary = Promise.withResolvers();
   context.signal.addEventListener('abort', releaseOrdinary.resolve, { once: true });
@@ -480,18 +483,24 @@ test('routes concurrent ordinary and Fast SIWC selections independently and reco
     }
     const payload = JSON.parse(options.body);
     const prompt = payload.input.at(-1).content;
+    assert.equal(sent.has(prompt), false, 'do not retry on another tier');
     sent.set(prompt, payload);
     if (prompt === 'Ordinary') {
       ordinaryStarted.resolve();
       await releaseOrdinary.promise;
     }
+    const error = { code: 'unsupported_value', param: 'service_tier' };
+    if (prompt === 'Ultra Rejected') return Response.json({ error }, { status: 400 });
     const event = tiers.has(prompt)
       ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers.get(prompt) } }
-      : { type: 'response.failed', response: { error: { code: 'unsupported_value', param: 'service_tier' } } };
+      : { type: 'response.failed', response: { error } };
     return new Response(`data: ${JSON.stringify(event)}\n\n`);
   });
   const ordinary = `${GROUP}-xhigh`;
   const fast = `${GROUP}-fast-xhigh`;
+  const ultra = `${GROUP}-ultrafast-xhigh`;
+  const catalog = await (await fetch(proxy.url + '/v1internal:fetchAvailableModels', { method: 'POST', body: '{}' })).json();
+  assert.equal(catalog.models[ultra].displayName, 'gpt-6.2-astra · ChatGPT 订阅 Ultra Fast (Xhigh)');
   const send = (model, text) => generation(proxy, { model, request: {
     sessionId: 'shared-session', contents: [{ role: 'user', parts: [{ text }] }],
   } });
@@ -504,34 +513,39 @@ test('routes concurrent ordinary and Fast SIWC selections independently and reco
   try {
     await ordinaryStarted.promise;
     await success(fast, 'Fast');
+    await success(ultra, 'Ultra Fast');
   } finally {
     releaseOrdinary.resolve();
     await ordinaryCall;
   }
-  await success(fast, 'Downgraded');
-  await success(fast, 'Unknown');
-  const rejected = await send(fast, 'Rejected');
-  assert.equal(rejected.status, 400);
-  assert.match((await rejected.json()).error.message, /改选普通版.*service_tier/);
+  await success(ultra, 'Downgraded');
+  await success(ultra, 'Unknown');
+  for (const [model, prompt, label] of [[fast, 'Rejected', 'Fast'], [ultra, 'Ultra Rejected', 'Ultra Fast']]) {
+    const rejected = await send(model, prompt);
+    assert.equal(rejected.status, 400);
+    assert.match((await rejected.json()).error.message, new RegExp(`未接受 ${label} 档位.*改选普通版.*service_tier`));
+  }
 
-  delete connections[0].fastMode;
-  const disabled = await send(fast, 'Disabled');
+  delete connections[0].ultraFastMode;
+  const disabled = await send(ultra, 'Disabled');
   assert.equal(disabled.status, 400);
   assert.match((await disabled.json()).error.message, /请重新选择模型/);
   assert.equal(sent.has('Disabled'), false);
   assert.equal(Object.hasOwn(sent.get('Ordinary'), 'service_tier'), false);
-  for (const prompt of ['Fast', 'Downgraded', 'Unknown', 'Rejected']) {
-    assert.equal(sent.get(prompt).service_tier, 'priority', prompt);
+  for (const prompt of ['Fast', 'Rejected']) assert.equal(sent.get(prompt).service_tier, 'priority', prompt);
+  for (const prompt of ['Ultra Fast', 'Downgraded', 'Unknown', 'Ultra Rejected']) {
+    assert.equal(sent.get(prompt).service_tier, 'ultrafast', prompt);
   }
   assert.ok([...sent.values()].every(payload => payload.model === 'gpt-6.2-astra' && payload.reasoning.effort === 'xhigh'));
   const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
   const recorded = entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier, call.failed]);
-  assert.deepEqual(new Map(recorded.slice(0, 2).map(([requested, actual]) => [requested, actual])),
-    new Map([[undefined, 'default'], ['priority', 'priority']]));
-  assert.deepEqual(recorded.slice(2), [
-    ['priority', 'default', undefined],
-    ['priority', undefined, undefined],
+  assert.deepEqual(new Map(recorded.slice(0, 3).map(([requested, actual]) => [requested, actual])),
+    new Map([[undefined, 'default'], ['priority', 'priority'], ['ultrafast', 'ultrafast']]));
+  assert.deepEqual(recorded.slice(3), [
+    ['ultrafast', 'priority', undefined],
+    ['ultrafast', undefined, undefined],
     ['priority', undefined, true],
+    ['ultrafast', undefined, true],
   ]);
 });
 
@@ -616,8 +630,12 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   const user = { role: 'user', parts: [{ text: 'plan it' }] };
   await (await generation(proxy, { model: GROUP, request: { sessionId: 's1', contents: [user],
     systemInstruction: system('Plan mode is on.'), tools: [{ functionDeclarations: [tool('read_file'), tool('exit_plan_mode')] }] } })).text();
+  // The host can keep a declaration and restrict it using the per-step allowlist.
   const reply = events(await (await generation(proxy, { model: GROUP, request: { sessionId: 's1', contents: [user],
-    systemInstruction: system('Plan mode is off.'), tools: [{ functionDeclarations: [tool('read_file'), tool('enter_plan_mode')] }] } })).text());
+    systemInstruction: system('Plan mode is off.'),
+    tools: [{ functionDeclarations: [tool('read_file'), tool('exit_plan_mode'), tool('enter_plan_mode')] }],
+    toolConfig: { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['read_file', 'enter_plan_mode'] } },
+  } })).text());
 
   // The second request keeps the first system prompt and tool order, and states the change last.
   const [first, second, third] = provider.map(row => row.payload);
@@ -627,11 +645,11 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   assert.match(second.messages.at(-1).content, /Plan mode is off[\s\S]*do not call them: exit_plan_mode/);
 
   // The unoffered call is answered locally and the reply continues in the same response.
-  assert.deepEqual(third.messages.slice(-3, -1), [
+  assert.deepEqual(third.messages.slice(0, second.messages.length), second.messages);
+  assert.deepEqual(third.messages.slice(-2), [
     { role: 'assistant', content: '先退出。', tool_calls: [{ id: 'call_x', type: 'function', function: { name: 'exit_plan_mode', arguments: '{}' } }] },
     { role: 'tool', tool_call_id: 'call_x', content: '{"error":"Tool exit_plan_mode is not available at this step."}' },
   ]);
-  assert.equal(third.messages.at(-1).role, 'user');
   const parts = reply.flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
   assert.deepEqual(parts.filter(part => part.functionCall).map(part => part.functionCall.name), ['read_file']);
   assert.equal(parts.find(part => part.text)?.text, '先退出。');
@@ -751,8 +769,7 @@ test('SIWC Option A stabilizes plan prefixes and screens calls without losing ho
   }
   assert.equal(sent[1].body.input.at(-1).role, 'developer');
   assert.match(sent[1].body.input.at(-1).content, /Mode: plan/);
-  assert.equal(sent[2].body.input.at(-1).role, 'developer');
-  assert.match(sent[2].body.input.at(-1).content, /Mode: plan/);
+  assert.deepEqual(sent[2].body.input.slice(0, sent[1].body.input.length), sent[1].body.input);
   assert.ok(sent[2].body.input.some(item => item.type === 'function_call_output' &&
     item.output.includes('not available at this step')));
   assert.equal(reply.some(event => event.response.candidates?.[0]?.content?.parts?.some(part => part.functionCall)), false);

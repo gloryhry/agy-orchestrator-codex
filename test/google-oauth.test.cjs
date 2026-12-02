@@ -103,14 +103,15 @@ test('checkpoints a saved account rotation before a subsequent verification requ
 
 test('distinguishes revoked grants, missing desktop permission, and outages', async () => {
   const cases = [
-    [() => json({ error: 'invalid_grant', error_description: refreshToken }, 400), /已撤销或需要重新登录/],
+    [() => json({ error: 'invalid_grant', error_description: refreshToken }, 400), /已撤销或需要重新登录/, 'GOOGLE_REAUTH_REQUIRED'],
     [() => json({ error: 'invalid_client' }, 401), /客户端配置/],
     [() => json({ error: 'temporarily_unavailable' }, 503), /暂时不可用/],
     [() => json({ ...tokenResponse, scope: 'openid email' }), /缺少.*aicode/],
   ];
-  for (const [respond, message] of cases) {
+  for (const [respond, message, code] of cases) {
     await assert.rejects(exchangeGoogleRefreshToken(refreshToken, { fetchImpl: async () => respond() }), error => {
       assert.match(error.message, message);
+      assert.equal(error.code, code);
       assert.doesNotMatch(error.message, /refresh-token-fixture|access-token-fixture/);
       return true;
     });

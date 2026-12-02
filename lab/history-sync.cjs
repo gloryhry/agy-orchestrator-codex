@@ -24,8 +24,13 @@ function settingFile(userData) {
 function readMode(userData) {
   const file = settingFile(userData);
   if (!fs.existsSync(file)) return 'separate';
-  const { mode } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return MODES.includes(mode) ? mode : 'separate';
+  let setting;
+  try {
+    setting = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new Error(`无法读取对话记录设置 ${file}：${error.message}`, { cause: error });
+  }
+  return MODES.includes(setting?.mode) ? setting.mode : 'separate';
 }
 
 // The language server keeps the history open, so a new mode applies on the next start.
@@ -158,4 +163,38 @@ function confirmSharedStartup(dialog) {
   }) === 1;
 }
 
-module.exports = { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, confirmSharedStartup };
+// Applies the saved mode before the language server starts. Returns the active mode, or undefined
+// when Lab should exit. A shared setup that cannot start offers the Lab's own history instead,
+// since the setting is otherwise reachable only from inside the app.
+function startHistory({ userData, originalAppDir, dialog, confirmShared = confirmSharedStartup, log = console }) {
+  const labAppDir = path.join(userData, 'gemini', 'agy-lab');
+  let mode;
+  let failure;
+  try {
+    mode = readMode(userData);
+    if (mode === 'shared' && !confirmShared(dialog)) return undefined;
+    applyHistoryMode(labAppDir, originalAppDir, mode, { log });
+    return mode;
+  } catch (error) {
+    failure = error;
+  }
+  if (mode === 'separate') {
+    dialog.showErrorBox('AGY Lab 无法启动', failure.message);
+    return undefined;
+  }
+  const choice = dialog.showMessageBoxSync({
+    type: 'error', buttons: ['退出 Lab', '改用独立记录'], defaultId: 0, cancelId: 0,
+    message: '无法准备对话记录',
+    detail: `${failure.message}\n\n「改用独立记录」会停止与原版同步并恢复 Lab 自己的对话和项目，不更改原版的数据。`,
+  });
+  if (choice !== 1) return undefined;
+  try {
+    applyHistoryMode(labAppDir, originalAppDir, 'separate', { log });
+    return writeMode(userData, 'separate');
+  } catch (error) {
+    dialog.showErrorBox('AGY Lab 无法启动', error.message);
+    return undefined;
+  }
+}
+
+module.exports = { HISTORY, readMode, writeMode, applyHistoryMode, startHistory, originalRunning, confirmSharedStartup };

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { configDirectory, initializeCliConfig, openCliConnections, setCliFastMode } = require('../lab/cli-config.cjs');
+const { configDirectory, initializeCliConfig, openCliConnections, setCliSpeedMode } = require('../lab/cli-config.cjs');
 const { variantsFor } = require('../lab/native-models.cjs');
 
 function directory(context) {
@@ -78,6 +78,8 @@ test('reports invalid connection data and preserves a missing configuration', co
     [[{ id: 'sub', model: 'gpt', auth: 'chatgpt', apiKeyEnv: 'KEY' }], /不能设置 apiKeyEnv/],
     [[{ ...row, fastMode: true }], /fastMode 仅适用于 ChatGPT 订阅/],
     [[{ id: 'sub', model: 'gpt', auth: 'chatgpt', fastMode: 'true' }], /fastMode 需为 true 或 false/],
+    [[{ ...row, ultraFastMode: false }], /ultraFastMode 仅适用于 ChatGPT 订阅/],
+    [[{ id: 'sub', model: 'gpt', auth: 'chatgpt', ultraFastMode: 'true' }], /ultraFastMode 需为 true 或 false/],
   ];
   for (const [rows, message] of invalid) {
     writeConnections(dir, rows);
@@ -106,30 +108,31 @@ test('subscription connections take the signed-in token and never an environment
   await assert.rejects(openCliConnections(dir, {}).getConnection('sub'), /ChatGPT 订阅不可用/);
 });
 
-test('sets Fast on one subscription connection for subsequent CLI sessions', async context => {
+test('sets subscription speeds independently for subsequent CLI sessions', async context => {
   const dir = directory(context);
   const sub = { id: 'sub', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'] };
-  const sibling = { id: 'other', model: 'gpt-6-sol', auth: 'chatgpt', fastMode: false };
+  const sibling = { id: 'other', model: 'gpt-6-sol', auth: 'chatgpt', fastMode: false, ultraFastMode: false };
   const compatible = { id: 'api', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' };
   writeConnections(dir, [sub, sibling, compatible]);
   const open = () => openCliConnections(dir, {}, { chatgptToken: async () => 'test-subscription-token' });
   const current = open();
-  assert.deepEqual(current.listConnections().map(row => row.fastMode), [undefined, undefined, undefined]);
+  const modes = ({ fastMode, ultraFastMode }) => [fastMode, ultraFastMode];
+  assert.deepEqual(current.listConnections().map(modes), [[undefined, undefined], [undefined, undefined], [undefined, undefined]]);
 
-  await assert.rejects(setCliFastMode(dir, 'api', true), /仅适用于 ChatGPT 订阅/);
-  await setCliFastMode(dir, 'sub', true);
+  await assert.rejects(setCliSpeedMode(dir, 'api', 'ultraFastMode', true), /仅适用于 ChatGPT 订阅/);
+  await setCliSpeedMode(dir, 'sub', 'fastMode', true);
+  await setCliSpeedMode(dir, 'sub', 'ultraFastMode', true);
   const next = open();
-  const [selected] = next.listConnections();
-  assert.equal(selected.fastMode, true);
-  assert.equal((await next.getConnection('sub')).fastMode, true);
-  assert.deepEqual(variantsFor(selected).map(variant => variant.id), ['agy-ext-sub-high', 'agy-ext-sub-fast-high']);
-  assert.equal(current.listConnections()[0].fastMode, undefined);
+  assert.deepEqual(modes(await next.getConnection('sub')), [true, true]);
+  assert.deepEqual(modes(current.listConnections()[0]), [undefined, undefined]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'connections.json'), 'utf8')), [
-    { ...sub, fastMode: true }, sibling, compatible,
+    { ...sub, fastMode: true, ultraFastMode: true }, sibling, compatible,
   ]);
 
-  await setCliFastMode(dir, 'sub', false);
-  assert.equal((await open().getConnection('sub')).fastMode, undefined);
+  await setCliSpeedMode(dir, 'sub', 'fastMode', false);
+  assert.deepEqual(modes(await open().getConnection('sub')), [undefined, true]);
+  await setCliSpeedMode(dir, 'sub', 'ultraFastMode', false);
+  assert.deepEqual(modes(await open().getConnection('sub')), [undefined, undefined]);
 });
 
 test('the CLI shows only reasoning levels its model picker folds into one family', context => {

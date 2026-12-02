@@ -1498,7 +1498,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
 +const OPENAI_CATALOG = Object.fromEntries(OPENAI_RATES.map(([id, name, short, long]) =>
 +  [id, { name, tiers: [openAiTier(272_000, short), openAiTier(Infinity, long)] }]));
 +
-+// The Fast subscription variant uses the same model and subscription source for estimates.
++// Subscription speed variants keep the same model and source for equivalent API estimates.
 +const EXTERNAL_LABEL = /^([\w.-]+) · (.+?)(?: \([^)]*\))?$/;
 +const SUBSCRIPTION_SOURCE = 'ChatGPT 订阅';
 +const OPENAI_SOURCES = new Set([SUBSCRIPTION_SOURCE, 'api.openai.com']);
@@ -1508,7 +1508,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
 +  const matched = stripModelPath(label).match(EXTERNAL_LABEL);
 +  if (!matched) return null;
 +  const [, model, labelSource] = matched;
-+  const source = labelSource === `${SUBSCRIPTION_SOURCE} Fast` ? SUBSCRIPTION_SOURCE : labelSource;
++  const source = ['Fast', 'Ultra Fast'].some(speed => labelSource === `${SUBSCRIPTION_SOURCE} ${speed}`) ? SUBSCRIPTION_SOURCE : labelSource;
 +  return { model, source, billing: source === SUBSCRIPTION_SOURCE ? 'chatgpt' : 'key' };
 +}
 +
@@ -2400,7 +2400,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
 +  ];
 +  const calls = [
 +    { input: 10_000, cached: 30_000, output: 200, ttft: 6, stream: 2, maxContextTokens: 512_000, responseModel: 'gemini-4-neon' },
-+    { input: 5_000, cached: 45_000, output: 600, ttft: 2, stream: 1.5, maxContextTokens: 512_000, responseModel: 'gemini-flash-worker-agy', modelDisplayName: 'gpt-6.2-sol · ChatGPT 订阅 (Medium)' },
++    { input: 5_000, cached: 45_000, output: 600, ttft: 2, stream: 1.5, maxContextTokens: 512_000, responseModel: 'gemini-flash-worker-agy', modelDisplayName: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (Medium)' },
 +  ];
 +
 +  const m = analyzeSteps(steps, { calls });

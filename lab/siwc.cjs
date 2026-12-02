@@ -5,6 +5,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { upstreamProblem, withProviderDetails } = require('./model-provider-error.cjs');
+const { subscriptionSpeed } = require('./subscription-speed.cjs');
 const SIWC_ISSUER = 'https://auth.openai.com';
 const SIWC_RESOURCE_URL = 'https://api.openai.com/v1';
 const sharing = 'chatgpt.tokens.use.direct';
@@ -24,14 +25,14 @@ const messages = {
 };
 // Allowed difference between the local clock and the issuer's when checking token times.
 const CLOCK_SKEW_SECONDS = 300;
+const UNREADABLE_LOGIN = 'siwc_unreadable_login';
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
-// The subscription endpoint expects the wire name "priority" for Lab's Fast selection.
 function siwcRequestTier(selection) {
-  return selection === 'fast' ? 'priority' : undefined;
+  return subscriptionSpeed(selection)?.requestTier;
 }
 
-function formatSiwcError(body, status) {
+function formatSiwcError(body, status, selection) {
   const value = upstreamProblem(body);
   const raw = typeof value === 'string' ? value : value?.code;
   const code = typeof raw === 'string' ? raw.replace(/^subscription_sharing_v2_/, 'subscription_sharing_') : '';
@@ -41,8 +42,9 @@ function formatSiwcError(body, status) {
   const identifiers = [value?.code, value?.param, Array.isArray(value?.[0]?.loc) ? value[0].loc.join('.') : undefined]
     .filter(item => typeof item === 'string' && /^[a-zA-Z0-9_.:[\]-]{1,100}$/.test(item));
   const diagnostics = [Number.isInteger(status) && status >= 100 && status <= 599 ? `HTTP ${status}` : '', ...identifiers].filter(Boolean);
-  if (identifiers.includes('service_tier') || identifiers.includes('body.service_tier')) {
-    return fail('siwc_request_failed', `ChatGPT 未接受 Fast 档位，可改选普通版重试。 (${diagnostics.join(', ')})`);
+  const speed = subscriptionSpeed(selection);
+  if (speed && (identifiers.includes('service_tier') || identifiers.includes('body.service_tier'))) {
+    return fail('siwc_request_failed', `ChatGPT 未接受 ${speed.label} 档位，可改选普通版重试。 (${diagnostics.join(', ')})`);
   }
   const message = fallback[status] || (status >= 500 ? 'ChatGPT 服务暂不可用。' : 'ChatGPT 请求失败。');
   return fail('siwc_request_failed', diagnostics.length ? `${message} (${diagnostics.join(', ')})` : message);
@@ -73,7 +75,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
       return data;
     } catch (error) {
       if (error.code === 'ENOENT') return { ...empty };
-      throw new Error('无法读取已保存的 ChatGPT 登录，原文件未更改。');
+      throw fail(UNREADABLE_LOGIN, '无法读取已保存的 ChatGPT 登录，原文件未更改。');
     }
   }
   function write(value) {
@@ -335,4 +337,4 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
   }
   return { signIn, signOut, getStatus, getSubject: () => read().subject, getAccessToken };
 }
-module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, siwcRequestTier, formatSiwcError, waitForSiwcOperation: wait };
+module.exports = { UNREADABLE_LOGIN, createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, siwcRequestTier, formatSiwcError, waitForSiwcOperation: wait };

@@ -8,14 +8,18 @@ const http2 = require('node:http2');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { verifyRenewedGoogleProfile } = require('./google-backup.cjs');
+const { AICODE_SCOPE } = require('./google-oauth.cjs');
 
 const FILE_STORAGE_READY = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const LEGACY_FILE_STORAGE_READY = 'Using file-based token storage because SSH session detected';
 const FILE_ONLY_VERSIONS = new Set(['2.36.0', '2.37.0']);
 const LEGACY_VERSIONS = new Set(['2.35.1', '2.35.2']);
 const HTTPS_READY = /listening on \w+ port at (\d+) for HTTPS\b/i;
-const AUTH_STATUS = '/exa.language_server_pb.LanguageServerService/GetAuthStatus';
-const failure = () => new Error('原生语言服务未能验证目标 Google 账号，请检查网络或重新登录。');
+function accountError(message, properties) {
+  return Object.assign(new Error(message), { renewalHint: message }, properties);
+}
+const failure = () => accountError('Google 账号续期未完成，请稍后重试。');
+const timedOut = () => accountError('Google 账号续期超时，请检查网络后重试。', { retryableRenewal: true });
 const renewalDirectory = userData => path.join(userData, 'google-renewal');
 
 function clearPreviousRenewal(userData) {
@@ -68,7 +72,7 @@ function waitForIsolatedServer(child, signal, fileStorageMessage) {
   });
 }
 
-async function getAuthStatus(port, csrf, signal) {
+async function nativeAccountRequest(method, port, csrf, signal) {
   const { createPinnedConnection } = require('../actuator/nodeTransport');
   const { PINNED_LS_CERTS_PEM } = require('../actuator/pinnedLsCert');
   const host = '127.0.0.1';
@@ -77,7 +81,7 @@ async function getAuthStatus(port, csrf, signal) {
   });
   try {
     const stream = session.request({
-      ':method': 'POST', ':path': AUTH_STATUS, 'content-type': 'application/json',
+      ':method': 'POST', ':path': '/exa.language_server_pb.LanguageServerService/' + method, 'content-type': 'application/json',
       'connect-protocol-version': '1', 'x-codeium-csrf-token': csrf,
     }, { signal });
     session.on('error', error => stream.destroy(error));
@@ -115,18 +119,74 @@ async function stopWorker(child, closed) {
   try { await closed; } finally { clearTimeout(stop); }
 }
 
-function createNativeRenewal({ userData, executable, args, legacyFileMode = false, requestStatus = getAuthStatus,
+function renewalFailure(auth, hasFreshToken) {
+  if (auth?.licenseRequired || auth?.ineligible) return accountError('目标 Google 账号没有 Antigravity 桌面权限。');
+  if (auth?.verificationRequired || auth?.headlessAuthRequired) {
+    return accountError('Google 要求再次验证身份，请通过「添加 Google 账号」登录这个账号。', { code: 'GOOGLE_REAUTH_REQUIRED' });
+  }
+  if (auth?.tosViolation) return accountError('Antigravity 限制了该账号的使用，请在主窗口查看账号状态。');
+  if (auth?.projectRequired) return accountError('Antigravity 要求该账号先选择项目，请在主窗口完成设置。');
+  const message = typeof auth?.uiMessage === 'string' ? auth.uiMessage : '';
+  if (/\boauth2:\s*"invalid_grant"|["']?error["']?\s*[:=]\s*["']?invalid_grant\b/i.test(message)) {
+    return accountError('Google 登录授权已失效，请重新登录该账号。', { code: 'GOOGLE_REAUTH_REQUIRED' });
+  }
+  if (/context deadline exceeded|i\/o timeout|TLS handshake timeout|Client\.Timeout exceeded/i.test(message)) {
+    return timedOut();
+  }
+  if (/proxyconnect|dial (?:tcp|udp)|connection (?:refused|reset)|network is unreachable|no such host/i.test(message)) {
+    return accountError('续期时连接失败，请检查网络后重试。', { retryableRenewal: true });
+  }
+  if (auth?.generalError) return accountError('Antigravity 验证该账号时返回了错误，请稍后重试。');
+  return hasFreshToken
+    ? accountError('Google 登录凭据已续期，但 Antigravity 未能验证该账号。')
+    : accountError('Antigravity 未确认该账号已登录，Google 未返回新的有效登录凭据。');
+}
+
+function confirmedLogin(auth) {
+  return auth?.hasValidAuth === true && !auth.licenseRequired && !auth.ineligible && !auth.verificationRequired &&
+    !auth.headlessAuthRequired && !auth.tosViolation && !auth.projectRequired && !auth.generalError;
+}
+
+const hasFreshAccess = profile => Boolean(profile?.token?.access_token) && Date.parse(profile.token.expiry) > Date.now();
+
+function verifiedNativeSession(savedProfile, stagedProfile, email) {
+  if (!stagedProfile?.token?.refresh_token || typeof email !== 'string' || !email.trim()) {
+    throw accountError('Antigravity 已确认登录，但未能返回可核对的账号资料。请稍后重试。');
+  }
+  if (email.trim().toLowerCase() !== savedProfile.id_token_email.toLowerCase()) {
+    throw accountError('Antigravity 返回的 Google 邮箱与已保存的账号不一致，未切换。');
+  }
+  const token = { ...savedProfile.token, refresh_token: stagedProfile.token.refresh_token };
+  if (!token.expiry && token.access_token) token.expiry = stagedProfile.token.expiry;
+  return { kind: 'verified-native-session', profile: { ...savedProfile, token } };
+}
+
+function checkReportedScopes(auth) {
+  // Personal logins can omit grantedScopes. A new worker has no other accounts or cached user status.
+  const scopes = auth.grantedScopes;
+  if (scopes != null && (!Array.isArray(scopes) || (scopes.length && !scopes.includes(AICODE_SCOPE)))) {
+    throw accountError('该账号缺少 Antigravity 桌面权限，请通过「添加 Google 账号」重新授权。');
+  }
+}
+
+function createNativeRenewal({ userData, executable, args, legacyFileMode = false,
+  requestStatus = nativeAccountRequest.bind(null, 'GetAuthStatus'),
+  requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus'),
   verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000 }) {
   return async (refreshToken, { savedProfile, onRotation }) => {
-    const root = renewalDirectory(userData);
+    const parent = renewalDirectory(userData);
+    let root;
     try {
-      await fs.mkdir(root, { mode: 0o700 });
+      await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+      root = await fs.mkdtemp(path.join(parent, 'attempt-'));
     } catch {
       throw new Error('无法创建隔离的 Google 账号续期目录，请重启 Lab 后重试。');
     }
     const signal = AbortSignal.timeout(timeoutMs);
     let renewed;
     let status;
+    let userEmail;
+    let userLookupFailed = false;
     let identityMatches = false;
     try {
       const csrf = randomUUID();
@@ -144,6 +204,18 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
         await stageCandidate(file, refreshToken, savedProfile);
         staged = true;
         status = await requestStatus(port, csrf, signal);
+        if (confirmedLogin(status?.authResult) && !hasFreshAccess(await readCandidate(file))) {
+          // GetAuthStatus returns login status, not an access token. The native client can
+          // renew in memory; ask the same signed-in worker which Google user it can serve.
+          checkReportedScopes(status.authResult);
+          try {
+            const user = await requestUserStatus(port, csrf, signal);
+            userEmail = user?.userStatus?.email;
+          } catch {
+            if (signal.aborted) throw timedOut();
+            userLookupFailed = true;
+          }
+        }
       } finally {
         await stopWorker(child, closed);
         if (staged) {
@@ -153,18 +225,30 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
           if (identityMatches && rotated && rotated !== refreshToken) await onRotation?.(rotated);
         }
       }
-    } catch {
+    } catch (error) {
+      if (signal.aborted) throw timedOut();
+      if (error.renewalHint) throw error;
       throw failure();
     } finally {
-      await fs.rm(root, { recursive: true, force: true });
+      // Windows scanners can briefly hold the files. The renewed login stays valid either way, and
+      // the next start removes what is left (clearPreviousRenewal).
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(error => {
+        console.warn('[agy-lab] 无法清理 Google 账号续期目录，将在下次启动时重试：', error.code);
+      });
     }
-    if (renewed && !identityMatches) throw new Error('原生续期返回的 Google 账号与已保存账号不一致。');
-    if (status?.authResult?.licenseRequired || status?.authResult?.ineligible) {
-      throw new Error('目标 Google 账号没有 Antigravity 桌面权限。');
+    if (renewed && !identityMatches) throw accountError('原生续期返回的 Google 账号与已保存账号不一致。');
+    const auth = status?.authResult;
+    if (!confirmedLogin(auth)) throw renewalFailure(auth, hasFreshAccess(renewed));
+    if (!hasFreshAccess(renewed)) {
+      if (userLookupFailed) throw accountError('Antigravity 已确认登录，但暂时无法读取账号资料，请稍后重试。');
+      return verifiedNativeSession(savedProfile, renewed, userEmail);
     }
-    if (status?.authResult?.hasValidAuth !== true || !renewed?.token?.access_token ||
-        !(Date.parse(renewed.token.expiry) > Date.now())) throw failure();
-    return verifyProfile(renewed, savedProfile.id_token_email, { signal });
+    try {
+      return await verifyProfile(renewed, savedProfile.id_token_email, { signal });
+    } catch (error) {
+      if (signal.aborted) throw timedOut();
+      throw error;
+    }
   };
 }
 

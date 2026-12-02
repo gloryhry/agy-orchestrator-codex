@@ -61,9 +61,8 @@ async function startCliRuntime({ listConnections, getConnection }, stateDir) {
 }
 
 // Google sign-in mode: the official CLI talks to Cloud Code through this proxy. Google requests
-// are forwarded byte for byte; Lab's models are added to the catalogue and the Orchestrator role
-// lists and answered locally,
-// with the same state files the desktop keeps.
+// are forwarded byte for byte. Lab's models join the catalogue and are answered locally.
+// The CLI uses the experiments response to choose which models can take either role.
 async function startCliCloudProxy({ listConnections, getConnection }, stateDir, upstream) {
   const inventory = cliInventory(stateDir, 'google');
   const proxy = await startCloudProxy({
@@ -80,8 +79,7 @@ async function startCliCloudProxy({ listConnections, getConnection }, stateDir, 
           sessionsFile: path.join(stateDir, 'native-prompt-sessions.json'),
         }),
       }),
-      // The desktop allows Lab models in its renderer; the CLI filters roles in its own binary.
-      rewriteExperiments: document => allowLabRoles(document, listConnections()),
+      rewriteExperiments: (document, fetchCatalogue) => allowLabRoles(document, listConnections(), fetchCatalogue),
     },
   });
   return {

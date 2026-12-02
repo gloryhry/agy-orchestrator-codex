@@ -27,7 +27,7 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
         staged = Path(temporary) / "installer.zip"
         subprocess.run([
             "git", "archive", "--format=zip", f"--prefix={prefix}", "-o", str(staged), "HEAD", "--",
-            "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "package.json",
+            "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "package.json", "package-lock.json",
             "lab", "plugins", "scripts",
         ], cwd=PROJECT_ROOT, check=True)
         with zipfile.ZipFile(staged, "a") as archive:

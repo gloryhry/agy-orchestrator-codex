@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { generate } = require('../lab/provider.cjs');
+const { generate, requestFor } = require('../lab/provider.cjs');
 
 async function serverFor(handler, context) {
   const server = http.createServer(handler);
@@ -286,7 +286,6 @@ test('names Lab and the conversation to third parties, and keeps the subscriptio
   assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, undefined), {});
 });
 
-
 test('OpenRouter Claude and opt-in gateways receive bounded message cache breakpoints', () => {
   const { requestFor } = require('../lab/provider.cjs');
   const request = {
@@ -376,3 +375,28 @@ for (const [name, fields] of [
     assert.equal(outcome.cacheWriteTokens, 5);
   });
 }
+
+test('accepts a last event without a blank line and still rejects a truncated stream', async (context) => {
+  const finish = `data: ${JSON.stringify(streamEvent({ content: 'OK' }, 'stop'))}\n\n`;
+  const bodies = [finish + 'data: [DONE]\n', finish + 'data: [DONE]', `data: ${JSON.stringify(streamEvent({ content: 'OK' }))}\n\ndata: {"choi`];
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(bodies.shift());
+  }, context);
+  const send = () => generate({ connection: { baseUrl, model: 'm' }, onChunk() {},
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } });
+  await send();
+  await send();
+  await assert.rejects(send(), /invalid stream data/);
+});
+
+test('names the output limit as official OpenAI models require', () => {
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }], generationConfig: { maxOutputTokens: 100 } };
+  const limits = baseUrl => {
+    const { max_tokens, max_completion_tokens } = requestFor({ model: 'gpt-6-luna', baseUrl }, request);
+    return { max_tokens, max_completion_tokens };
+  };
+  assert.deepEqual(limits('https://api.openai.com/v1'), { max_tokens: undefined, max_completion_tokens: 100 });
+  assert.deepEqual(limits('https://gateway.example.test/v1'), { max_tokens: 100, max_completion_tokens: undefined });
+});

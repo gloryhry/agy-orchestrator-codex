@@ -41,8 +41,8 @@ test('desktop routing changes only the six migration flags', () => {
   assert.deepEqual(disableAicodeRouting(document), expected);
 });
 
-test('Lab models join both Orchestrator role lists with and without effort suffixes', () => {
-  const document = allowLabRoles(experiments(), connections);
+test('Lab models join both Orchestrator role lists with and without effort suffixes', async () => {
+  const document = await allowLabRoles(experiments(), connections);
   const roles = JSON.parse(document.flags[1].stringValue);
   const lab = ['agy-ext-openai', 'agy-ext-openai-low', 'agy-ext-openai-high', 'agy-ext-local'];
   assert.deepEqual(roles.orchestrators, ['gemini-4-neon', 'claude-opus-5-5', ...lab]);
@@ -51,10 +51,10 @@ test('Lab models join both Orchestrator role lists with and without effort suffi
   // Later polls would otherwise go to aicode.googleapis.com and restore Google's lists.
   assert.deepEqual(document.flags.slice(3, -1), routingFlags.map(name => ({ name, boolValue: false })));
   assert.equal(document.flags.at(-1).boolValue, true);
-  assert.deepEqual(allowLabRoles({ flags: [] }, connections), { flags: [] });
+  assert.deepEqual(await allowLabRoles({ flags: [] }, connections), { flags: [] });
 });
 
-test('offers independent Standard and Fast subscription families to both Orchestrator roles', () => {
+test('offers independent Standard and Fast subscription families to both Orchestrator roles', async () => {
   const connection = { id: 'luna', model: 'gpt-6-luna', authType: 'siwc', label: 'Luna', effortOverride: ['low', 'high'] };
   const high = 'agy-ext-luna-high';
   const fastHigh = 'agy-ext-luna-fast-high';
@@ -76,7 +76,8 @@ test('offers independent Standard and Fast subscription families to both Orchest
   assert.equal(resolveVariant(fastHigh, enabled).serviceTier, 'fast');
   assert.equal(resolveVariant(fastHigh, [connection]), undefined);
 
-  const roles = JSON.parse(allowLabRoles(experiments(), enabled).flags[1].stringValue);
+  const document = await allowLabRoles(experiments(), enabled);
+  const roles = JSON.parse(document.flags[1].stringValue);
   for (const list of [roles.orchestrators, roles.executors]) {
     assert.deepEqual(list.filter(name => name.startsWith('agy-ext-')), [
       'agy-ext-luna', ...models.slice(0, 2), 'agy-ext-luna-fast', ...models.slice(2),

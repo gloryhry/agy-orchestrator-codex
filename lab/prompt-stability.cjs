@@ -2,166 +2,19 @@
 
 // Stabilizes cacheable system/tool prefixes without retaining conversation contents.
 // A connection catalogue seeds new sessions; live sessions only learn their own tools.
-// Small instruction changes apply immediately after the history. Short histories adopt
-// repeated changes quickly; long histories defer rebuilding their opening prefix.
+// Plan-mode switches stay pinned at the turn they happened; outside plan mode, small
+// instruction edits apply after the history with cost-aware adoption.
 const fs = require('node:fs');
 const { isDeepStrictEqual } = require('node:util');
+const { prepareInstructions } = require('./prompt-history.cjs');
 
 const TOOL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const TOOL_SEEN_WRITE_INTERVAL = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SHORT_HISTORY_CHARS = 24000;
-const MAX_ADOPTION_STEPS = 20;
-// A change larger than this share of the paragraphs is treated as a new prompt, not an update.
-const MAX_CHANGED_SHARE = 0.5;
-
-function paragraphs(systemInstruction) {
-  const text = (systemInstruction?.parts || []).map(part => part.text || '').join('\n\n');
-  return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim());
-}
 
 function sameDeclaration(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function updateText(removed, added) {
-  const sections = ['System instructions update from the host application. It takes precedence over ' +
-    'the system instructions at the start of this conversation.'];
-  if (removed.length) sections.push('These paragraphs of the system instructions no longer apply:', ...removed);
-  if (added.length) sections.push(removed.length ? 'They are replaced by:' : 'Additional system instructions:', ...added);
-  return sections.join('\n\n');
-}
-
-// Count actual paragraph changes, not the unchanged span between two separate edits.
-// Bound the LCS work for unusually large prompts and conservatively replace that span.
-function systemDifference(base, current) {
-  let start = 0;
-  while (start < base.length && start < current.length && base[start] === current[start]) start++;
-  let end = 0;
-  while (end < base.length - start && end < current.length - start &&
-         base[base.length - 1 - end] === current[current.length - 1 - end]) end++;
-  const left = base.slice(start, base.length - end);
-  const right = current.slice(start, current.length - end);
-  let removed = [], added = [];
-  if (left.length * right.length > 250000) {
-    removed = left;
-    added = right;
-  } else {
-    const lengths = Array.from({ length: left.length + 1 }, () => new Uint32Array(right.length + 1));
-    for (let i = left.length - 1; i >= 0; i--) {
-      for (let j = right.length - 1; j >= 0; j--) {
-        lengths[i][j] = left[i] === right[j] ? lengths[i + 1][j + 1] + 1
-          : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
-      }
-    }
-    let i = 0, j = 0;
-    while (i < left.length || j < right.length) {
-      if (i < left.length && j < right.length && left[i] === right[j]) {
-        i++;
-        j++;
-      } else if (i < left.length && (j === right.length || lengths[i + 1][j] >= lengths[i][j + 1])) {
-        removed.push(left[i++]);
-      } else {
-        added.push(right[j++]);
-      }
-    }
-  }
-  if (removed.length + added.length > MAX_CHANGED_SHARE * base.length) return undefined;
-  return { removed, added };
-}
-
-function historyCharsOf(contents) {
-  let length = 0;
-  for (const content of contents || []) {
-    for (const part of content.parts || []) {
-      if (typeof part.text === 'string') length += part.text.length;
-      if (part.functionCall) length += JSON.stringify(part.functionCall).length;
-      if (part.functionResponse) length += JSON.stringify(part.functionResponse).length;
-    }
-  }
-  return length;
-}
-
-// Character counts are a heuristic, not a tokenizer or a provider billing estimate.
-function adoptionThreshold(historyChars, updateChars) {
-  if (historyChars <= SHORT_HISTORY_CHARS) return 2;
-  return Math.max(2, Math.min(MAX_ADOPTION_STEPS, Math.ceil(historyChars / Math.max(updateChars * 4, 2000))));
-}
-
-function withToolNote(systemInstruction, note) {
-  if (!note) return systemInstruction;
-  return { ...systemInstruction, parts: [...(systemInstruction?.parts || []), { text: '\n\n' + note }] };
-}
-
-function stableSystem(session, systemInstruction, historyChars) {
-  if (!session) return { systemInstruction, isNew: true, adopted: false };
-  const current = paragraphs(systemInstruction);
-  if (!session.base) {
-    session.base = { systemInstruction, paragraphs: current };
-    session.pending = undefined;
-    session.pendingCount = 0;
-    return { systemInstruction, isNew: true, adopted: false };
-  }
-  const difference = systemDifference(session.base.paragraphs, current);
-  if (difference) {
-    const { removed, added } = difference;
-    if (!removed.length && !added.length) {
-      session.pending = undefined;
-      session.pendingCount = 0;
-      return { systemInstruction: session.base.systemInstruction, isNew: false, adopted: false };
-    }
-    const update = updateText(removed, added);
-    if (isDeepStrictEqual(current, session.pending)) session.pendingCount = (session.pendingCount || 0) + 1;
-    else {
-      session.pending = current;
-      session.pendingCount = 1;
-    }
-    if (session.pendingCount < adoptionThreshold(historyChars, update.length)) {
-      return { systemInstruction: session.base.systemInstruction, update, isNew: false, adopted: false };
-    }
-  }
-  session.base = { systemInstruction, paragraphs: current };
-  session.pending = undefined;
-  session.pendingCount = 0;
-  return { systemInstruction, isNew: false, adopted: true };
-}
-
-// Option A for subscriptions/compatible APIs: text restrictions plus local call screening.
-// Initial restrictions belong to the baseline immediately, never moving on the second turn.
-function describeToolAvailability(session, stable, unavailable, historyChars) {
-  const note = unavailable.length
-    ? `These tools are not available at this step; do not call them: ${unavailable.join(', ')}.` : undefined;
-  if (!session) {
-    stable.systemInstruction = withToolNote(stable.systemInstruction, note);
-    return;
-  }
-  if (stable.isNew || stable.adopted || note === session.baseToolNote ||
-      (!note && historyChars <= SHORT_HISTORY_CHARS)) {
-    session.baseToolNote = note;
-    session.pendingToolNote = undefined;
-    session.pendingToolNoteCount = 0;
-    stable.systemInstruction = withToolNote(stable.systemInstruction, note);
-    return;
-  }
-  if (session.pendingToolNote === note) session.pendingToolNoteCount = (session.pendingToolNoteCount || 0) + 1;
-  else {
-    session.pendingToolNote = note;
-    session.pendingToolNoteCount = 1;
-  }
-  const deltaText = session.baseToolNote
-    ? note ? `Tool availability changed (this overrides earlier tool-availability notes). ${note}`
-      : 'All previously restricted tools are now available again.'
-    : note;
-  if (session.pendingToolNoteCount >= adoptionThreshold(historyChars, deltaText.length)) {
-    session.baseToolNote = note;
-    session.pendingToolNote = undefined;
-    session.pendingToolNoteCount = 0;
-    stable.systemInstruction = withToolNote(stable.systemInstruction, note);
-    return;
-  }
-  stable.systemInstruction = withToolNote(stable.systemInstruction, session.baseToolNote);
-  stable.update = stable.update ? `${stable.update}\n\n${deltaText}` : `Note from the host application. ${deltaText}`;
 }
 
 class PromptStability {
@@ -195,7 +48,7 @@ class PromptStability {
       } else {
         // Renew active shared tools at least daily so another terminal won't expire them.
         if (this.withLock && now - entry.seenAt >= TOOL_SEEN_WRITE_INTERVAL) changed = true;
-        if (!sameDeclaration(entry.declaration, declaration)) {
+        if (!isDeepStrictEqual(entry.declaration, declaration)) {
           entry.declaration = declaration;
           changed = true;
         }
@@ -242,45 +95,54 @@ class PromptStability {
   }
 
   applyRequest(connectionId, request, {
-    describeUnavailable = false, keepToolsWhenEmpty = true, sessionId = request.sessionId,
+    describeUnavailable = false, keepToolsWhenEmpty = true, planOnly = false, sessionId = request.sessionId,
   } = {}) {
-    if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
-    let allowedTools = offered.map(declaration => declaration.name);
-    const callingAllowed = request.toolConfig?.functionCallingConfig?.allowedFunctionNames;
-    if (callingAllowed?.length) allowedTools = allowedTools.filter(name => callingAllowed.includes(name));
-    const session = this.sessionFor(connectionId, sessionId);
+    if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
+    const planTools = offered.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
+    if (planOnly && !(sessionId && planTools)) return { request };
+    const calling = request.toolConfig?.functionCallingConfig;
+    let allowedTools = offered.map(tool => tool.name);
+    let toolConfig = request.toolConfig;
+    if (describeUnavailable && calling?.allowedFunctionNames?.length) {
+      allowedTools = allowedTools.filter(name => calling.allowedFunctionNames.includes(name));
+      if (!allowedTools.length) return { request };
+      // Lab enforces this intersection locally. Forwarding the list as well would filter
+      // Chat's definitions a second time or send an unsupported allowed_tools to a gateway.
+      const { allowedFunctionNames, ...rest } = calling;
+      toolConfig = { ...toolConfig, functionCallingConfig: rest };
+    }
+    if (describeUnavailable && calling?.mode === 'NONE') allowedTools = [];
+    // Auxiliary generations can share an executor's session ID and omit both mode tools.
+    const session = this.sessionFor(connectionId, sessionId, planTools);
     const useTools = offered.length > 0 || keepToolsWhenEmpty;
     const tools = useTools ? this.sessionToolsFor(connectionId, session, offered) : [];
-    const historyChars = historyCharsOf(request.contents);
-    const stable = stableSystem(session, request.systemInstruction, historyChars);
-    let offeredNames;
-    if (describeUnavailable && useTools && tools.length) {
-      const allowed = new Set(allowedTools);
-      const unavailable = tools.map(tool => tool.name).filter(name => !allowed.has(name));
-      if (unavailable.length) offeredNames = allowed;
-      describeToolAvailability(session, stable, unavailable, historyChars);
-    } else if (describeUnavailable && session?.baseToolNote) {
-      stable.systemInstruction = withToolNote(stable.systemInstruction, session.baseToolNote);
-    }
+    const allowed = new Set(allowedTools);
+    const unavailable = describeUnavailable && useTools && tools.length
+      ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
+    const stable = prepareInstructions(session, request, planTools, unavailable, {
+      retainToolNote: describeUnavailable && !useTools,
+    });
     if (session) {
       session.updatedAt = Date.now();
       this.sessionsChanged = true;
     }
     return {
       request: {
-        ...request, systemInstruction: stable.systemInstruction,
+        ...request, systemInstruction: stable.systemInstruction, toolConfig,
         tools: tools.length ? [{ functionDeclarations: structuredClone(tools) }] : undefined,
       },
       allowedTools: useTools ? allowedTools : undefined,
-      systemUpdate: stable.update, offered: offeredNames,
+      systemUpdate: stable.update,
+      historyUpdates: stable.historyUpdates,
+      offered: describeUnavailable && useTools && (planTools || unavailable.length) ? allowed : undefined,
       preserveTools: Boolean(useTools && tools.length),
     };
   }
 
-  sessionFor(connectionId, sessionId) {
+  sessionFor(connectionId, sessionId, planTools = false) {
     if (!sessionId) return;
-    const key = JSON.stringify([connectionId, sessionId]);
+    const key = JSON.stringify([connectionId, sessionId, planTools]);
     const session = this.sessions.get(key) || {};
     this.sessions.delete(key);
     this.sessions.set(key, session);
@@ -311,7 +173,6 @@ class PromptStability {
       fs.writeFileSync(temporary, JSON.stringify(this.catalogs) + '\n', { mode: 0o600 });
       fs.renameSync(temporary, this.file);
     } catch (error) {
-      // The catalogue only improves caching; a failed write must not interrupt the request.
       console.error('无法保存外部模型工具目录：', error.message);
     }
   }

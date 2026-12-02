@@ -36,12 +36,7 @@ function createLinuxCredentialSlot({ service, account, run = runCommand }) {
     try { return await command(action, input); } catch { throw new Error(message); }
   }
   async function read() {
-    const value = await execute('read', '无法读取系统密钥环中的 Google 登录。');
-    if (value) {
-      let data;
-      try { data = JSON.parse(value); } catch {}
-      if (data?.token !== null) return value;
-    }
+    return await execute('read', '无法读取系统密钥环中的 Google 登录。') || undefined;
   }
   async function write(value) {
     payloadOf(value);

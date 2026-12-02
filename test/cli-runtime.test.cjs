@@ -9,6 +9,7 @@ const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { promisify } = require('node:util');
 const test = require('node:test');
+const { gzipSync } = require('node:zlib');
 const { startCliRuntime, startCliCloudProxy } = require('../lab/cli-runtime.cjs');
 const run = promisify(execFile);
 
@@ -408,6 +409,123 @@ test('local CLI inventory tracks completed, failed and interrupted requests with
   for (const privateValue of [privateText, privateError, privateQuery, privateKey, runtime.key, `127.0.0.1:${runtime.port}`]) {
     assert.equal((inventoryText + detailsText).includes(privateValue), false);
   }
+});
+
+test('Google CLI offers its normal catalogue in both roles when experiments arrive first', async t => {
+  const state = stateDirectory(t);
+  const calls = [];
+  const experimentsPath = '/v1internal:listExperiments';
+  const cataloguePath = '/v1internal:fetchAvailableModels';
+  const generationPath = '/v1internal:streamGenerateContent?alt=sse';
+  const roleFlag = 'orchestrator-model-roles';
+  const planner = 'gemini-planner';
+  const executor = 'claude-executor';
+  const extra = 'gemini-ordinary';
+  const extraHigh = `${extra}-high-effort`;
+  const extraLow = `${extra}-low`;
+  const byom = 'gemini-byom';
+  const virtual = 'gemini-pro-orchestrator-nested';
+  const entry = model => ({ model });
+  const catalogue = {
+    models: {
+      [planner]: entry('MODEL_PLANNER'), [executor]: entry('MODEL_EXECUTOR'),
+      [extraHigh]: entry('MODEL_ORDINARY_HIGH'), [extraLow]: entry('MODEL_ORDINARY_LOW'),
+      [byom]: entry('MODEL_GOOGLE_GEMINI_INTERNAL_BYOM'), [virtual]: entry('MODEL_VIRTUAL'),
+      'disabled-model': { ...entry('MODEL_DISABLED'), disabled: true },
+      'custom-model': { ...entry('MODEL_CUSTOM'), modelProvider: 'Custom' },
+      'background-only': entry('MODEL_BACKGROUND'),
+    },
+    agentModelSorts: [{ groups: [
+      { modelIds: [planner, executor, extraHigh, byom, virtual, 'disabled-model', 'custom-model', 'missing-from-catalogue'] },
+      { modelIds: [extraLow] },
+    ] }],
+  };
+  const auth = 'Bearer fixture-account';
+  const project = 'fixture-project';
+  const originalRoles = { orchestrators: [planner], executors: [executor] };
+  let roleSelection = true;
+  let catalogueStatus = 200;
+  const upstreamFailure = 'private upstream response fixture';
+  const origin = await serve(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    calls.push({ path: req.url, method: req.method, authorization: req.headers.authorization, body });
+    if (req.url === cataloguePath) {
+      res.writeHead(catalogueStatus, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+      res.end(gzipSync(catalogueStatus === 200 ? JSON.stringify(catalogue) : upstreamFailure));
+    } else if (req.url.startsWith(experimentsPath)) {
+      res.end(JSON.stringify({ flags: [
+        { name: 'enable-orchestrator-model-selection', boolValue: roleSelection },
+        { name: roleFlag, stringValue: JSON.stringify(originalRoles) },
+        { name: 'unrelated', boolValue: true },
+      ] }));
+    } else {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: native\n\n');
+    }
+  });
+  t.after(() => origin.close());
+  const connection = { id: 'external', model: 'coder', baseUrl: 'http://127.0.0.1:1/v1', effortOverride: [] };
+  const labModel = 'agy-ext-external';
+  const runtime = await startCliCloudProxy({ listConnections: () => [connection] }, state, origin.url);
+  const post = (endpoint, body) => fetch(runtime.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: auth }, body,
+  });
+  const experimentsBody = JSON.stringify({ project, metadata: { duetProject: project, unrelated: 'experiment-only' } });
+  const poll = async (body = experimentsBody) => {
+    const result = await post(experimentsPath + '?experimentOnly=yes', body);
+    assert.equal(result.status, 200);
+    return (await result.json()).flags;
+  };
+  try {
+    const [enabled, roles, unrelated] = await poll();
+    assert.equal(enabled.boolValue, true);
+    assert.deepEqual(JSON.parse(roles.stringValue), {
+      orchestrators: [planner, labModel, executor, extra],
+      executors: [executor, labModel, planner, extra],
+    });
+    assert.deepEqual(unrelated, { name: 'unrelated', boolValue: true });
+    assert.deepEqual(calls, [
+      { path: experimentsPath + '?experimentOnly=yes', method: 'POST', authorization: auth, body: experimentsBody },
+      { path: cataloguePath, method: 'POST', authorization: auth, body: JSON.stringify({ project }) },
+    ]);
+
+    const nativeBody = ` {"model":"${extraHigh}","request":{}} `;
+    assert.equal(await (await post(generationPath, nativeBody)).text(), 'data: native\n\n');
+    assert.deepEqual(calls.at(-1), { path: generationPath, method: 'POST', authorization: auth, body: nativeBody });
+
+    const catalogueReply = await (await post(cataloguePath, JSON.stringify({ project }))).json();
+    assert.deepEqual(catalogueReply.models[extraHigh], catalogue.models[extraHigh]);
+    assert.ok(catalogueReply.models[labModel]);
+
+    const diagnostic = t.mock.method(console, 'error', () => {});
+    catalogueStatus = 503;
+    const fallback = { orchestrators: [planner, labModel], executors: [executor, labModel] };
+    assert.deepEqual(JSON.parse((await poll())[1].stringValue), fallback);
+    assert.equal(calls.at(-1).path, cataloguePath);
+    const [failure] = diagnostic.mock.calls.at(-1).arguments;
+    assert.match(failure, /HTTP 503/);
+    for (const value of [project, auth, upstreamFailure]) assert.ok(!failure.includes(value));
+
+    const beforeMissingProject = calls.length;
+    assert.deepEqual(JSON.parse((await poll('{}'))[1].stringValue), fallback);
+    assert.equal(calls.length, beforeMissingProject + 1);
+    assert.match(diagnostic.mock.calls.at(-1).arguments[0], /缺少 Google 项目/);
+
+    roleSelection = false;
+    const before = calls.length;
+    const [disabled, disabledRoles] = await poll();
+    assert.equal(disabled.boolValue, false);
+    assert.deepEqual(JSON.parse(disabledRoles.stringValue), fallback);
+    assert.equal(calls.length, before + 1);
+  } finally {
+    await runtime.close();
+  }
+  const directory = path.join(state, 'request-inventories');
+  const [runId] = fs.readdirSync(directory);
+  const inventory = JSON.parse(fs.readFileSync(path.join(directory, runId, 'cloud-request-inventory.json'), 'utf8'));
+  assert.deepEqual(inventory.requests.find(entry => entry.path === cataloguePath).statuses, { 200: 2, 503: 1 });
 });
 
 test('Google CLI keeps parallel request histories separate and prunes only finished runs', async t => {

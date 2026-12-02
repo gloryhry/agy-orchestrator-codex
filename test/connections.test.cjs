@@ -119,15 +119,28 @@ test('keeps SIWC and API key connections separate for the same model', async con
   });
   assert.deepEqual(await connections.discoverModels({ authType: 'siwc' }, signal), [{ id: 'gpt-5.4' }]);
 
-  assert.throws(() => connections.setFastMode(key.id, true), /仅适用于 ChatGPT 订阅/);
-  assert.throws(() => connections.setFastMode(subscription.id, 'true'), /设置无效/);
-  assert.equal(connections.setFastMode(subscription.id, true).fastMode, true);
+  const speeds = () => connections.describeConnections().find(row => row.id === subscription.id).speedOptions;
+  assert.deepEqual(speeds().map(({ enabled }) => enabled), [false, false]);
+  assert.throws(() => connections.setSubscriptionSpeed(key.id, 'ultrafast', true), /仅适用于 ChatGPT 订阅/);
+  assert.throws(() => connections.setSubscriptionSpeed(subscription.id, 'fast', 'true'), /设置无效/);
+  assert.throws(() => connections.setSubscriptionSpeed(subscription.id, 'priority', true), /设置无效/);
+  assert.equal(connections.setSubscriptionSpeed(subscription.id, 'fast', true).fastMode, true);
+  assert.equal(connections.setSubscriptionSpeed(subscription.id, 'ultrafast', true).ultraFastMode, true);
   const [refreshed, sibling] = connections.saveDiscoveredModels({
     connectionId: subscription.id, models: [{ id: 'gpt-5.4' }, { id: 'gpt-6-luna' }],
   });
   assert.equal(refreshed.fastMode, true);
+  assert.equal(refreshed.ultraFastMode, true);
   assert.equal(sibling.fastMode, undefined);
-  assert.equal((await connections.resolveConnection(subscription.id, signal)).fastMode, true);
-  assert.equal(connections.setFastMode(subscription.id, false).fastMode, undefined);
-  assert.equal((await connections.resolveConnection(subscription.id, signal)).fastMode, undefined);
+  assert.equal(sibling.ultraFastMode, undefined);
+  const resolved = await connections.resolveConnection(subscription.id, signal);
+  assert.equal(resolved.fastMode, true);
+  assert.equal(resolved.ultraFastMode, true);
+  assert.equal(connections.setSubscriptionSpeed(subscription.id, 'fast', false).fastMode, undefined);
+  assert.deepEqual(speeds(), [
+    { id: 'fast', label: 'Fast', enabled: false }, { id: 'ultrafast', label: 'Ultra Fast', enabled: true },
+  ]);
+  assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, true);
+  assert.equal(connections.setSubscriptionSpeed(subscription.id, 'ultrafast', false).ultraFastMode, undefined);
+  assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, undefined);
 });

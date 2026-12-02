@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { usesResponses } = require('./reasoning.cjs');
+const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders,
   cacheProfileFor } = require('./provider-wire.cjs');
@@ -31,7 +31,7 @@ function withAnthropicCacheControl(messages) {
 function requestFor(connection, request, reasoningEffort, cache = {}) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
   const profile = cacheProfileFor(connection);
-  let messages = messagesFor(request);
+  let messages = messagesFor(request, cache.historyUpdates);
   if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
   if (profile === 'anthropic') messages = withAnthropicCacheControl(messages);
   // Without `include_usage` most providers stream no token counts at all.
@@ -42,7 +42,10 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;
-  if (config.maxOutputTokens != null) payload.max_tokens = config.maxOutputTokens;
+  if (config.maxOutputTokens != null) {
+    // OpenAI's reasoning models reject the older name, which other services still expect.
+    payload[isOfficialOpenAI(connection) ? 'max_completion_tokens' : 'max_tokens'] = config.maxOutputTokens;
+  }
   if (config.stopSequences?.length) payload.stop = config.stopSequences;
   if (config.responseMimeType && config.responseMimeType !== 'text/plain') {
     throw new Error('The selected provider does not support this response format');

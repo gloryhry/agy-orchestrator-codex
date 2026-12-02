@@ -75,12 +75,17 @@ function createCliChatgpt(directory, { encryption = createKeyringEncryption(dire
   };
 }
 
+function stateOf(status, sharing) {
+  if (status === 'unreadable') return '登录文件无法读取，请 logout 后重新登录';
+  if (status !== 'connected') return '需要重新登录';
+  return sharing ? '' : '未授权订阅共享';
+}
+
 function describe(accounts) {
   if (!accounts.length) return '尚未登录 ChatGPT。运行 agy-lab chatgpt login 添加账号。';
   return accounts.map(({ active, status, sharing, account }, index) => {
     const name = account?.email ?? account?.name ?? '未知账号';
-    const state = status !== 'connected' ? '需要重新登录' : sharing ? '' : '未授权订阅共享';
-    return [`${active ? '*' : ' '} ${index + 1}`, name, state].filter(Boolean).join('\t');
+    return [`${active ? '*' : ' '} ${index + 1}`, name, stateOf(status, sharing)].filter(Boolean).join('\t');
   }).join('\n');
 }
 

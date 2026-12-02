@@ -56,7 +56,7 @@ def prepare_asar(environment):
     print("正在安装本项目的构建工具…", flush=True)
     try:
         subprocess.run(
-            [*npm_command(npm, node), "install", "--include=dev", "--no-save", "--no-package-lock", "--ignore-scripts"],
+            [*npm_command(npm, node), "ci", "--include=dev", "--ignore-scripts"],
             cwd=PROJECT_ROOT,
             env=environment,
             check=True,

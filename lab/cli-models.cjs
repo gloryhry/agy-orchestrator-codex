@@ -4,12 +4,14 @@
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { discoverModels } = require('./model-discovery.cjs');
-const { CHATGPT, parseRows, readRows, setCliFastMode, writeRows } = require('./cli-config.cjs');
+const { CHATGPT, parseRows, readRows, setCliSpeedMode, writeRows } = require('./cli-config.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 const { MODEL_PREFIX, resolveVariant } = require('./native-models.cjs');
 const { probeChat } = require('./chat-probe.cjs');
+const { SUBSCRIPTION_SPEEDS, subscriptionSpeed } = require('./subscription-speed.cjs');
 
 const USAGE = 'agy-lab discover <连接 ID | chatgpt> [--add <模型>...]';
+const SPEED_COMMANDS = new Map([['fast', 'fast'], ['ultra-fast', 'ultrafast']]);
 
 // Connections that reach the same service with the same credential share one model list.
 function sourceKey(row) {
@@ -168,10 +170,18 @@ async function runDiscoverCommand(args, catalog, print = console.log) {
   print(`已添加：${added.map(id => 'agy-ext-' + id).join(', ')}`);
 }
 
-async function runFastCommand(args, directory, connections, print = console.log) {
-  const [target, action, ...extra] = args;
+function speedStatus(row, { field, label }, enabled) {
+  if (enabled) return `提供普通版和 ${label} 版`;
+  const otherEnabled = SUBSCRIPTION_SPEEDS.some(other => other.field !== field && row[other.field]);
+  return otherEnabled ? `不提供 ${label} 版` : '仅提供普通版';
+}
+
+async function runSpeedCommand([command, target, action, ...extra], directory, connections, print = console.log) {
+  const speed = subscriptionSpeed(SPEED_COMMANDS.get(command));
+  if (!speed) return false;
+  const { id: serviceTier, field, label } = speed;
   if (!target || extra.length || (action !== undefined && !['on', 'off', 'test'].includes(action))) {
-    throw new Error('用法：agy-lab fast <模型 ID> [on|off|test]。test 会发起一次 Fast 请求，消耗订阅额度。');
+    throw new Error(`用法：agy-lab ${command} <模型 ID> [on|off|test]。test 会发起一次 ${label} 请求，消耗订阅额度。`);
   }
   const rows = connections.listConnections();
   const modelId = target.startsWith(MODEL_PREFIX) ? target : MODEL_PREFIX + target;
@@ -179,16 +189,20 @@ async function runFastCommand(args, directory, connections, print = console.log)
   const id = variant?.connectionId ?? modelId.slice(MODEL_PREFIX.length);
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('找不到模型连接。请运行 agy-lab models 查看模型 ID。');
-  if (row.authType !== 'siwc') throw new Error('Fast 模式仅适用于 ChatGPT 订阅连接。');
-  if (action === undefined) return print(`${row.model}：${row.fastMode ? '提供普通版和 Fast 版' : '仅提供普通版'}。`);
+  if (row.authType !== 'siwc') throw new Error(`${label} 模式仅适用于 ChatGPT 订阅连接。`);
   if (action === 'test') {
     const signal = AbortSignal.timeout(60000);
     const connection = await connections.getConnection(id, signal);
-    return print(await probeChat(connection, signal, { reasoningEffort: variant?.effort, serviceTier: 'fast' }));
+    print(await probeChat(connection, signal, { reasoningEffort: variant?.effort, serviceTier }));
+  } else if (action === undefined) {
+    print(`${row.model}：${speedStatus(row, speed, row[field])}。`);
+  } else {
+    const enabled = action === 'on';
+    await setCliSpeedMode(directory, id, field, enabled);
+    const warning = enabled ? `；选用 ${label} 版会消耗更多订阅额度` : '';
+    print(`${row.model}：新启动的 CLI 会话将${speedStatus(row, speed, enabled)}${warning}。`);
   }
-  const enabled = action === 'on';
-  await setCliFastMode(directory, id, enabled);
-  print(`${row.model}：新启动的 CLI 会话将${enabled ? '提供普通版和 Fast 版；选用 Fast 版会消耗更多订阅额度' : '仅提供普通版'}。`);
+  return true;
 }
 
-module.exports = { createModelCatalog, runDiscoverCommand, runFastCommand };
+module.exports = { createModelCatalog, runDiscoverCommand, runSpeedCommand };

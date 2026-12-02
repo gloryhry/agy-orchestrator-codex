@@ -5,6 +5,7 @@
 // are persisted so the same selection keeps its enum across restarts.
 const fs = require('node:fs');
 const { effortsFor } = require('./reasoning.cjs');
+const { SUBSCRIPTION_SPEEDS } = require('./subscription-speed.cjs');
 
 const MODEL_PREFIX = 'agy-ext-';
 const SLOT_FIRST = 1200;
@@ -52,8 +53,10 @@ function groupsFor(connection) {
   }
 
   const groups = [family(group, label)];
-  if (connection.authType === 'siwc' && connection.fastMode === true) {
-    groups.push(family(`${group}-fast`, `${label} Fast`, 'fast'));
+  if (connection.authType === 'siwc') {
+    for (const speed of SUBSCRIPTION_SPEEDS) {
+      if (connection[speed.field] === true) groups.push(family(`${group}-${speed.id}`, `${label} ${speed.label}`, speed.id));
+    }
   }
   return groups;
 }

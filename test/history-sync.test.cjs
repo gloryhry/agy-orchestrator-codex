@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning } = require('../lab/history-sync.cjs');
+const { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, startHistory } = require('../lab/history-sync.cjs');
 
 const quiet = { info() {}, error(message) { throw new Error(message); } };
 
@@ -382,4 +382,35 @@ test('detects the original app by its own executable only', () => {
   assert.equal(originalRunning('win32', run(0, '"Antigravity.exe","1234","Console"')), true);
   assert.equal(originalRunning('win32', run(0, 'INFO: No tasks are running')), false);
   assert.equal(originalRunning('darwin', () => ({ error: new Error('missing') })), false);
+});
+
+test('a shared setup that cannot start offers the Lab history instead of exiting on every start', context => {
+  const { root, original, originalProjects, labProjects } = fixture(context);
+  writeProject(labProjects, { id: 'lab-only', name: 'Lab' });
+  fs.mkdirSync(originalProjects, { recursive: true });
+  fs.writeFileSync(path.join(originalProjects, 'odd.json'), JSON.stringify({ id: 'different' }));
+  const userData = path.join(root, 'user-data');
+  fs.mkdirSync(userData);
+  fs.renameSync(path.join(root, 'lab-gemini'), path.join(userData, 'gemini'));
+  const prompts = [];
+  let choice = 0;
+  const dialog = { showMessageBoxSync: options => { prompts.push(options.detail); return choice; },
+    showErrorBox: (_title, message) => assert.fail(message) };
+  const start = () => startHistory({ userData, originalAppDir: original, dialog, confirmShared: () => true, log: quiet });
+
+  writeMode(userData, 'shared');
+  assert.equal(start(), undefined);
+  assert.equal(readMode(userData), 'shared');
+  choice = 1;
+  assert.equal(start(), 'separate');
+  assert.equal(readMode(userData), 'separate');
+  assert.equal(fs.readFileSync(path.join(userData, 'gemini', 'agy-lab', 'conversations', 'l.db'), 'utf8'), 'lab');
+  assert.equal(readProject(path.join(userData, 'gemini', 'config', 'projects'), 'lab-only').name, 'Lab');
+
+  fs.writeFileSync(path.join(userData, 'history-sync.json'), '');
+  assert.equal(start(), 'separate');
+  assert.match(prompts[0], /格式不符/);
+  assert.match(prompts[2], /无法读取对话记录设置/);
+  assert.equal(start(), 'separate');
+  assert.equal(prompts.length, 3);
 });

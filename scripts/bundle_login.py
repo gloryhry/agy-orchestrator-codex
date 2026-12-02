@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import plistlib
+import re
 import struct
 
 IMAGE_BASE = 0x100000000
@@ -34,6 +35,8 @@ class MacLayout:
 
 # These instruction sequences load storage names only. The adjacent length
 # operands stay unchanged except for the seven-to-eight character fallback dir.
+# Besides the keychain methods, every version loads the plugin name in the keychain probe and
+# in three compiler-generated pointer-receiver wrappers; patching checks that none is left.
 MACOS_2_35 = MacLayout(
     cave_offset=0x789D590,
     native_account_offset=0x3604BC2,
@@ -48,6 +51,10 @@ MACOS_2_35 = MacLayout(
         MacLoad(0x0DA76EC, "2248019042482191630280d2", 2, "plugin"),
         MacLoad(0x0DA7740, "2448019084482191650280d2", 4, "plugin"),
         MacLoad(0x0DA779C, "2248019042482191630280d2", 2, "plugin"),
+        MacLoad(0x0DA7E24, "2148019021482191620280d2", 1, "plugin"),
+        MacLoad(0x0DAA8A8, "024801b042482191630280d2", 2, "plugin"),
+        MacLoad(0x0DAA918, "024801b042482191630280d2", 2, "plugin"),
+        MacLoad(0x0DAA994, "044801b084482191650280d2", 4, "plugin"),
     ),
 )
 
@@ -67,6 +74,10 @@ MACOS_2_36 = MacLayout(
         MacLoad(0x0EA46FC, "223b01d042000e91630280d2", 2, "plugin"),
         MacLoad(0x0EA4750, "243b01d084000e91650280d2", 4, "plugin"),
         MacLoad(0x0EA47AC, "223b01d042000e91630280d2", 2, "plugin"),
+        MacLoad(0x0EA4E34, "213b01d021000e91620280d2", 1, "plugin"),
+        MacLoad(0x0EA78B8, "023b01f042000e91630280d2", 2, "plugin"),
+        MacLoad(0x0EA7928, "023b01f042000e91630280d2", 2, "plugin"),
+        MacLoad(0x0EA79A4, "043b01f084000e91650280d2", 4, "plugin"),
     ),
 )
 
@@ -85,7 +96,6 @@ MACOS_2_37 = MacLayout(
         MacLoad(0xEA5BAC, "c23c01f042e40a91630280d2", 2, "plugin"),
         MacLoad(0xEA5C00, "c43c01f084e40a91650280d2", 4, "plugin"),
         MacLoad(0xEA5C5C, "c23c01f042e40a91630280d2", 2, "plugin"),
-        # The keychain probe and compiler-generated wrappers load the same name independently.
         MacLoad(0xEA62E4, "c13c01d021e40a91620280d2", 1, "plugin"),
         MacLoad(0xEA8D68, "c23c019042e40a91630280d2", 2, "plugin"),
         MacLoad(0xEA8DD8, "c23c019042e40a91630280d2", 2, "plugin"),
@@ -347,6 +357,30 @@ def _patch_macos(binary):
         patch_macos_layout(stream, layout)
 
 
+def _adrp_add_target(offset, adrp, add):
+    pages = (((adrp >> 5) & 0x7FFFF) << 2) | ((adrp >> 29) & 3)
+    if pages & (1 << 20):
+        pages -= 1 << 21
+    return (offset & ~0xFFF) + (pages << 12) + ((add >> 10) & 0xFFF)
+
+
+def _macos_loads_of(data, target):
+    """File offsets of the ADRP+ADD pairs that load the address at file offset `target`."""
+    adds = {0x91000000 | (target & 0xFFF) << 10 | register << 5 | register for register in range(31)}
+    pattern = re.compile(b"|".join(re.escape(struct.pack("<I", add)) for add in adds))
+    found = []
+    position = 0
+    while match := pattern.search(data, position):
+        position = match.start() + 1
+        offset = match.start() - 4
+        if offset < 0 or offset % 4:
+            continue
+        adrp, add = struct.unpack_from("<II", data, offset)
+        if adrp & 0x9F00001F == 0x90000000 | add & 0x1F and _adrp_add_target(offset, adrp, add) == target:
+            found.append(offset)
+    return found
+
+
 def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
     """Redirect an ARM64 Go binary's credential storage names to `literals` in the cave.
 
@@ -375,6 +409,11 @@ def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
         stream.seek(load.offset)
         if stream.read(12) != bytes.fromhex(load.expected_hex):
             raise ValueError(f"unsupported credential storage code at {load.offset:#x}")
+    stream.seek(0)
+    listed = {load.offset for load in layout.loads if load.literal == "plugin"}
+    missed = set(_macos_loads_of(stream.read(), layout.native_plugin_offset)) - listed
+    if missed:
+        raise ValueError("plugin storage name is also loaded at " + ", ".join(map(hex, sorted(missed))))
 
     stream.seek(layout.cave_offset)
     stream.write(literals)

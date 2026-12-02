@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
-const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog } = require('electron');
+const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog, powerMonitor } = require('electron');
 const { createDesktopAction } = require('./linux-desktop.cjs');
 const { secureStorageAvailable } = require('./credential-storage.cjs');
 const menuActions = require('./menu-actions.cjs');
@@ -15,22 +15,21 @@ if (process.platform === 'linux') {
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
 const history = require('./history-sync.cjs');
-const historyMode = history.readMode(app.getPath('userData'));
+let historyMode;
 // Registered before the host's whenReady handler starts the language server.
 app.once('ready', () => {
-  if (historyMode === 'shared' && !history.confirmSharedStartup(dialog)) return app.exit(0);
   try {
-    history.applyHistoryMode(
-      path.join(app.getPath('userData'), 'gemini', 'agy-lab'),
-      path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
-  } catch (error) {
-    try { dialog.showErrorBox('AGY Lab 无法启动', error.message); }
-    finally { app.exit(1); }
+    historyMode = history.startHistory({
+      userData: app.getPath('userData'), originalAppDir: path.join(require('node:os').homedir(), '.gemini', 'antigravity'), dialog,
+    });
+  } finally {
+    if (!historyMode) app.exit(0);
   }
 });
 // Optional build features are initialized here before the language server starts.
 const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
+const { subscriptionSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
 const { inventoryPath, skippedModelLabels } = require('./cloud-desktop.cjs');
 const showErrorExport = require('./error-export.cjs').installErrorExport();
@@ -48,6 +47,21 @@ const googleOAuth = require('./google-oauth.cjs');
 let pendingRestore;
 let discovery;
 
+app.once('ready', () => {
+  const unsubscribe = google.onRenewalChange(() => settingsWindow?.webContents.send('agy-lab:google-renewal-changed'));
+  const renew = () => {
+    void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
+  };
+  const timer = setInterval(renew, 60000);
+  timer.unref();
+  powerMonitor.on('resume', renew);
+  app.once('will-quit', () => {
+    clearInterval(timer);
+    powerMonitor.off('resume', renew);
+    unsubscribe();
+  });
+  renew();
+});
 function register(command, fn) {
   ipcMain.handle('agy-lab:' + command, async (event, ...args) => {
     if (!settingsWindow || event.sender !== settingsWindow.webContents ||
@@ -143,7 +157,7 @@ register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
-register('set-fast-mode', connections.setFastMode);
+register('set-subscription-speed', connections.setSubscriptionSpeed);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: historyMode }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
 register('test', async (id, mode) => {
@@ -157,9 +171,12 @@ register('test', async (id, mode) => {
       const result = await probeTools(connection, signal);
       return (result.ok ? '工具测试通过。' : '工具测试未通过。') + result.message;
     }
-    if (mode === 'fast') {
-      if (connection.authType !== 'siwc' || !connection.fastMode) throw new Error('请先为这个订阅模型勾选「同时提供 Fast 版」。');
-      return await probeChat(connection, signal, { serviceTier: 'fast' });
+    const speed = subscriptionSpeed(mode);
+    if (speed) {
+      if (connection.authType !== 'siwc' || !connection[speed.field]) {
+        throw new Error(`请先为这个订阅模型勾选「同时提供 ${speed.label} 版」。`);
+      }
+      return await probeChat(connection, signal, { serviceTier: speed.id });
     }
     return await probeChat(connection, signal);
   } finally {

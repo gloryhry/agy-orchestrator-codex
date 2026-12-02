@@ -1,9 +1,12 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
+
+const MAX_HOLD_MS = 60 * 60 * 1000;
 
 function release(directory, owner) {
   try {
@@ -31,6 +34,15 @@ function cliProcessIsRunning(pid) {
   }
 }
 
+// A process ID can be reused after a crash or restart. The longest holder is a ChatGPT sign-in,
+// which ends after ten minutes.
+function predatesAnyHolder(marker) {
+  const created = fs.statSync(marker, { throwIfNoEntry: false })?.mtimeMs;
+  if (created === undefined) return false;
+  const started = Date.now() - os.uptime() * 1000;
+  return created < Math.max(started, Date.now() - MAX_HOLD_MS);
+}
+
 function removeAbandonedOwner(directory) {
   let entries;
   try {
@@ -48,7 +60,7 @@ function removeAbandonedOwner(directory) {
   }
   const [owner] = entries;
   const pid = Number(owner.split('-')[0]);
-  if (!cliProcessIsRunning(pid)) release(directory, owner);
+  if (!cliProcessIsRunning(pid) || predatesAnyHolder(path.join(directory, owner))) release(directory, owner);
 }
 
 // Publish a nonempty directory atomically. A contender can reclaim a dead owner's
