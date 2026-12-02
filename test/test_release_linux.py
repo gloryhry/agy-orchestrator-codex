@@ -125,7 +125,7 @@ class LinuxPackageTest(FixtureTest):
         text = desktop_entry()
         self.assertIn('Exec=/opt/agy-lab/agy-lab %u\n', text)
         self.assertIn('MimeType=x-scheme-handler/agy-lab;', text)
-        self.assertIn('Actions=Connections;\n\n[Desktop Action Connections]\n', text)
+        self.assertIn('Actions=Connections;CloudInventory;ExportErrors;\n\n[Desktop Action Connections]\n', text)
         self.assertIn('Exec=/opt/agy-lab/agy-lab --agy-lab-open-connections\n', text)
         self.assertNotIn('--no-sandbox', text)
         if shutil.which('desktop-file-validate'):

@@ -25,7 +25,7 @@ class BundleFeaturesTest(unittest.TestCase):
                     (lab / '__pycache__/cached.pyc').touch()
                     (lab / 'cached.pyc').touch()
                     (lab / 'cli-runtime.cjs').write_text('standalone CLI only')
-                    for name in ('patch_main', 'patch_paths', 'patch_language_server', 'patch_wsl', 'patch_menu', 'patch_updater'):
+                    for name in ('patch_main', 'patch_paths', 'patch_language_server', 'patch_error_backend', 'patch_wsl', 'patch_menu', 'patch_updater'):
                         contexts.enter_context(patch('bundle_base.' + name))
                     contexts.enter_context(patch('bundle_ssh.patch_ssh'))
                     contexts.enter_context(patch('bundle_base.read_google_oauth_client', return_value=client))
@@ -45,7 +45,7 @@ class BundleFeaturesTest(unittest.TestCase):
             with self.subTest(chinese=chinese, panel=panel), tempfile.TemporaryDirectory() as temporary:
                 app = Path(temporary)
                 patches = [patch('bundle_base.' + name) for name in
-                           ('patch_main', 'patch_paths', 'patch_language_server', 'patch_wsl', 'patch_menu', 'patch_updater')]
+                           ('patch_main', 'patch_paths', 'patch_language_server', 'patch_error_backend', 'patch_wsl', 'patch_menu', 'patch_updater')]
                 for mock in patches:
                     mock.start()
                     self.addCleanup(mock.stop)

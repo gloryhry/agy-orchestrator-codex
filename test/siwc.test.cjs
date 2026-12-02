@@ -84,6 +84,7 @@ test('desktop completes browser sign-in when the OIDC discovery URL returns 403'
   const electron = {
     app: { getPath: () => path.dirname(storageFile) },
     safeStorage: { isEncryptionAvailable: runtime.encryption.isAvailable,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
       encryptString: runtime.encryption.encrypt, decryptString: runtime.encryption.decrypt },
   };
   const load = Module._load;

@@ -147,7 +147,7 @@ test('preserves other changes made while an add is waiting for sign-in', async t
 
 test('default accounts enforce Linux keyring availability', { skip: process.platform !== 'linux' }, t => {
   const Module = require('node:module');
-  const modulePath = require.resolve('../lab/siwc-accounts.cjs');
+  const modulePath = require.resolve('../lab/siwc-desktop.cjs');
   const cached = require.cache[modulePath];
   const originalLoad = Module._load;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-siwc-defaults-'));
