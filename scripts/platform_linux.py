@@ -73,6 +73,12 @@ def identify_verified_source(source):
     return version
 
 
+CUSTOM_WINDOW_CONTROLS_PATTERNS = (
+    '    const customWindowControls = (0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;',
+    '    const customWindowControls = !isSshWindow && isCustomWindowControlsEnabled(storageManager);',
+)
+
+
 def patch_linux_runtime(app_root):
     def tray(source):
         return replace_once(source, '    tray = new electron_1.Tray(icon);',
@@ -81,8 +87,10 @@ def patch_linux_runtime(app_root):
     def window(source):
         source = replace_once(source, "        titleBarStyle: 'hidden',",
                               "        titleBarStyle: 'default',", 'Linux native title bar')
-        source = replace_once(source,
-            '    const customWindowControls = (0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;',
+        matches = [pattern for pattern in CUSTOM_WINDOW_CONTROLS_PATTERNS if pattern in source]
+        if len(matches) != 1:
+            raise RuntimeError(f'Unsupported runtime: expected one Linux window controls, found {len(matches)}')
+        source = replace_once(source, matches[0],
             '    const customWindowControls = false; // Linux uses the native title bar and application menu.',
             'Linux window controls')
         return replace_once(source, '    let win;\n',

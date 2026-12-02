@@ -16,7 +16,7 @@ from bundle_base import extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux import VERSIONS  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from package_installer import package_installer  # noqa: E402
-from platform_linux import identify_source_version, identify_verified_source  # noqa: E402
+from platform_linux import identify_source_version, identify_verified_source, patch_linux_runtime  # noqa: E402
 from test_linux import elf_fixture  # noqa: E402
 from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT  # noqa: E402
 
@@ -203,6 +203,55 @@ process.stdout.write(JSON.stringify([run(false, false), run(true, false), run(tr
                         ["lock", "init", "start-language-server"],
                         ["lock", "init", "error", "once:ready", "ready", "dialog:fixture failure", "app.exit:1"],
                     ])
+
+
+class LinuxRuntimePatchTest(unittest.TestCase):
+    CONTROLS_BY_VERSION = {
+        '2.36.0': '    const customWindowControls = (0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;',
+        '2.37.0': '    const customWindowControls = !isSshWindow && isCustomWindowControlsEnabled(storageManager);',
+    }
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.app = Path(directory.name)
+        (self.app / 'dist').mkdir()
+
+    def write_runtime(self, *declarations):
+        (self.app / 'dist/tray.js').write_text('    tray = new electron_1.Tray(icon);\n', encoding='utf-8')
+        source = "        titleBarStyle: 'hidden',\n" + '\n'.join(declarations) + '\n    let win;\n'
+        (self.app / 'dist/utils.js').write_text(source, encoding='utf-8')
+
+    def test_patches_old_and_new_window_control_declarations(self):
+        for version, declaration in self.CONTROLS_BY_VERSION.items():
+            with self.subTest(version=version):
+                self.write_runtime(declaration)
+                patch_linux_runtime(self.app)
+                source = (self.app / 'dist/utils.js').read_text(encoding='utf-8')
+                tray = (self.app / 'dist/tray.js').read_text(encoding='utf-8')
+                self.assertIn("        titleBarStyle: 'default',", source)
+                self.assertIn('    const customWindowControls = false; // Linux uses the native title bar and application menu.', source)
+                self.assertIn('    windowOptions.titleBarOverlay = false;\n    let win;\n', source)
+                self.assertNotIn(declaration, source)
+                self.assertIn('    try { tray = new electron_1.Tray(icon); }', tray)
+                self.assertIn('catch (error) { console.warn("[agy-lab] Tray unavailable:", error.message); return; }', tray)
+
+    def test_rejects_missing_window_control_declaration(self):
+        self.write_runtime()
+        with self.assertRaisesRegex(RuntimeError, 'expected one Linux window controls, found 0'):
+            patch_linux_runtime(self.app)
+
+    def test_rejects_both_window_control_declarations(self):
+        self.write_runtime(*self.CONTROLS_BY_VERSION.values())
+        with self.assertRaisesRegex(RuntimeError, 'expected one Linux window controls, found 2'):
+            patch_linux_runtime(self.app)
+
+    def test_rejects_duplicate_window_control_declarations(self):
+        for version, declaration in self.CONTROLS_BY_VERSION.items():
+            with self.subTest(version=version):
+                self.write_runtime(declaration, declaration)
+                with self.assertRaisesRegex(RuntimeError, 'expected one Linux window controls, found 2'):
+                    patch_linux_runtime(self.app)
 
 
 class LinuxSourceTest(unittest.TestCase):
