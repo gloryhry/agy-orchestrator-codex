@@ -56,19 +56,9 @@ jobs:
     permissions:
       contents: read
 
-  build:
+  build-linux:
     needs: [prepare, tests]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            runner: windows-2022
-          - platform: linux
-            runner: ubuntu-22.04
-          - platform: macos
-            runner: macos-26
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -87,10 +77,60 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Linux packaging tools
-        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: Build verified native installer
+        run: |
+          mkdir -p dist/logs
+          args=(--version "$RELEASE_VERSION" --output dist/release --addon-revisions "$ADDON_REVISIONS")
+          if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
+          python scripts/release.py "${args[@]}" 2>&1 | tee dist/logs/build.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-linux
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-native-linux
+          path: dist/logs/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+  build:
+    needs: [prepare, tests]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-2022
+          - platform: macos
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      ADDON_REVISIONS: ${{ needs.prepare.outputs.addons }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
       - name: Build verified native installer
         run: |
           mkdir -p dist/logs
@@ -137,8 +177,8 @@ jobs:
           overwrite: true
 
   linux-install:
-    needs: [prepare, build]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' }}
+    needs: [prepare, build-linux]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build-linux.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -176,7 +216,7 @@ jobs:
           overwrite: true
 
   assemble:
-    needs: [prepare, build, linux-install]
+    needs: [prepare, build-linux, build, linux-install]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
