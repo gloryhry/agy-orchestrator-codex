@@ -275,7 +275,7 @@ jobs:
   build-macos:
     needs: [prepare, tests]
     if: ${{ github.event_name == 'push' || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos' }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
