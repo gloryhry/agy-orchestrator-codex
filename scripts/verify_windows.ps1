@@ -136,7 +136,7 @@ function Start-TestApplication([string]$Step, [string]$CurrentEdition, [bool]$Ex
     Write-Host ('Smoke window title: ' + $script:appProcess.MainWindowTitle)
     $arguments = @('--app', $installDir, '--edition', $CurrentEdition, '--profile', (Join-Path $env:APPDATA 'AGY Lab'),
         '--startup-log', $stdout, '--startup-log', $stderr, '--startup-log', $electronLog,
-        '--window-title', $script:appProcess.MainWindowTitle)
+        ('--window-title=' + $script:appProcess.MainWindowTitle))
     if ($CurrentEdition -eq 'enhanced') {
         $arguments += $(if ($ExpectDisabled) { '--expect-disabled' } else { '--expect-enabled' })
     }
