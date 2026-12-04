@@ -36,6 +36,7 @@ function title(text) {
 }
 
 function groupsFor(connection) {
+  if (connection.reviewOnly) return [];
   const group = groupId(connection);
   // The picker groups models into families by display name; the host keeps the same model
   // from two providers apart.

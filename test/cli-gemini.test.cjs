@@ -202,3 +202,47 @@ test('accepts the CLI Gemini stream and sends an unwrapped response from the sel
   }
   assert.equal(calls.length, 1);
 });
+
+
+test('local CLI review traffic uses the configured reviewer while review-only connections stay hidden', async context => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { writeAutoReviewConfig, createAutoReviewController } = require('../lab/auto-review.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cli-review-'));
+  const rows = [{ id: 'main', model: 'planner', baseUrl: 'https://example.test/v1', effortOverride: [] },
+    { id: 'review', model: 'reviewer', baseUrl: 'https://example.test/v1', reviewOnly: true }];
+  const listConnections = () => rows;
+  const getConnection = async id => ({ ...rows.find(row => row.id === id), apiKey: 'provider-key' });
+  writeAutoReviewConfig(directory, { mode: 'connection', connectionId: 'review' });
+  const calls = [];
+  const route = createNativeRoute({
+    listConnections, getConnection, signatures: new SignatureStore(), stability: new PromptStability(),
+    autoReview: createAutoReviewController({ directory, listConnections, getConnection }),
+    generate: async ({ connection, onChunk }) => {
+      calls.push(connection.model);
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ functionCall: {
+        name: 'submit_verdict', args: { reversible: true, file_read_error: false, reason: 'read only' },
+      } }] }, finishReason: 'STOP' }] });
+    },
+  });
+  const cli = await listen(createCliHandler({ route, listConnections, token: 'cli-review-key' }));
+  context.after(async () => {
+    cli.server.closeAllConnections(); await new Promise(resolve => cli.server.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const headers = { 'x-goog-api-key': 'cli-review-key' };
+  const models = await fetch(cli.url + '/models', { headers }).then(response => response.json());
+  assert.deepEqual(models.models.map(model => model.id), ['agy-ext-main']);
+  const review = {
+    systemInstruction: { parts: [{ text: 'You are a command safety adjudicator.' }] },
+    tools: [{ functionDeclarations: [{ name: 'submit_verdict', parameters: { properties: { reversible: { type: 'BOOLEAN' } } } }] }],
+    contents: [{ role: 'user', parts: [{ text: 'Classify command ls -la' }] }],
+  };
+  const response = await fetch(cli.url + '/v1beta/models/agy-ext-main:streamGenerateContent', {
+    method: 'POST', headers, body: JSON.stringify(review),
+  });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /submit_verdict/);
+  assert.deepEqual(calls, ['reviewer']);
+});

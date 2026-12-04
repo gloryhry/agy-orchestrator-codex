@@ -69,7 +69,8 @@ async function proxyReachable({ distro, proxyUrl, expectProbe, execFile, wslExe 
 
 function warnUnreachable(reason) {
   if (warnedUnreachable) return;
-  if (!require('./connections.cjs').listConnections().length) return;
+  if (!require('./connections.cjs').listConnections().length &&
+      !require('./auto-review.cjs').hasAutoReviewOverride(require('electron').app.getPath('userData'))) return;
   warnedUnreachable = true;
   void require('electron').dialog.showMessageBox({
     type: 'warning',

@@ -7,6 +7,7 @@
   <title>账号与模型连接</title>
   <link rel="stylesheet" href="connections.css">
   <script defer src="connections-ui.js"></script>
+  <script defer src="auto-review-ui.js"></script>
   <script defer src="google-accounts-ui.js"></script>
   <script defer src="history-ui.js"></script>
 </head>
@@ -56,6 +57,30 @@
         <ul id="list"></ul>
         <p id="empty" class="row muted">还没有已添加的模型。</p>
       </div>
+    </section>
+
+    <section id="autoReviewSection" aria-labelledby="autoReviewTitle">
+      <h2 id="autoReviewTitle">Auto 权限审查模型</h2>
+      <div class="card">
+        <label class="row field">审查模型
+          <select id="autoReviewMode" disabled>
+            <option value="default">原版默认</option>
+            <option value="chatgpt">ChatGPT 订阅 · codex-auto-review</option>
+            <option value="connection">第三方 API 指定模型</option>
+          </select>
+        </label>
+        <label class="row field" id="autoReviewAccountRow" hidden>ChatGPT 账号
+          <select id="autoReviewAccount" disabled></select>
+        </label>
+        <label class="row field" id="autoReviewConnectionRow" hidden>第三方模型
+          <select id="autoReviewConnection" disabled></select>
+        </label>
+        <label class="row field" id="autoReviewEffortRow" hidden>推理档位
+          <select id="autoReviewEffort" disabled></select>
+        </label>
+        <div class="row end"><button id="autoReviewTest" type="button" disabled>测试审查模型</button></div>
+      </div>
+      <p class="note" id="autoReviewNote" role="status"></p>
     </section>
 
     <section aria-labelledby="subscriptionTitle">

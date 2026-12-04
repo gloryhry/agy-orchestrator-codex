@@ -202,3 +202,16 @@ test('an unreadable account is listed, skipped and removable without affecting t
   assert.equal(fs.existsSync(damaged.storageFile), false);
   assert.deepEqual(result.accounts.map(row => row.id), [other.id]);
 });
+
+
+test('a pinned reviewer account does not change the active account and cannot survive removal', async t => {
+  const { accounts } = fixture(t);
+  const [first] = await accounts.add({ subject: 'planner' });
+  const [, second] = await accounts.add({ subject: 'reviewer' });
+  assert.equal(await accounts.getAccessToken(undefined, second.id), 'token-reviewer');
+  assert.equal(await accounts.getAccessToken(), 'token-planner');
+  assert.equal(accounts.list().find(row => row.active).id, first.id);
+  await accounts.remove(second.id);
+  await assert.rejects(accounts.getAccessToken(undefined, second.id), /指定的 ChatGPT 账号已移除/);
+  assert.equal(await accounts.getAccessToken(), 'token-planner');
+});

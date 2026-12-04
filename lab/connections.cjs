@@ -31,12 +31,12 @@ function write(rows) {
 }
 
 function publicRow(row) {
-  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly } = row;
+  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly, reviewOnly } = row;
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(wireApi ? { wireApi } : {}),
-    ...(orchestratorOnly ? { orchestratorOnly } : {}),
+    ...(reviewOnly ? { reviewOnly: true } : orchestratorOnly ? { orchestratorOnly } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
     ...(effortOverride ? { effortOverride } : {}),
   };
@@ -112,17 +112,27 @@ function setWireApi(id, value) {
   return publicRow(row);
 }
 
-// Offers a model as an Orchestrator role only, without listing it in the conversation picker.
-// The catalogue picks it up on restart.
-function setOrchestratorOnly(id, enabled) {
-  if (typeof enabled !== 'boolean') throw new Error('模型显示位置无效。');
+// Catalogue placement applies after restart. Review-only connections keep their credentials
+// available to the reviewer without consuming conversation or Orchestrator model slots.
+function setPlacement(id, placement) {
+  if (!['all', 'orchestrator', 'review'].includes(placement)) throw new Error('模型显示位置无效。');
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
-  if (enabled) row.orchestratorOnly = true;
-  else delete row.orchestratorOnly;
+  if (placement === 'review' && row.authType === 'siwc') {
+    throw new Error('仅审查模式仅适用于第三方 API 连接。');
+  }
+  delete row.orchestratorOnly;
+  delete row.reviewOnly;
+  if (placement === 'review') row.reviewOnly = true;
+  if (placement === 'orchestrator') row.orchestratorOnly = true;
   write(rows);
   return publicRow(row);
+}
+
+function setOrchestratorOnly(id, enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('模型显示位置无效。');
+  return setPlacement(id, enabled ? 'orchestrator' : 'all');
 }
 
 function setSubscriptionSpeed(id, selection, enabled) {
@@ -202,6 +212,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
-  setReasoningEfforts, setWireApi, setOrchestratorOnly, setSubscriptionSpeed,
+  setReasoningEfforts, setWireApi, setPlacement, setOrchestratorOnly, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels,
 };

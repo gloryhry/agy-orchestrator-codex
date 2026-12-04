@@ -17,6 +17,17 @@ function inventoryPath() {
   return path.join(app.getPath('userData'), 'cloud-request-inventory.json');
 }
 
+function autoReviewController() {
+  const { app } = require('electron');
+  const connections = require('./connections.cjs');
+  return require('./auto-review.cjs').createAutoReviewController({
+    directory: app.getPath('userData'),
+    listConnections: connections.listConnections,
+    getConnection: connections.resolveConnection,
+    getChatgptAccessToken: require('./siwc-desktop.cjs').getAccessToken,
+  });
+}
+
 // Returns the endpoint the main language server should use; starts the proxy once per process.
 function nativeRoute() {
   const { app } = require('electron');
@@ -31,6 +42,7 @@ function nativeRoute() {
     ...createNativeRoute({
       listConnections: connections.listConnections,
       getConnection: connections.resolveConnection,
+      autoReview: autoReviewController(),
       generate,
       slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
       signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
@@ -60,4 +72,4 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
-module.exports = { sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels };
+module.exports = { sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels, autoReviewController };

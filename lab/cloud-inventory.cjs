@@ -252,7 +252,7 @@ class Inventory {
   // distinct system prompt and tool set is described once, by paragraph and tool hashes.
   externalCall(url, {
     model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
-    generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
+    generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled, autoReview, originalModel,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
@@ -274,6 +274,8 @@ class Inventory {
       outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
       requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
+      ...(autoReview ? { autoReview: true } : {}),
+      ...(originalModel ? { originalModel } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
     this.logCall(url, call, shape);

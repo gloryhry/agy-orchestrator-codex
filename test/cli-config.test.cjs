@@ -166,3 +166,24 @@ test('parses CLI gateway profiles and ignores redundant official OpenAI wireApi'
   assert.throws(() => parseRows([{ id: 'sub', model: 'gpt-fixture', auth: 'chatgpt', cacheProfile: 'auto' }]),
     /不能设置 cacheProfile/);
 });
+
+
+test('review-only connections keep credentials but expose no conversation variants', async context => {
+  const dir = directory(context);
+  const row = { id: 'review', model: 'review-model', baseUrl: 'https://example.test/v1', apiKeyEnv: 'REVIEW_KEY', reviewOnly: true };
+  writeConnections(dir, [row]);
+  const connections = openCliConnections(dir, { REVIEW_KEY: 'secret-review-key' });
+  assert.equal(connections.listConnections()[0].reviewOnly, true);
+  assert.deepEqual(variantsFor(connections.listConnections()[0]), []);
+  assert.equal((await connections.getConnection('review')).apiKey, 'secret-review-key');
+  for (const invalid of [{ ...row, reviewOnly: 'true' }, { id: 'sub', model: 'gpt', auth: 'chatgpt', reviewOnly: true }]) {
+    writeConnections(dir, [invalid]);
+    assert.throws(() => openCliConnections(dir, {}), /reviewOnly/);
+  }
+  writeConnections(dir, [{ id: 'sub', model: 'gpt', auth: 'chatgpt' }]);
+  const signal = new AbortController().signal;
+  const withAccounts = openCliConnections(dir, {}, { chatgptToken: async (current, id) => {
+    assert.equal(current, signal); assert.equal(id, 'default'); return 'pinned-token';
+  } });
+  assert.equal(await withAccounts.chatgptToken(signal, 'default'), 'pinned-token');
+});

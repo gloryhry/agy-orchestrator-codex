@@ -11,6 +11,7 @@ const { screenReply } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { siwcRequestTier } = require('./siwc.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
+const { isAutoReviewRequest } = require('./auto-review.cjs');
 
 function errorBody(status, message) {
   return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
@@ -114,10 +115,11 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
   };
 }
 
-function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped }) {
-  function matches(model) {
+function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, autoReview }) {
+  function matches(model, envelope) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
-    return typeof model === 'string' && model.startsWith(MODEL_PREFIX);
+    return (typeof model === 'string' && model.startsWith(MODEL_PREFIX)) ||
+      Boolean(autoReview && isAutoReviewRequest(envelope?.request) && autoReview.isActive());
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
@@ -126,34 +128,68 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
     });
-    let variant, connection;
+    const original = structuredClone(envelope.request || {});
+    const sessionId = geminiRest ? cacheSessionId : original.sessionId;
+    let isReview = Boolean(autoReview && isAutoReviewRequest(original) && autoReview.isActive());
+    const reviewFailure = () => ({
+      autoReview: true, originalModel: envelope.model,
+      session: sessionId ? digest(sessionId).slice(0, 8) : null,
+      requestType: envelope.requestType,
+      userTurns: (original.contents || []).filter(content => content.role === 'user' &&
+        (content.parts || []).some(part => typeof part.text === 'string')).length,
+      shape: prefixShape(original), systemUpdate: false,
+      generations: 0, postAttempts: 0, usageReports: 0,
+      cacheUsage: { promptTokens: 0, cachedTokens: 0 }, failed: true,
+    });
+    let variant, connection, reviewTarget;
     try {
-      variant = resolveVariant(envelope.model, listConnections());
-      if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
-      connection = await getConnection(variant.connectionId, controller.signal);
+      if (isReview) {
+        reviewTarget = await autoReview.resolve(controller.signal);
+        if (reviewTarget) ({ variant, connection } = reviewTarget);
+        else {
+          if (!envelope.model?.startsWith(MODEL_PREFIX)) throw new Error('审查配置已切回原版默认，请重试。');
+          isReview = false;
+        }
+      }
+      if (!reviewTarget) {
+        variant = resolveVariant(envelope.model, listConnections());
+        if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
+        connection = await getConnection(variant.connectionId, controller.signal);
+      }
     } catch (error) {
       const reason = modelFailureMessage(error);
+      if (isReview) {
+        writeError(response, 400, `Auto 审查模型不可用：${reason}`);
+        return reviewFailure();
+      }
       writeError(response, 400, variant ? `外部模型 ${variant.label} 无法连接：${reason}` : reason);
       return;
     }
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
-    const original = structuredClone(envelope.request || {});
-    const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
     let signatureContext, prepared;
     try {
       signatureContext = await signatures.track({
-        connectionId: connection.id, sessionId: original.sessionId, cliReferences: geminiRest,
+        connectionId: isReview ? `auto-review:${reviewTarget.targetKey}` : connection.id,
+        sessionId: original.sessionId, cliReferences: geminiRest,
       }, original.contents);
-      prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
+      if (isReview) {
+        const key = `agy-lab-review-${digest(reviewTarget.targetKey, connection.model, sessionId || '')}`;
+        const offeredNames = (original.tools || []).flatMap(group => group.functionDeclarations || []).map(tool => tool.name);
+        prepared = {
+          request: original, cache: { key, session: sessionId ? key : undefined },
+          offered: offeredNames.length ? new Set(offeredNames) : undefined,
+        };
+      } else prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
     } catch (error) {
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
-      writeError(response, 500, `无法读取本机模型状态：${reason}`);
-      return;
+      writeError(response, isReview ? 400 : 500, `无法读取本机模型状态：${reason}`);
+      return isReview ? reviewFailure() : undefined;
     }
     const { request, cache, offered } = prepared;
     const result = {
+      ...(isReview ? { autoReview: true, originalModel: envelope.model } : {}),
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
       providerModel: connection.model,
@@ -198,7 +234,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         return result;
       }
       result.failed = true;
-      const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
+      const message = `${isReview ? 'Auto 审查模型' : '外部模型'} ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
       // A non-retryable status keeps the language server from repeating a billed request.
       if (!response.headersSent) writeError(response, 400, message);
       else {

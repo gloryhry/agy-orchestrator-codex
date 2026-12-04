@@ -43,6 +43,7 @@ function updateControls() {
   $('list').querySelectorAll('input, select').forEach(control => { control.disabled = busy; });
   $('save').disabled = busy || !selectedModels.size;
   $('list').querySelectorAll('button').forEach(control => { control.disabled = busy; });
+  document.dispatchEvent(new CustomEvent('agy-lab:busy-changed', { detail: busy }));
 }
 
 function visibleModels() {
@@ -154,19 +155,22 @@ function wireApiField(row) {
   return select;
 }
 
-// Chooses whether a model is also listed in the conversation picker, or only as an Orchestrator role.
+// Chooses catalogue placement; review-only connections stay out of all model pickers.
 function placementField(row) {
   const select = document.createElement('select');
   select.className = 'choice';
   select.title = '显示位置，重启 Lab 后生效';
   select.disabled = busy;
   select.append(new Option('对话与编排', 'all'), new Option('仅编排', 'orchestrator'));
-  select.value = row.orchestratorOnly ? 'orchestrator' : 'all';
+  if (row.authType !== 'siwc') select.append(new Option('仅审查', 'review'));
+  select.value = row.reviewOnly ? 'review' : row.orchestratorOnly ? 'orchestrator' : 'all';
   select.onchange = () => runBusy('正在保存…', async () => {
-    const orchestratorOnly = select.value === 'orchestrator';
+    const placement = select.value;
     try {
-      await api.setOrchestratorOnly(row.id, orchestratorOnly);
-      $('status').textContent = `重启 Lab 后，${row.model} ${orchestratorOnly ? '只在 Orchestrator 中可选' : '在对话和 Orchestrator 中都可选'}。`;
+      await api.setPlacement(row.id, placement);
+      $('status').textContent = placement === 'review'
+        ? `重启 Lab 后，${row.model} 仅用于 Auto 权限审查，不显示在对话与 Orchestrator 模型列表中。`
+        : `重启 Lab 后，${row.model} ${placement === 'orchestrator' ? '只在 Orchestrator 中可选' : '在对话和 Orchestrator 中都可选'}。`;
     } finally {
       await renderConnections();
     }
@@ -334,6 +338,7 @@ async function renderConnections() {
     item.append(header, controls);
     $('list').append(item);
   }
+  document.dispatchEvent(new CustomEvent('agy-lab:connections-updated', { detail: rows }));
 }
 
 function accountState({ status, sharing }) {
@@ -381,11 +386,13 @@ function renderAccounts(next) {
   }));
   $('siwcEmpty').hidden = accounts.length > 0;
   $('siwcAdd').textContent = accounts.length ? '添加 ChatGPT 账号' : 'Sign in with ChatGPT';
+  document.dispatchEvent(new CustomEvent('agy-lab:accounts-updated', { detail: accounts }));
   updateControls();
 }
 async function refreshAccounts() {
   try { renderAccounts(await api.siwcAccounts()); } catch { /* Preserve the request result. */ }
 }
+document.addEventListener('agy-lab:refresh-accounts', () => { void refreshAccounts(); });
 function signIn(operation) {
   return runBusy('请在系统浏览器完成 ChatGPT 授权…', async () => {
     signingIn = true;

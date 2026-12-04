@@ -997,3 +997,121 @@ test('locked signature writes preserve early history across shared reloads', asy
   await resumed.track(scope, original);
   assert.equal(original[1].parts[0].thoughtSignature, 'early-state');
 });
+
+
+test('review-only API connections consume no catalogue slots or Orchestrator roles', async context => {
+  const { allowLabRoles } = require('../lab/orchestrator-roles.cjs');
+  const hidden = { id: 'review', model: 'review-model', baseUrl: 'https://example.test/v1', reviewOnly: true };
+  const slots = new SlotTable();
+  const official = officialCatalogue();
+  assert.deepEqual(injectCatalogue(official, [hidden], slots).catalogue, official);
+  assert.deepEqual(slots.state, { officialSlots: [1200] });
+  const doc = { flags: [{ name: 'orchestrator-model-roles', stringValue: '{"orchestrators":[],"executors":[]}' }] };
+  assert.deepEqual(JSON.parse((await allowLabRoles(doc, [hidden])).flags[0].stringValue), { orchestrators: [], executors: [] });
+});
+
+test('Auto reviewer overrides native models immediately, fails closed and records isolated diagnostics', async context => {
+  const { createAutoReviewController, writeAutoReviewConfig } = require('../lab/auto-review.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-review-test-'));
+  const received = [];
+  let tokenFails = false;
+  let providerFails = false;
+  const upstream = http.createServer((_request, response) => { received.push('google'); response.end('{}'); });
+  const upstreamUrl = await listen(upstream);
+  const connections = [{ id: 'api', model: 'third-reviewer', baseUrl: 'https://example.test/v1', reviewOnly: true }];
+  const autoReview = createAutoReviewController({
+    directory: dir, listConnections: () => connections,
+    getConnection: async () => ({ ...connections[0], apiKey: 'third-party-key' }),
+    getChatgptAccessToken: async () => { if (tokenFails) throw new Error('请登录 ChatGPT。'); return 'subscription-secret'; },
+  });
+  const generated = [];
+  const signatures = new SignatureStore(path.join(dir, 'signatures.json'));
+  const catalog = path.join(dir, 'native-tool-catalog.json');
+  const route = createNativeRoute({
+    listConnections: () => connections, getConnection: async () => { throw new Error('normal route must not be used'); },
+    autoReview, signatures, stability: new PromptStability(catalog),
+    generate: async ({ connection, request, reasoningEffort, cache, onChunk }) => {
+      if (providerFails) throw new Error('provider unavailable');
+      generated.push({ model: connection.model, reasoningEffort, request: structuredClone(request), cache });
+      const first = request.contents.length === 1;
+      if (!first) assert.equal(request.contents[1].parts[0].thoughtSignature, 'review-private-reasoning');
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{
+        functionCall: { id: first ? 'call_read' : 'call_verdict', name: first ? 'read_file' : 'submit_verdict',
+          args: first ? { Path: 'fixture.txt' } : { reversible: true, file_read_error: false, reason: 'read only' } },
+        thoughtSignature: 'review-private-reasoning',
+      }] }, finishReason: 'STOP' }] });
+    },
+  });
+  const inventoryFile = path.join(dir, 'cloud-request-inventory.json');
+  const proxy = await startCloudProxy({ upstream: upstreamUrl, inventoryFile, external: route });
+  context.after(async () => {
+    await proxy.close(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const request = {
+    sessionId: 'review-session',
+    systemInstruction: { parts: [{ text: 'You are a command safety adjudicator.' }] },
+    contents: [{ role: 'user', parts: [{ text: 'Classify command: ls -la' }] }],
+    tools: [{ functionDeclarations: [
+      { name: 'submit_verdict', parameters: { type: 'OBJECT', properties: { reversible: { type: 'BOOLEAN' } } } },
+      { name: 'read_file', parameters: { type: 'OBJECT', properties: { Path: { type: 'STRING' } } } },
+    ] }],
+  };
+  const send = (body = request) => fetch(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer google-secret' },
+    body: JSON.stringify({ model: 'gemini-4-hydrogen-medium', request: body }),
+  });
+  assert.equal(route.matches('gemini-4-hydrogen-medium', { request }), false);
+  assert.equal((await send()).status, 200);
+  assert.equal(received.length, 1);
+  autoReview.write({ mode: 'chatgpt', effort: 'low' });
+  assert.equal(route.matches('gemini-4-hydrogen-medium', { request }), true);
+  const first = await send();
+  const text = await first.text();
+  assert.equal(first.status, 200);
+  assert.doesNotMatch(text, /review-private-reasoning/);
+  const chunks = text.trim().split(/\r?\n\r?\n/).map(line => JSON.parse(line.slice(6)).response);
+  const call = chunks.flatMap(chunk => chunk.candidates?.[0].content.parts || [])[0];
+  const followup = structuredClone(request);
+  followup.contents.push({ role: 'model', parts: [call] }, { role: 'user', parts: [{
+    functionResponse: { id: 'call_read', name: 'read_file', response: { text: 'read-only sample' } },
+  }] });
+  assert.equal((await send(followup)).status, 200);
+  assert.deepEqual(generated.map(call => call.model), ['codex-auto-review', 'codex-auto-review']);
+  assert.equal(generated[0].cache.key.startsWith('agy-lab-review-'), true);
+  assert.equal(generated[0].reasoningEffort, 'low');
+  assert.equal(fs.existsSync(catalog), false);
+  const signatureFiles = fs.readdirSync(dir).filter(name => name.startsWith('signatures'));
+  assert.ok(signatureFiles.length > 0);
+  for (const name of signatureFiles) assert.doesNotMatch(fs.readFileSync(path.join(dir, name), 'utf8'), /Classify command/);
+  autoReview.write({ mode: 'connection', connectionId: 'api', effort: 'high' });
+  assert.equal((await send()).status, 200);
+  assert.equal(generated.at(-1).model, 'third-reviewer');
+  assert.equal(generated.at(-1).reasoningEffort, 'high');
+  for (const config of [
+    { mode: 'connection', connectionId: 'removed' },
+    { mode: 'chatgpt' },
+  ]) {
+    autoReview.write(config); tokenFails = true;
+    const failed = await send();
+    assert.equal(failed.status, 400);
+    assert.match(await failed.text(), /Auto 审查模型不可用/);
+  }
+  fs.writeFileSync(path.join(dir, 'auto-review.json'), '{broken');
+  assert.equal((await send()).status, 400);
+  writeAutoReviewConfig(dir, { mode: 'connection', connectionId: 'api' }); providerFails = true;
+  assert.equal((await send()).status, 400);
+  assert.equal(received.length, 1);
+  autoReview.write({ mode: 'default' });
+  assert.equal((await send()).status, 200);
+  assert.equal(received.length, 2);
+  proxy.inventory.flush();
+  const calls = JSON.parse(fs.readFileSync(inventoryFile)).requests
+    .find(row => row.path === '/agy-lab-external/v1internal:streamGenerateContent').recentCalls;
+  assert.equal(calls.length, 7);
+  assert.ok(calls.every(call => call.autoReview && call.originalModel === 'gemini-4-hydrogen-medium'));
+  assert.equal(calls.filter(call => call.failed).length, 4);
+  const lines = fs.readFileSync(path.join(dir, 'external-calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(lines.filter(line => line.autoReview).length, 7);
+  assert.doesNotMatch(fs.readFileSync(inventoryFile, 'utf8'), /subscription-secret|google-secret|third-party-key|Classify command/);
+});

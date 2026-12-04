@@ -65,10 +65,10 @@ function createCliChatgpt(directory, { encryption = createKeyringEncryption(dire
   };
   return {
     accounts,
-    async getAccessToken(signal) {
+    async getAccessToken(signal, accountId) {
       signal?.throwIfAborted();
       await ready(signal);
-      return accounts.getAccessToken(signal);
+      return accounts.getAccessToken(signal, accountId);
     },
     ready,
     openBrowser,

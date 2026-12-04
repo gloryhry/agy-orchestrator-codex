@@ -186,7 +186,8 @@ function sshProxy() {
   shared = createSshProxy({
     store,
     gate: createGate({ store, handle: async () => (await sharedProxy(LS_CLOUD_CODE_ENDPOINT)).handle }),
-    hasConnections: () => require('./connections.cjs').listConnections().length > 0,
+    hasConnections: () => require('./connections.cjs').listConnections().length > 0 ||
+      require('./auto-review.cjs').hasAutoReviewOverride(app.getPath('userData')),
     warnAlias() {
       if (warnedAlias) return;
       warnedAlias = true;

@@ -111,10 +111,14 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     writeIndex(index);
     return { accounts: list(), remoteRevoked: result.remoteRevoked, warning: result.warning };
   }
-  async function getAccessToken(signal) {
-    const { active } = readIndex();
-    if (active === null) throw new Error('请登录 ChatGPT。');
-    return auth(active).getAccessToken(signal);
+  async function getAccessToken(signal, id) {
+    const index = readIndex();
+    const target = id ?? index.active;
+    if (target === null) throw new Error('请登录 ChatGPT。');
+    if (!index.ids.includes(target)) {
+      throw new Error('指定的 ChatGPT 账号已移除，请重新选择账号或切换为跟随当前活动账号。');
+    }
+    return auth(target).getAccessToken(signal);
   }
   return { list, add, signIn, setActive, remove, getAccessToken };
 }

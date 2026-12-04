@@ -245,7 +245,7 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     const pathname = new URL(request.url, 'http://localhost').pathname;
     const value = jsonBody(body, request.headers['content-type']);
     const model = modelOf(value);
-    if (external && pathname === GENERATE_PATH && external.matches(model)) {
+    if (external && pathname === GENERATE_PATH && external.matches(model, value)) {
       // External generations never reach Google and are listed apart from Google traffic.
       const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, value, response);
       externalGenerations.set(response, generation);

@@ -272,3 +272,23 @@ test('the gate passes only authenticated Cloud Code requests as origin-form path
   assert.equal(await status(['-sS', '-o', '/dev/null', '-w', '%{http_code}', `http://127.0.0.1:${port}/v1internal:x`]), '400');
   assert.equal(seen.length, 1);
 });
+
+
+test('a review-only override opens SSH forwarding even without saved conversation connections', async context => {
+  const { hasAutoReviewOverride, writeAutoReviewConfig } = require('../lab/auto-review.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-review-forward-'));
+  const { store, gate } = setup({ connections: 0 });
+  const connections = [];
+  const proxy = createSshProxy({ store, gate, log: () => {},
+    hasConnections: () => connections.length > 0 || hasAutoReviewOverride(directory),
+  });
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  assert.equal(await proxy.prepare('without-review'), null);
+  writeAutoReviewConfig(directory, { mode: 'chatgpt' });
+  const prepared = await proxy.prepare('review-only');
+  assert.ok(prepared.port);
+  assert.equal(prepared.offer, true);
+  assert.ok(prepared.token);
+  writeAutoReviewConfig(directory, { mode: 'default' });
+  assert.equal(await proxy.prepare('another-host'), null);
+});

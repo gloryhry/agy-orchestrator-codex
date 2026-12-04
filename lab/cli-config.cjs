@@ -15,7 +15,7 @@ const { withCliLock } = require('./cli-lock.cjs');
 const CONFIG_FILE = 'connections.json';
 const SPEED_FIELDS = SUBSCRIPTION_SPEEDS.map(({ field }) => field);
 const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
-  'effortOverride', 'reasoningEfforts', ...SPEED_FIELDS, 'cacheProfile']);
+  'effortOverride', 'reasoningEfforts', ...SPEED_FIELDS, 'cacheProfile', 'reviewOnly']);
 const CLI_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // A ChatGPT subscription connection uses the signed-in account instead of an address and key.
 const CHATGPT = 'chatgpt';
@@ -62,6 +62,10 @@ function parseConnection(value, index) {
   } else if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) {
     throw invalid('缺少 baseUrl。');
   }
+  if (value.reviewOnly !== undefined) {
+    if (chatgpt) throw invalid('的 reviewOnly 仅适用于第三方 API 连接。');
+    if (typeof value.reviewOnly !== 'boolean') throw invalid('的 reviewOnly 需为 true 或 false。');
+  }
   const speeds = {};
   for (const field of SPEED_FIELDS) {
     if (value[field] === undefined) continue;
@@ -99,6 +103,7 @@ function parseConnection(value, index) {
     baseUrl,
     ...(chatgpt ? { authType: 'siwc' } : {}),
     ...speeds,
+    ...(value.reviewOnly ? { reviewOnly: true } : {}),
     ...(value.label !== undefined ? { label: value.label.trim() } : {}),
     ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
     ...(value.wireApi === 'responses' && !chatgpt && !isOfficialOpenAI({ baseUrl }) ? { wireApi: 'responses' } : {}),
@@ -172,9 +177,9 @@ function openCliConnections(directory, env = process.env, { chatgptToken } = {})
     const shown = efforts.filter(effort => CLI_EFFORTS.includes(effort));
     return shown.length === efforts.length ? { ...row } : { ...row, effortOverride: shown };
   };
-  const subscriptionToken = signal => {
+  const subscriptionToken = (signal, accountId) => {
     if (!chatgptToken) throw new Error('ChatGPT 订阅不可用。');
-    return chatgptToken(signal);
+    return chatgptToken(signal, accountId);
   };
   return {
     listConnections() {

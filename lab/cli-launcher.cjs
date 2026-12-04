@@ -10,6 +10,7 @@ const { configDirectory, initializeCliConfig, openCliConnections } = require('./
 const { createCliChatgpt, runChatgptCommand } = require('./cli-chatgpt.cjs');
 const { runCliErrors } = require('./cli-errors.cjs');
 const { runCliRequests } = require('./cli-requests.cjs');
+const { runAutoReviewCommand } = require('./cli-auto-review.cjs');
 const { createModelCatalog, runDiscoverCommand, runSpeedCommand } = require('./cli-models.cjs');
 const { startCliCloudProxy, startCliRuntime } = require('./cli-runtime.cjs');
 const { MODEL_PREFIX, variantsFor } = require('./native-models.cjs');
@@ -18,6 +19,7 @@ const HELP = `agy-lab init                    创建模型配置并显示文件�
 agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新推理档位和上下文
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
 agy-lab chatgpt [list|login|use|logout]  管理 ChatGPT 订阅账号
+agy-lab auto-review [default|chatgpt|model <ID>|test]  查看、设置或测试 Auto 权限审查模型
 agy-lab fast <模型 ID> [on|off|test]  查看或切换是否提供 Fast 版；test 消耗订阅额度测试一次
 agy-lab ultra-fast <模型 ID> [on|off|test]  查看或切换是否提供 Ultra Fast 版；test 消耗订阅额度测试一次
 agy-lab mode [google|local]     查看或切换登录方式
@@ -235,7 +237,11 @@ async function main(args, directory = __dirname) {
     await runChatgptCommand(args.slice(1), account());
     return 0;
   }
-  const connections = openCliConnections(data, process.env, { chatgptToken: signal => account().getAccessToken(signal) });
+  const connections = openCliConnections(data, process.env, { chatgptToken: (signal, accountId) => account().getAccessToken(signal, accountId) });
+  if (args[0] === 'auto-review') {
+    await runAutoReviewCommand(args.slice(1), { directory: data, connections, account });
+    return 0;
+  }
   if (args[0] === 'discover') {
     await runDiscoverCommand(args.slice(1), createModelCatalog(data, connections));
     return 0;

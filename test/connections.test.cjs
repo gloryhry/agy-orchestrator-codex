@@ -82,6 +82,19 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(described().orchestratorOnly, true);
   assert.equal(connections.setOrchestratorOnly(same.id, false).orchestratorOnly, undefined);
   assert.throws(() => connections.setOrchestratorOnly(same.id, 'yes'), /显示位置无效/);
+  assert.equal(connections.setPlacement(same.id, 'review').reviewOnly, true);
+  assert.equal(described().orchestratorOnly, undefined);
+  assert.deepEqual(require('../lab/native-models.cjs').groupsFor(described()), []);
+  assert.equal(connections.getConnection(same.id).apiKey, 'test-provider-key');
+  connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model' }] });
+  assert.equal(described().reviewOnly, true);
+  assert.equal(connections.setPlacement(same.id, 'orchestrator').orchestratorOnly, true);
+  assert.equal(described().reviewOnly, undefined);
+  connections.setPlacement(same.id, 'review');
+  connections.setPlacement(same.id, 'all');
+  assert.equal(described().reviewOnly, undefined);
+  assert.equal(described().orchestratorOnly, undefined);
+  assert.throws(() => connections.setPlacement(same.id, 'bogus'), /显示位置无效/);
 });
 
 test('keeps SIWC and API key connections separate for the same model', async context => {
@@ -109,6 +122,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.equal(connections.listConnections().length, 2);
   assert.equal(connections.getConnection(key.id).apiKey, 'test-key');
   assert.throws(() => connections.getConnection(subscription.id), /异步/);
+  assert.throws(() => connections.setPlacement(subscription.id, 'review'), /仅适用于第三方 API/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'model-connections.json'))).find(row => row.id === subscription.id).key, undefined);
   const signal = new AbortController().signal;
   context.mock.method(accounts, 'getAccessToken', async current => {

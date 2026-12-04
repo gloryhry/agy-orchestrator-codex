@@ -15,13 +15,17 @@ const { SignatureStore } = require('./native-signatures.cjs');
 const { PromptStability } = require('./prompt-stability.cjs');
 const { generate } = require('./provider.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
+const { createAutoReviewController } = require('./auto-review.cjs');
 
-async function startCliRuntime({ listConnections, getConnection }, stateDir) {
+async function startCliRuntime({ listConnections, getConnection, chatgptToken }, stateDir) {
   const key = randomBytes(32).toString('hex');
   const route = createNativeRoute({
     listConnections,
     getConnection,
     generate,
+    autoReview: createAutoReviewController({
+      directory: stateDir, listConnections, getConnection, getChatgptAccessToken: chatgptToken, withLock: withCliLock,
+    }),
     signatures: new SignatureStore(undefined, { cliDirectory: path.join(stateDir, 'signatures') }),
     stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock, {
       sessionsFile: path.join(stateDir, 'native-prompt-sessions.json'),
@@ -63,11 +67,14 @@ async function startCliRuntime({ listConnections, getConnection }, stateDir) {
 // Google sign-in mode: the official CLI talks to Cloud Code through this proxy. Google requests
 // are forwarded byte for byte. Lab's models join the catalogue and are answered locally.
 // The CLI uses the experiments response to choose which models can take either role.
-async function startCliCloudProxy({ listConnections, getConnection }, stateDir, upstream) {
+async function startCliCloudProxy({ listConnections, getConnection, chatgptToken }, stateDir, upstream) {
   const inventory = cliInventory(stateDir, 'google');
   const slotFile = path.join(stateDir, 'native-model-slots.json');
   const route = createNativeRoute({
     listConnections, getConnection, generate,
+    autoReview: createAutoReviewController({
+      directory: stateDir, listConnections, getConnection, getChatgptAccessToken: chatgptToken, withLock: withCliLock,
+    }),
     slotTable: new SlotTable(slotFile),
     signatures: new SignatureStore(path.join(stateDir, 'native-signatures.json'), { withLock: withCliLock }),
     stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock, {

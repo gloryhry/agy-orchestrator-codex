@@ -276,3 +276,29 @@ console.log('ready');
   assert.equal(errors, 'child done\nservice message\n');
   assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('session-')));
 });
+
+
+test('CLI review commands work without a chat model or keychain and hide review-only models', async t => {
+  const dir = temporary(t);
+  const env = { HOME: dir, AGY_LAB_CLI_HOME: dir, PATH: process.env.PATH };
+  const cli = (...args) => run(process.execPath, [path.resolve(__dirname, '../lab/cli-launcher.cjs'), ...args], { env });
+  assert.match((await cli('auto-review')).stdout, /原版默认/);
+  assert.match((await cli('auto-review', 'chatgpt')).stdout, /codex-auto-review/);
+  const config = path.join(dir, 'auto-review.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(config)), { mode: 'chatgpt', accountId: null, effort: null });
+  assert.match((await cli('auto-review', 'default')).stdout, /恢复原版默认/);
+  fs.writeFileSync(path.join(dir, 'connections.json'), JSON.stringify([
+    { id: 'main', model: 'planner', baseUrl: 'https://example.test/v1', effortOverride: [] },
+    { id: 'review', model: 'reviewer', baseUrl: 'https://example.test/v1', reviewOnly: true },
+  ]));
+  const listed = (await cli('models')).stdout;
+  assert.match(listed, /agy-ext-main/);
+  assert.doesNotMatch(listed, /review/);
+  assert.match((await cli('auto-review', 'model', 'review', '--effort=low')).stdout, /reviewer/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(config)), { mode: 'connection', connectionId: 'review', effort: 'low' });
+  assert.match((await cli('auto-review', 'show')).stdout, /reviewer/);
+  fs.writeFileSync(config, '{broken');
+  assert.match((await cli('auto-review', 'show')).stdout, /不是有效的 JSON/);
+  await cli('auto-review', 'default');
+  await assert.rejects(cli('auto-review', 'test'), /请先选择/);
+});

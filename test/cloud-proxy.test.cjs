@@ -226,3 +226,31 @@ test('refuses requests from web pages, including rebound host names', async cont
   assert.equal(received.length, 0);
   assert.equal(await send({}), 200);
 });
+
+
+test('provides the generation envelope when selecting a local review route', async context => {
+  const { isAutoReviewRequest } = require('../lab/auto-review.cjs');
+  const envelope = { model: 'gemini-4-hydrogen-medium', request: {
+    systemInstruction: { parts: [{ text: 'You are a command safety adjudicator.' }] },
+    tools: [{ functionDeclarations: [{ name: 'submit_verdict', parameters: { properties: { reversible: { type: 'BOOLEAN' } } } }] }],
+    contents: [],
+  } };
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('{}'), {
+    matches(model, value) {
+      assert.equal(model, envelope.model);
+      assert.deepEqual(value, envelope);
+      return isAutoReviewRequest(value.request);
+    },
+    async handle(value, response) {
+      assert.deepEqual(value, envelope);
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end('data: {"response":{}}\n\n');
+    },
+  });
+  const result = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(envelope),
+  });
+  assert.equal(result.status, 200);
+  assert.match(await result.text(), /response/);
+  assert.equal(received.length, 0);
+});
