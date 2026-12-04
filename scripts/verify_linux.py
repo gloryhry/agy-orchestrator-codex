@@ -16,7 +16,7 @@ import time
 import uuid
 
 from release_common import parse_version, sha256_file
-from verify_features import verify_payload, verify_profile
+from verify_features import verify_payload, verify_profile, verify_startup
 
 
 PACKAGE = 'agy-lab'
@@ -144,6 +144,7 @@ def smoke_child(logs, home, edition='basic', expected_enabled=True):
         try:
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
+                verify_startup([logs / 'application.log'])
                 if process.poll() not in (None, 0):
                     raise RuntimeError('Desktop launch failed before a visible application window appeared')
                 windows = subprocess.run(['xdotool', 'search', '--onlyvisible', '--class', '.'],
@@ -158,6 +159,7 @@ def smoke_child(logs, home, edition='basic', expected_enabled=True):
                     if executable != '/opt/agy-lab/agy-lab-bin':
                         continue
                     name = subprocess.run(['xdotool', 'getwindowname', window], text=True, capture_output=True)
+                    verify_startup([logs / 'application.log'], [name.stdout.strip()])
                     arguments = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
                     candidate = {'window': window, 'pid': pid, 'title': name.stdout.strip(), 'executable': executable,
                                  'arguments': [value.decode(errors='replace') for value in arguments if value]}
@@ -178,6 +180,7 @@ def smoke_child(logs, home, edition='basic', expected_enabled=True):
                 raise RuntimeError('No visible installed application window appeared within 60 seconds')
             time.sleep(5)
             os.kill(found['pid'], 0)
+            verify_startup([logs / 'application.log'], [found['title']])
             verify_profile(home / '.config/AGY Lab', edition, expected_enabled)
             result = {'uid': os.geteuid(), 'fresh_user_profile': str(home), 'visible_window': found,
                       'protocol_uri': uri, 'protocol_argument_preserved': True,

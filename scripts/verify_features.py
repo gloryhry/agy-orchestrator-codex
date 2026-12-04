@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import struct
 
 
@@ -38,6 +39,12 @@ def verify_payload(app, edition):
     if identity.get('edition') != edition:
         raise ValueError(f'Installed release edition differs; expected {edition}')
     archive = resources / 'app.asar'
+    # native-signatures is a desktop dependency even though one of its shared
+    # implementations has a cli- prefix. Do not scan deferred optional WSL imports.
+    for name in ('main.cjs', 'native-signatures.cjs', 'desktop-signatures.cjs',
+                 'cli-signatures.cjs', 'canonical-json.cjs'):
+        if not asar_file(archive, 'dist/lab/' + name):
+            raise ValueError(f'Installed desktop startup module is missing: {name}')
     names = ['zh.cjs', 'zh-runtime.js', 'antigravity-zh-LICENSE.txt', 'context-speed.cjs',
              'context-speed-payload/plugin.json', 'context-speed-payload/sidecars/monitor/main.mjs',
              'context-speed-payload/sidecars/monitor/sidecar.json',
@@ -74,16 +81,36 @@ def verify_profile(profile, edition, expected_enabled=None):
         raise ValueError('Enhanced first-start initialization did not finish')
 
 
+def verify_startup(logs, window_titles=()):
+    """Reject main-process startup failures even while an error dialog stays alive."""
+    for filename in logs:
+        filename = Path(filename)
+        if not filename.exists():
+            continue  # Electron may not have created its log yet during polling.
+        text = filename.read_text(encoding='utf-8', errors='replace')
+        if ('[agy-lab] startup failed:' in text
+                or 'A JavaScript error occurred in the main process' in text
+                or re.search(r'Uncaught Exception:\s*(?:Error:\s*)?Cannot find module\b', text)):
+            raise ValueError(f'Installed application startup failed; see {filename}')
+    for title in window_titles:
+        if title.strip() in ('AGY Lab 无法启动', 'Error launching app',
+                             'A JavaScript error occurred in the main process'):
+            raise ValueError(f'Installed application displayed a startup error dialog: {title}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', required=True, type=Path)
     parser.add_argument('--edition', required=True, choices=('basic', 'enhanced'))
     parser.add_argument('--profile', type=Path)
+    parser.add_argument('--startup-log', type=Path, action='append', default=[])
+    parser.add_argument('--window-title', action='append', default=[])
     state = parser.add_mutually_exclusive_group()
     state.add_argument('--expect-enabled', action='store_true')
     state.add_argument('--expect-disabled', action='store_true')
     args = parser.parse_args()
     verify_payload(args.app, args.edition)
+    verify_startup(args.startup_log, args.window_title)
     if args.profile:
         enabled = True if args.expect_enabled else False if args.expect_disabled else None
         verify_profile(args.profile, args.edition, enabled)

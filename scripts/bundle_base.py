@@ -518,7 +518,9 @@ def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_
     # Lite source archives can still be built with a manually supplied WSL server.
     wsl_nat = wsl_nat and all((lab_dir / name).is_file() for name in WSL_HELPER_FILES)
     excluded = ([] if chinese else ['zh.cjs', 'zh-runtime.js'])
-    excluded += ['google-oauth-client.json', 'cli-*.cjs', '__pycache__', '*.pyc']
+    excluded += ['google-oauth-client.json', '__pycache__', '*.pyc']
+    # The desktop signature store also imports this shared CLI persistence helper.
+    excluded += [file.name for file in lab_dir.glob('cli-*.cjs') if file.name != 'cli-signatures.cjs']
     # The sidecar bootstrap is copied into the payload, not the Electron module directory.
     excluded.append('context-speed-bootstrap.mjs')
     if not context_speed:

@@ -1,6 +1,7 @@
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -57,3 +58,10 @@ class BundleFeaturesTest(unittest.TestCase):
                 self.assertEqual((app / 'dist/lab/context-speed.cjs').is_file(), panel)
                 self.assertEqual("require('./zh.cjs').enableChinese" in main, chinese)
                 self.assertEqual("require('./context-speed.cjs').install" in main, panel)
+                # Exercise the installed desktop dependency chain, not the source tree.
+                loaded = subprocess.run(
+                    ['node', '-e', 'require(process.argv[1])', str(app / 'dist/lab/native-signatures.cjs')],
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(loaded.returncode, 0, loaded.stderr)
+                self.assertFalse((app / 'dist/lab/cli-runtime.cjs').exists())

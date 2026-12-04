@@ -16,7 +16,7 @@ from pathlib import Path
 
 from bundle_base import BUNDLE_ID, DISPLAY_NAME
 from release_common import parse_version, sha256_file
-from verify_features import verify_payload, verify_profile
+from verify_features import verify_payload, verify_profile, verify_startup
 
 
 def process_table():
@@ -134,11 +134,13 @@ def verify(package, version, logs, edition='basic', alternate=None):
                 try:
                     for _ in range(20):
                         known.update(descendants(process.pid, process_table()))
+                        verify_startup([logs / f'{step}-startup.log'])
                         if process.poll() is not None:
                             raise RuntimeError(f'Lab exited during startup (exit={process.returncode})')
                         time.sleep(1)
                     if not subprocess.check_output(['pgrep', '-P', str(process.pid)], text=True).split():
                         raise RuntimeError('Launcher has no running Electron host')
+                    verify_startup([logs / f'{step}-startup.log'])
                     verify_profile(profile, current_edition, enabled)
                     run('ps', '-axo', 'pid,ppid,command')
                 finally:
