@@ -1,11 +1,14 @@
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from bundle_login import STORAGE_LITERALS, X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout  # noqa: E402
+from bundle_base import patch_language_server  # noqa: E402
 from bundle_linux_server import (  # noqa: E402
     LINUX_X64_CAP_PATCHES,
     LINUX_X64_LAYOUTS,
@@ -131,6 +134,172 @@ class X64LayoutPatchTest(unittest.TestCase):
         data, layout = populated_flat(0)
         with self.assertRaisesRegex(ValueError, "credential storage literal region is not empty"):
             patch_x64_layout(FlatImage(data), layout, empty_byte=0xCC)
+
+
+class WslDesktopLaunchTest(unittest.TestCase):
+    def test_patched_launch_keeps_native_auth_and_closes_each_relay(self):
+        native = r"""
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const shellEnvReads = { take: async () => ({}) };
+const lsDefaults_1 = { LS_CLOUD_CODE_ENDPOINT: 'https://google.example', baseLsArgs: () => ['--cloud_code_endpoint', 'https://google.example'] };
+const authBootstrap_1 = { appendWslAuthEnvForwarding: env => { env.WSLENV = 'native/u'; } };
+const LS_RESTART_EXIT_CODE = 42;
+let _intentionalTermination = false;
+let _lsProcess;
+let lastSpawn;
+function clearLsProcess() { _lsProcess = null; }
+async function startLanguageServer(port, csrf, options = {}) {
+    const { hostBridgeUrl, hostBridgeToken, wsl } = options;
+    const loginShellEnv = await shellEnvReads.take();
+    if (_intentionalTermination) {
+        throw new Error('Language server startup aborted during shutdown');
+    }
+    return new Promise((resolve, reject) => {
+        const args = [
+            ...lsDefaults_1.baseLsArgs(),
+            '--enable_sidecars',
+        ];
+        const hasHostBridgeToken = Boolean(hostBridgeUrl && hostBridgeToken);
+        if (hasHostBridgeToken) {
+            args.push(`--host_bridge_url=${hostBridgeUrl}`, '--read_host_bridge_token_from_stdin');
+        }
+        const env = { ...process.env, ...loginShellEnv };
+        if (wsl) {
+            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
+        }
+        _lsProcess = new EventEmitter();
+        const stdin = [];
+        _lsProcess.stdin = { write: value => stdin.push(value), end: () => stdin.push('closed') };
+        lastSpawn = { args, env, stdin };
+        if (wsl && hasHostBridgeToken) _lsProcess.stdin.write(hostBridgeToken + '\n');
+        let resolved = false;
+        const rl = { close() {} };
+        const timer = setTimeout(() => {
+            if (!resolved) {
+                resolved = true;
+                reject(new Error(`Timeout: language server did not report its port`));
+            }
+        }, options.timeout ? 1 : 1000);
+        const proc = _lsProcess;
+        const exitPromise = new Promise(exitResolve => {
+            proc.on('exit', (code, signal) => {
+                if (_lsProcess === proc) {
+                    clearLsProcess();
+                }
+                exitResolve({ code, signal });
+            });
+        });
+        if (options.timeout) return;
+        queueMicrotask(() => {
+            if (options.spawnError) return proc.emit('error', new Error('spawn failed'));
+            resolved = true;
+            clearTimeout(timer);
+            resolve({ process: proc, exitPromise });
+        });
+    });
+}
+/** Sets whether the termination was intentional */
+function markIntentionalTermination(value) { _intentionalTermination = value; }
+async function shouldRestart(code, signal) {
+        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;
+        return isSelfRestart;
+}
+
+(async () => {
+    const options = { wsl: { distro: 'Ubuntu' }, hostBridgeUrl: 'http://127.0.0.1:8005', hostBridgeToken: 'test-auth' };
+    const relay = require('./lab/wsl.cjs');
+    const handle = await startLanguageServer(0, 'test-csrf', options);
+    assert.deepEqual(relay.sessions[0].requested, ['Ubuntu', 'http://127.0.0.1:8000', 'https://google.example',
+        { hostBridgeUrl: options.hostBridgeUrl }]);
+    assert.ok(lastSpawn.args.includes('--host_bridge_url=http://127.0.0.1:8006'));
+    assert.ok(lastSpawn.args.includes('--read_host_bridge_token_from_stdin'));
+    assert.deepEqual(lastSpawn.stdin, ['test-auth\n']);
+    assert.equal(lastSpawn.env.WSLENV, 'native/u:HTTP_PROXY/u');
+    assert.equal(lastSpawn.env.HTTP_PROXY, 'http://127.0.0.1:8007');
+    assert.equal(relay.sessions[0].closed, false);
+    relay.sessions[0].disconnect();
+    assert.deepEqual(lastSpawn.stdin, ['test-auth\n', 'closed']);
+    handle.process.emit('exit', 42, null);
+    await handle.exitPromise;
+    assert.equal(relay.sessions[0].closed, true);
+    await assert.rejects(startLanguageServer(0, 'test-csrf', { ...options, spawnError: true }), /spawn failed/);
+    assert.equal(relay.sessions[1].closed, true);
+    await assert.rejects(startLanguageServer(0, 'test-csrf', { ...options, timeout: true }), /Timeout/);
+    assert.equal(relay.sessions[2].closed, true);
+    assert.deepEqual(lastSpawn.stdin, ['test-auth\n', 'closed']);
+    markIntentionalTermination(true);
+    await assert.rejects(startLanguageServer(0, 'test-csrf', options), /during shutdown/);
+    assert.equal(relay.sessions[3].closed, true);
+    markIntentionalTermination(false);
+    await startLanguageServer(0, 'test-csrf', { ...options, wsl: null });
+    assert.ok(lastSpawn.args.includes('--host_bridge_url=http://127.0.0.1:8005'));
+    assert.notEqual(lastSpawn.env.HTTP_PROXY, 'http://127.0.0.1:8007');
+    assert.equal(relay.sessions.length, 4);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / "dist"
+            (runtime / "lab").mkdir(parents=True)
+            electron = root / "node_modules" / "electron"
+            electron.mkdir(parents=True)
+            (electron / "index.js").write_text("exports.app = { getPath: () => '.' };", encoding="utf-8")
+            (runtime / "languageServer.js").write_text(native, encoding="utf-8")
+            (runtime / "lab" / "cloud-desktop.cjs").write_text(
+                "exports.cloudEndpoint = async () => 'http://127.0.0.1:8000';", encoding="utf-8",
+            )
+            (runtime / "lab" / "wsl.cjs").write_text("""
+exports.sessions = [];
+exports.prepareServer = async (...requested) => {
+    const session = { requested, closed: false };
+    exports.sessions.push(session);
+    return {
+        geminiDir: '/home/fixture/.agy-lab/gemini',
+        cloudEndpoint: 'http://127.0.0.1:8007',
+        hostBridgeUrl: 'http://127.0.0.1:8006',
+        proxyEnv: 'http://127.0.0.1:8007',
+        close: () => { session.closed = true; },
+        onDisconnect: stop => { session.disconnect = stop; },
+    };
+};
+exports.forwardEnv = (env, relay) => {
+    env.HTTP_PROXY = relay;
+    env.WSLENV += ':HTTP_PROXY/u';
+};
+""", encoding="utf-8")
+            patch_language_server(root, wsl_nat=True)
+            result = subprocess.run(["node", str(runtime / "languageServer.js")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_standard_launch_patches_do_not_require_nat_anchors(self):
+        native = """async function startLanguageServer() {
+    const loginShellEnv = await shellEnvReads.take();
+    return new Promise((resolve, reject) => {
+        const args = [
+            '--enable_sidecars',
+        ];
+        const env = { ...process.env, ...loginShellEnv };
+        if (wsl) {
+            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
+        }
+    });
+}
+async function shouldRestart(code, signal) {
+        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;
+        return isSelfRestart;
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            script = app / "dist" / "languageServer.js"
+            script.parent.mkdir()
+            script.write_text(native, encoding="utf-8")
+            patch_language_server(app)
+            result = script.read_text(encoding="utf-8")
+            self.assertIn("prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT)", result)
+            self.assertIn("forwardEnv(env);", result)
+            self.assertNotIn("onDisconnect", result)
 
 
 if __name__ == "__main__":

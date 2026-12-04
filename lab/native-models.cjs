@@ -4,6 +4,7 @@
 // Each family has one model per reasoning effort, bound to a placeholder enum. Bindings
 // are persisted so the same selection keeps its enum across restarts.
 const fs = require('node:fs');
+const path = require('node:path');
 const { effortsFor } = require('./reasoning.cjs');
 const { SUBSCRIPTION_SPEEDS } = require('./subscription-speed.cjs');
 
@@ -68,35 +69,49 @@ function variantsFor(connection) {
 class SlotTable {
   constructor(file) {
     this.file = file;
-    this.slots = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    this.state = {};
   }
 
-  // Reserve surviving bindings before assigning new ones, independent of catalogue order.
-  assign(ids, reserved) {
-    const taken = new Set(reserved);
-    const next = {};
-    let changed = false;
-    for (const id of ids) {
-      const slot = this.slots[id];
-      if (slot === undefined || taken.has(slot)) continue;
-      next[id] = slot;
-      taken.add(slot);
+  readState() {
+    if (!this.file) return this.state;
+    return fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {};
+  }
+
+  saveState(state) {
+    if (!this.file) {
+      this.state = state;
+      return;
     }
+    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(this.file + '.tmp', JSON.stringify(state), { mode: 0o600 });
+    fs.renameSync(this.file + '.tmp', this.file);
+  }
+
+  assign(ids, reserved) {
+    const { officialSlots = [], ...bindings } = this.readState();
+    const official = new Set(officialSlots);
+    for (const slot of reserved) {
+      if (slot >= SLOT_FIRST && slot <= SLOT_LAST) official.add(slot);
+    }
+    // Native preferences store enums, so retired slots must not point to a different Lab variant.
+    const taken = new Set([...official, ...Object.values(bindings)]);
+    const active = {};
+    let changed = official.size !== officialSlots.length;
     let free = SLOT_FIRST;
     for (const id of ids) {
-      if (next[id] !== undefined) continue;
+      const saved = bindings[id];
+      if (saved !== undefined && !official.has(saved)) {
+        active[id] = saved;
+        continue;
+      }
       while (taken.has(free)) free++;
-      if (free > SLOT_LAST) break;
-      next[id] = free++;
+      if (free > SLOT_LAST) continue;
+      active[id] = bindings[id] = free;
+      taken.add(free++);
       changed = true;
     }
-    changed ||= Object.keys(next).length !== Object.keys(this.slots).length;
-    if (changed && this.file) {
-      fs.writeFileSync(this.file + '.tmp', JSON.stringify(next), { mode: 0o600 });
-      fs.renameSync(this.file + '.tmp', this.file);
-    }
-    this.slots = next;
-    return next;
+    if (changed) this.saveState({ ...bindings, officialSlots: [...official] });
+    return active;
   }
 }
 
@@ -152,10 +167,15 @@ function injectCatalogue(catalogue, connections, slotTable) {
       };
     }
   }
-  // The picker shows only the first group of the Recommended sort, so external models join it.
+  // The picker shows only the first group of the Recommended sort. Orchestrator-only models go
+  // into a trailing group: the role menus read the whole model list, not that group.
+  const orchestratorOnly = new Set(connections.filter(item => item.orchestratorOnly).map(item => item.id));
+  const hiddenIds = variants.filter(item => orchestratorOnly.has(item.connectionId)).map(item => item.id);
+  const listedIds = ids.filter(id => !hiddenIds.includes(id));
+  const hiddenGroups = hiddenIds.length ? [{ modelIds: hiddenIds }] : [];
   const agentModelSorts = (catalogue.agentModelSorts || []).map(sort => {
     const [first, ...rest] = sort.groups || [];
-    return { ...sort, groups: [{ ...first, modelIds: [...(first?.modelIds || []), ...ids] }, ...rest] };
+    return { ...sort, groups: [{ ...first, modelIds: [...(first?.modelIds || []), ...listedIds] }, ...rest, ...hiddenGroups] };
   });
   return {
     catalogue: { ...catalogue, models, groupedModels, agentModelSorts },

@@ -2,6 +2,7 @@
 
 const { setTimeout: sleep } = require('node:timers/promises');
 const { withProviderDetails } = require('./model-provider-error.cjs');
+const { sseData, responseFrames } = require('./provider-stream.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
@@ -84,7 +85,7 @@ function compactContent(parts) {
   return parts.map((part) => part.text).join('');
 }
 
-function messagesFor(request, historyUpdates = [], updateRole = 'user') {
+function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
   const messages = [];
   const pendingCalls = [];
   const pendingUserParts = [];
@@ -103,7 +104,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user') {
     if (position < 0) throw new Error('A tool result has no matching call in the conversation');
     const [call] = pendingCalls.splice(position, 1);
     const value = result.response;
-    const content = typeof value === 'string' ? value : JSON.stringify(value ?? {});
+    const content = typeof value === 'string' ? value : stringifyToolValue(value ?? {});
     messages.push({ role: 'tool', tool_call_id: call.id, content });
     if (result.parts?.length) pendingUserParts.push(...contentParts(result.parts));
   }
@@ -150,7 +151,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user') {
           const { name, args, id } = part.functionCall;
           if (!name) throw new Error('A tool call in the conversation has no name');
           const callId = id || `call_history_${++callNumber}`;
-          calls.push({ id: callId, type: 'function', function: { name, arguments: JSON.stringify(args ?? {}) } });
+          calls.push({ id: callId, type: 'function', function: { name, arguments: stringifyToolValue(args ?? {}) } });
           pendingCalls.push({ id: callId, name });
         } else if (part.thought && typeof part.text === 'string') {
           thought.push(part.text);
@@ -216,41 +217,6 @@ function toolsFor(request) {
   return declarations;
 }
 
-function eventData(event) {
-  const lines = event.split(/\r\n|\r|\n/).filter((line) => line.startsWith('data:'));
-  return lines.length ? lines.map((line) => line.slice(5).replace(/^ /, '')).join('\n') : undefined;
-}
-
-async function* sseData(body) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let ended = false;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      let boundary;
-      while ((boundary = /\r\n\r\n|\r\n\n|\n\r\n|\n\n|\r\r/.exec(buffer))) {
-        const event = buffer.slice(0, boundary.index);
-        buffer = buffer.slice(boundary.index + boundary[0].length);
-        const data = eventData(event);
-        if (data !== undefined) yield data;
-      }
-      if (done) {
-        ended = true;
-        // Some services omit the blank line after the last event; a truncated one fails to parse.
-        const data = eventData(buffer);
-        if (data !== undefined) yield data;
-        return;
-      }
-    }
-  } finally {
-    if (!ended) await reader.cancel();
-    reader.releaseLock();
-  }
-}
-
 const CONNECT_RETRIES = 5;
 const CONNECT_RETRY_DELAY_MS = 1000;
 
@@ -262,9 +228,14 @@ function networkCause(error) {
   return [code, cause.message].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index).join(': ');
 }
 
+function failedBeforeSending(cause) {
+  return cause.syscall === 'getaddrinfo' || cause.syscall === 'connect' || cause.code === 'UND_ERR_CONNECT_TIMEOUT';
+}
+
 // Retry connection failures with doubling delays only until the first HTTP response arrives.
-async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS } = {}) {
+async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS, avoidReplay = false, onPost } = {}) {
   for (let attempt = 1; ; attempt += 1) {
+    onPost?.();
     try {
       return await send(url, init);
     } catch (error) {
@@ -272,8 +243,13 @@ async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETR
       // UND_ERR_SOCKET…); a refused redirect or bad URL has none and is never transient.
       if (init.signal?.aborted || !(error instanceof TypeError) || typeof error.cause?.code !== 'string') throw error;
       const cause = networkCause(error);
+      const message = cause ? `${error.message} (${cause})` : error.message;
+      // A reset or lost response may leave a generation running on the subscription server.
+      if (avoidReplay && !failedBeforeSending(error.cause)) {
+        throw new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
+      }
       if (attempt > CONNECT_RETRIES) {
-        throw new Error(`${error.message}${cause ? ` (${cause})` : ''}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
+        throw new Error(`${message}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
       }
       console.error(`[agy-lab] Model request failed before a response${cause ? ` (${cause})` : ''}; retry ${attempt}/${CONNECT_RETRIES}.`);
       await sleep(delay * 2 ** (attempt - 1), undefined, { signal: init.signal });
@@ -376,6 +352,6 @@ function responseChunk(parts, finishReason) {
 }
 
 module.exports = {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders,
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, httpError, postStream, clientHeaders,
   CACHE_PROFILES, cacheProfileFor,
 };

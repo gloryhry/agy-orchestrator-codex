@@ -6,21 +6,7 @@ import struct
 import zlib
 from pathlib import Path
 
-
-# The host filters unavailable models and resolves each role's default separately.
-# Keep its eligibility checks and offer their result to both role pickers.
-ROLE_FILTER = re.compile(
-    r'var d=new Set\(b==="orchestrator"\?c\.orchestrators:c\.executors\);'
-    r'(return a\.filter\(f=>[^;{}]+?f\.modelId!==void 0)'
-    r'&&d\.has\(f\.modelId\.replace\([A-Za-z_$][\w$]*,""\)\)'
-)
-
-
-def patch_source(source):
-    patched, count = ROLE_FILTER.subn(r'\1', source)
-    if count != 1:
-        raise RuntimeError(f"Unsupported runtime: expected one Orchestrator role filter, found {count}")
-    return patched
+from renderer_roles import patch_source
 
 
 def find_renderer(binary):

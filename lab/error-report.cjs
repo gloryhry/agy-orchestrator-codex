@@ -10,6 +10,7 @@ const REQUEST_ID = /^[\w.:-]{1,128}$/;
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 
 const RAW_DUMP = /\b(?:raw[-_ ]+(?:request|response)(?:[-_ ]+(?:headers|body|payload))?|(?:request|response)[-_ ]+(?:headers|body|payload))\s*[:=]|\b(?<parameter>(?:tool[-_ ]+(?:result|output)|prompt|messages|contents|input)\s*[:=])\s*["'{\[]|<(?:!doctype\s+html|html|head|body)\b|\{\s*"[^"\r\n]{1,128}"\s*:/i;
+const SHERLOG_HEADERS = /^Sherlog:[ \t]*\nTraceID:[ \t]*(?:0x)?[\da-f]*[ \t]*\nHeaders:[ \t]*(?=\{)/im;
 const SECRET = /(\b(?:proxy[-_ ]?authorization|authorization|(?:(?:x[-_])?(?:goog[-_]|openai[-_]|anthropic[-_])?)api[-_ ]?key(?: provided)?|(?:access|refresh|id|oauth|bearer)[-_ ]?token|client[-_ ]?secret|password)\b["']?[ \t]*(?:[:=][ \t]*|\bis[ \t]+))(?:(?:Bearer|Basic)[ \t]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|\[已隐去\]|[^\s,;)\]}>]+)/gi;
 const TOKEN = /\b(?:sk-[\w-]{8,}|(?:gsk_|sess-|xai-)[\w-]{8,}|ya29\.[\w.-]{8,}|AIza[\w-]{25,}|1\/\/[\w-]{8,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/g;
 
@@ -33,11 +34,30 @@ function redactSummary(value) {
     .replace(/\b[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b/gi, HIDDEN);
 }
 
+function sherlogEnvelope(raw) {
+  const headerEnd = raw.indexOf('\n');
+  if (headerEnd === -1) return '';
+  try {
+    JSON.parse(raw.slice(0, headerEnd));
+  } catch {
+    return '';
+  }
+  return raw.slice(headerEnd + 1).trimStart();
+}
+
 function splitErrorText(value) {
   const input = value.slice(0, MAX_INPUT_CHARS).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
   const dump = RAW_DUMP.exec(input);
+  const sherlog = SHERLOG_HEADERS.exec(input);
+  // The language server puts its headers on a separate line before the provider error.
+  if (sherlog && (!dump || sherlog.index < dump.index)) {
+    const headerStart = sherlog.index + sherlog[0].length;
+    const summaryEnd = sherlog.index + sherlog[0].lastIndexOf('\n');
+    return { summary: redactSummary(input.slice(0, summaryEnd)), hasDump: true,
+      envelope: sherlogEnvelope(input.slice(headerStart)) };
+  }
   const summary = redactSummary(dump ? input.slice(0, dump.index + (dump.groups.parameter?.length ?? 0)) : input);
-  return { summary, dump: dump ? input.slice(dump.index) : '' };
+  return { summary, hasDump: Boolean(dump), envelope: dump ? input.slice(dump.index) : '' };
 }
 
 function diagnosticTag(value, pattern) {
@@ -74,9 +94,9 @@ function redactErrorText(value) {
   if (typeof value !== 'string') return '';
   // Provider errors occasionally append a complete response or request. Retain only known
   // error fields from a JSON envelope; the rest can include echoed prompts and headers.
-  const { summary, dump } = splitErrorText(value);
-  const sanitized = dump ? [summary, ...envelopeDetails(dump), HIDDEN_DUMP].filter(Boolean).join('\n') : summary;
-  if (sanitized.length <= MAX_TEXT_CHARS && (dump || value.length <= MAX_INPUT_CHARS)) return sanitized;
+  const { summary, hasDump, envelope } = splitErrorText(value);
+  const sanitized = hasDump ? [summary, ...envelopeDetails(envelope), HIDDEN_DUMP].filter(Boolean).join('\n') : summary;
+  if (sanitized.length <= MAX_TEXT_CHARS && (hasDump || value.length <= MAX_INPUT_CHARS)) return sanitized;
   return sanitized.slice(0, MAX_TEXT_CHARS - TRUNCATED.length - 1).trimEnd() + '\n' + TRUNCATED;
 }
 

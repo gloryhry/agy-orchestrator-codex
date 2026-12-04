@@ -137,7 +137,7 @@ function contextField(row) {
 // Picks the request format of a compatible provider; it applies from the next request.
 function wireApiField(row) {
   const select = document.createElement('select');
-  select.className = 'wire';
+  select.className = 'choice';
   select.title = '接口格式';
   select.disabled = busy;
   for (const [value, label] of [['chat', 'Chat'], ['responses', 'Responses']]) {
@@ -147,6 +147,26 @@ function wireApiField(row) {
     try {
       await api.setWireApi(row.id, select.value);
       $('status').textContent = `${row.model} 改用 ${select.value === 'responses' ? 'Responses' : 'Chat Completions'} 接口。`;
+    } finally {
+      await renderConnections();
+    }
+  });
+  return select;
+}
+
+// Chooses whether a model is also listed in the conversation picker, or only as an Orchestrator role.
+function placementField(row) {
+  const select = document.createElement('select');
+  select.className = 'choice';
+  select.title = '显示位置，重启 Lab 后生效';
+  select.disabled = busy;
+  select.append(new Option('对话与编排', 'all'), new Option('仅编排', 'orchestrator'));
+  select.value = row.orchestratorOnly ? 'orchestrator' : 'all';
+  select.onchange = () => runBusy('正在保存…', async () => {
+    const orchestratorOnly = select.value === 'orchestrator';
+    try {
+      await api.setOrchestratorOnly(row.id, orchestratorOnly);
+      $('status').textContent = `重启 Lab 后，${row.model} ${orchestratorOnly ? '只在 Orchestrator 中可选' : '在对话和 Orchestrator 中都可选'}。`;
     } finally {
       await renderConnections();
     }
@@ -300,18 +320,18 @@ async function renderConnections() {
       $('status').textContent = '已移除 ' + row.model;
       await renderConnections();
     }), 'quiet danger');
-    if (row.authType === 'siwc') {
-      item.className = 'subscription-model';
-      const header = document.createElement('div');
-      header.className = 'subscription-model-header';
-      header.append(title);
-      for (const speed of row.speedOptions) header.append(subscriptionSpeedField(row, speed, test));
-      item.append(header);
-    } else {
-      item.append(title);
-    }
-    if (row.wireApiChoosable) item.append(wireApiField(row));
-    item.append(effortsField(row), contextField(row), add, chat, tools, remove);
+    const header = document.createElement('div');
+    const controls = document.createElement('div');
+    const actions = document.createElement('div');
+    header.className = 'model-header';
+    controls.className = 'model-controls';
+    actions.className = 'model-actions';
+    header.append(title, remove);
+    actions.append(add, chat, tools);
+    for (const speed of row.speedOptions || []) controls.append(subscriptionSpeedField(row, speed, test));
+    if (row.wireApiChoosable) controls.append(wireApiField(row));
+    controls.append(placementField(row), effortsField(row), contextField(row), actions);
+    item.append(header, controls);
     $('list').append(item);
   }
 }

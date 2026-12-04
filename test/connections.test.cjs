@@ -76,6 +76,12 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(connections.getConnection(same.id).wireApi, 'responses');
   assert.equal(connections.setWireApi(same.id, 'chat').wireApi, undefined);
   assert.throws(() => connections.setWireApi(same.id, 'messages'), /接口格式无效/);
+  // Where a model is listed is the user's choice and survives a refetch.
+  assert.equal(connections.setOrchestratorOnly(same.id, true).orchestratorOnly, true);
+  connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model' }] });
+  assert.equal(described().orchestratorOnly, true);
+  assert.equal(connections.setOrchestratorOnly(same.id, false).orchestratorOnly, undefined);
+  assert.throws(() => connections.setOrchestratorOnly(same.id, 'yes'), /显示位置无效/);
 });
 
 test('keeps SIWC and API key connections separate for the same model', async context => {

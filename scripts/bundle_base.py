@@ -30,6 +30,7 @@ OFFICIAL_REQUIREMENT = (
     'and certificate leaf[field.1.2.840.113635.100.6.1.13] '
     'and certificate leaf[subject.OU] = EQHXZ8M8AV'
 )
+WSL_HELPER_FILES = ("wsl-nat.cjs", "wsl-http-peer.py", "wsl-history.py")
 TEAM_BOUND_ENTITLEMENTS = {
     "application-identifier",
     "com.apple.application-identifier",
@@ -268,8 +269,10 @@ def patch_paths(app_root):
     update_file(path, transform)
 
 
-def patch_language_server(app_root):
+def patch_language_server(app_root, *, wsl_nat=False):
     path = app_root / "dist" / "languageServer.js"
+    wsl_options = ", { hostBridgeUrl }" if wsl_nat else ""
+    proxy_env = ", labWsl.proxyEnv" if wsl_nat else ""
 
     def transform(source):
         source = replace_once(
@@ -285,9 +288,9 @@ def patch_language_server(app_root):
         source = replace_once(
             source,
             "    const loginShellEnv = await shellEnvReads.take();",
-            """    const loginShellEnv = await shellEnvReads.take();
+            f"""    const loginShellEnv = await shellEnvReads.take();
     const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
-    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT) : null;""",
+    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;""",
             "language-server startup",
         )
         source = replace_once(
@@ -310,10 +313,12 @@ def patch_language_server(app_root):
         source = replace_once(
             source,
             "            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);",
-            """            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
-            require('./lab/wsl.cjs').forwardEnv(env);""",
+            f"""            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
+            require('./lab/wsl.cjs').forwardEnv(env{proxy_env});""",
             "WSL environment forwarding",
         )
+        if wsl_nat:
+            source = patch_wsl_language_server_lifetime(source)
         return replace_once(
             source,
             "        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;",
@@ -322,6 +327,73 @@ def patch_language_server(app_root):
         )
 
     update_file(path, transform)
+
+
+def patch_wsl_language_server_lifetime(source):
+    source = replace_once(
+        source,
+        "        throw new Error('Language server startup aborted during shutdown');",
+        "        labWsl?.close?.();\n        throw new Error('Language server startup aborted during shutdown');",
+        "WSL relay shutdown during startup",
+    )
+    source = replace_once(
+        source,
+        '            args.push(`--host_bridge_url=${hostBridgeUrl}`,',
+        '            args.push(`--host_bridge_url=${labWsl?.hostBridgeUrl ?? hostBridgeUrl}`,',
+        "WSL host bridge endpoint",
+    )
+    source = replace_once(
+        source,
+        """                resolved = true;
+                reject(new Error(`Timeout: language server did not report its port""",
+        """                resolved = true;
+                if (labWsl?.close) proc.stdin?.end();
+                reject(new Error(`Timeout: language server did not report its port""",
+        "WSL relay startup timeout",
+    )
+    source = replace_once(
+        source,
+        """        const proc = _lsProcess;
+        const exitPromise""",
+        """        const proc = _lsProcess;
+        if (labWsl?.close) {
+            proc.once('error', (error) => {
+                if (resolved) return;
+                resolved = true;
+                clearTimeout(timer);
+                rl.close();
+                if (_lsProcess === proc) clearLsProcess();
+                reject(error);
+            });
+        }
+        const exitPromise""",
+        "WSL relay process startup failure",
+    )
+    source = replace_once(
+        source,
+        """            proc.on('exit', (code, signal) => {
+                if (_lsProcess === proc) {""",
+        """            proc.on('exit', (code, signal) => {
+                labWsl?.close?.();
+                if (_lsProcess === proc) {""",
+        "WSL relay process exit",
+    )
+    return replace_once(
+        source,
+        """        });
+    });
+}
+/** Sets whether the termination was intentional""",
+        """        });
+        labWsl?.onDisconnect?.(() => proc.stdin?.end());
+    }).catch((error) => {
+        labWsl?.close?.();
+        throw error;
+    });
+}
+/** Sets whether the termination was intentional""",
+        "WSL relay startup cleanup",
+    )
 
 
 def patch_error_backend(app_root):
@@ -437,17 +509,22 @@ def bundle_google_oauth_client(lab_root):
         (lab_root / "google-oauth-client.json").write_text(json.dumps(client), encoding="utf-8")
 
 
-def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_desktop=False, ssh=True):
+def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_desktop=False, ssh=True,
+                wsl_nat=False):
     from bundle_ssh import patch_ssh  # bundle_ssh builds on this module's helpers
 
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
+    # Lite source archives can still be built with a manually supplied WSL server.
+    wsl_nat = wsl_nat and all((lab_dir / name).is_file() for name in WSL_HELPER_FILES)
     excluded = ([] if chinese else ['zh.cjs', 'zh-runtime.js'])
     excluded += ['google-oauth-client.json', 'cli-*.cjs', '__pycache__', '*.pyc']
     # The sidecar bootstrap is copied into the payload, not the Electron module directory.
     excluded.append('context-speed-bootstrap.mjs')
     if not context_speed:
         excluded += ['context-speed.cjs', 'context-speed-payload']
+    if not wsl_nat:
+        excluded += WSL_HELPER_FILES
     shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
                     ignore=shutil.ignore_patterns(*excluded))
     bundle_google_oauth_client(app_root / "dist" / "lab")
@@ -462,7 +539,7 @@ def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_
         '\n'.join(hooks), 'optional Lab features'))
     patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)
-    patch_language_server(app_root)
+    patch_language_server(app_root, wsl_nat=wsl_nat)
     patch_error_backend(app_root)
     patch_wsl(app_root)
     patch_ssh(app_root, enabled=ssh)

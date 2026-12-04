@@ -209,6 +209,16 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
   const inventory = new Inventory(inventoryFile);
   const agent = new (upstreamUrl.protocol === 'https:' ? https : http).Agent({ keepAlive: true });
   const context = { upstream: upstreamUrl, agent, inventory };
+  const externalGenerations = new Map();
+
+  async function serveExternal(method, url, model, value, response) {
+    inventory.outline(url, value.request?.contents);
+    const result = await external.handle(value, response);
+    if (result) inventory.externalCall(url, { ...result, model });
+    const aborted = result?.cancelled || (response.destroyed && !response.writableFinished);
+    inventory.record({ method, url, model, status: aborted ? 'aborted' : response.statusCode });
+  }
+
   const handle = async (request, response) => {
     if (probes.has(request.url)) {
       probes.get(request.url).arrived = true;
@@ -237,10 +247,13 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     const model = modelOf(value);
     if (external && pathname === GENERATE_PATH && external.matches(model)) {
       // External generations never reach Google and are listed apart from Google traffic.
-      inventory.outline('/agy-lab-external' + pathname, value.request?.contents);
-      const result = await external.handle(value, response);
-      if (result) inventory.externalCall('/agy-lab-external' + pathname, { ...result, model });
-      inventory.record({ method: request.method, url: '/agy-lab-external' + pathname, model, status: response.statusCode });
+      const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, value, response);
+      externalGenerations.set(response, generation);
+      try {
+        await generation;
+      } finally {
+        externalGenerations.delete(response);
+      }
       return;
     }
     if (body.length) inventory.sampleRequest(request.method, request.url, value);
@@ -276,10 +289,19 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     // For other entry points (the SSH gate) that authenticate before handing over.
     handle,
     async close() {
-      server.closeAllConnections();
-      agent.destroy();
-      await new Promise(resolve => server.close(resolve));
-      inventory.close();
+      await new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections();
+        agent.destroy();
+      });
+      // The socket close aborts generation; wait for its final diagnostic before flushing.
+      // Generations from the SSH gate may live on another HTTP server.
+      for (const response of externalGenerations.keys()) response.destroy();
+      try {
+        await Promise.all(externalGenerations.values());
+      } finally {
+        inventory.close();
+      }
     },
   };
 }

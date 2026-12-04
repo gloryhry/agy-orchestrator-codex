@@ -2,6 +2,7 @@
 
 const { isDeepStrictEqual } = require('node:util');
 const { digest } = require('./prefix-shape.cjs');
+const { orderedJsonObject } = require('./canonical-json.cjs');
 
 const SHORT_HISTORY_CHARS = 24000;
 const MAX_ADOPTION_STEPS = 20;
@@ -13,37 +14,57 @@ function paragraphs(instruction) {
   return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim());
 }
 
-// Count actual paragraph changes, not the unchanged span between two separate edits.
-// Bound the LCS work for unusually large prompts and conservatively replace that span.
+function uniquePositions(paragraphs, start, end) {
+  const positions = new Map();
+  for (let index = start; index < end; index++) {
+    const paragraph = paragraphs[index];
+    positions.set(paragraph, positions.has(paragraph) ? -1 : index);
+  }
+  return positions;
+}
+
 function difference(base, current) {
   let start = 0;
   while (start < base.length && start < current.length && base[start] === current[start]) start++;
   let end = 0;
   while (end < base.length - start && end < current.length - start &&
          base[base.length - 1 - end] === current[current.length - 1 - end]) end++;
-  const left = base.slice(start, base.length - end);
-  const right = current.slice(start, current.length - end);
-  if (left.length * right.length > 250000) return { removed: left, added: right };
-  const lengths = Array.from({ length: left.length + 1 }, () => new Uint32Array(right.length + 1));
-  for (let i = left.length - 1; i >= 0; i--) {
-    for (let j = right.length - 1; j >= 0; j--) {
-      lengths[i][j] = left[i] === right[j] ? lengths[i + 1][j + 1] + 1
-        : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
-    }
-  }
+  const baseEnd = base.length - end;
+  const currentEnd = current.length - end;
+  const oldPositions = uniquePositions(base, start, baseEnd);
+  const newPositions = uniquePositions(current, start, currentEnd);
   const removed = [];
   const added = [];
-  let i = 0, j = 0;
-  while (i < left.length || j < right.length) {
-    if (i < left.length && j < right.length && left[i] === right[j]) {
-      i++;
-      j++;
-    } else if (i < left.length && (j === right.length || lengths[i + 1][j] >= lengths[i][j + 1])) {
-      removed.push(left[i++]);
-    } else {
-      added.push(right[j++]);
-    }
+  let oldStart = start;
+  let newStart = start;
+  function addChange(oldEnd, newEnd) {
+    removed.push(...base.slice(oldStart, oldEnd));
+    added.push(...current.slice(newStart, newEnd));
   }
+  // An unchanged, uniquely matched paragraph separates edits. Repeating the entire span
+  // between two small changes would resend any long project instructions in that span twice.
+  // Crossing matches are a reorder, so keep all moved rules together in the replacement.
+  const matches = [];
+  for (const [paragraph, oldIndex] of oldPositions) {
+    const newIndex = newPositions.get(paragraph);
+    if (oldIndex >= 0 && newIndex >= 0) matches.push({ oldIndex, newIndex });
+  }
+  let nextLowest = currentEnd;
+  for (let index = matches.length - 1; index >= 0; index--) {
+    const match = matches[index];
+    match.nextLowest = nextLowest;
+    nextLowest = Math.min(match.newIndex, nextLowest);
+  }
+  let previousHighest = start - 1;
+  for (const { oldIndex, newIndex, nextLowest } of matches) {
+    const inOrder = newIndex > previousHighest && newIndex < nextLowest;
+    previousHighest = Math.max(previousHighest, newIndex);
+    if (!inOrder) continue;
+    addChange(oldIndex, newIndex);
+    oldStart = oldIndex + 1;
+    newStart = newIndex + 1;
+  }
+  addChange(baseEnd, currentEnd);
   return { removed, added };
 }
 
@@ -120,45 +141,106 @@ function planOpening(instruction) {
   return { ...instruction, parts: [...(instruction?.parts || []), { text }] };
 }
 
-// A checkpoint distinguishes an append from a rewind, edit or compaction without retaining
-// the conversation text. A match covers every earlier insertion, even if tool results repeat.
-function checkpoint(contents) {
-  return { length: contents.length, key: digest(contents) };
+function orderedToolPart(part) {
+  if (part.functionCall) {
+    const { functionCall } = part;
+    return { ...part, functionCall: { ...functionCall, args: orderedJsonObject(functionCall.args) } };
+  }
+  if (part.functionResponse) {
+    const { functionResponse } = part;
+    return { ...part, functionResponse: { ...functionResponse, response: orderedJsonObject(functionResponse.response) } };
+  }
+  return part;
 }
 
-function continues(mark, contents) {
-  return mark.length <= contents.length && digest(contents.slice(0, mark.length)) === mark.key;
+// Checkpoint the actual order-dependent parts of the history, matching the subscription
+// formatter's treatment of tool objects. Arrays, plain text and reasoning states keep their order.
+function historyKey(contents, length, normalizeToolJson) {
+  const prefix = contents.slice(0, length);
+  return digest(normalizeToolJson
+    ? prefix.map(item => ({ ...item, parts: item.parts?.map(orderedToolPart) }))
+    : prefix);
 }
 
-function recordUpdate(history, contents, current) {
-  if (isDeepStrictEqual(current, history.current)) return;
+function continues(mark, length, keyAt) {
+  return mark.length <= length && keyAt(mark.length) === mark.key;
+}
+
+function rewind(history, length, keyAt) {
+  if (!continues(history.initial.mark, length, keyAt)) return false;
+  // The checkpoints are prefix-ordered by construction. When the host edits or rewinds,
+  // keep the earlier matching updates; a newer update belongs to the discarded branch.
+  let first = 0;
+  let end = history.updates.length;
+  while (first < end) {
+    const middle = Math.floor((first + end) / 2);
+    if (continues(history.updates[middle].mark, length, keyAt)) first = middle + 1;
+    else end = middle;
+  }
+  history.updates.length = first;
+  return true;
+}
+
+function retainParagraphs(current, previous) {
+  const unchanged = new Map(previous.map(paragraph => [paragraph, paragraph]));
+  // Retain the changed paragraphs alone: a substring from the parsed host prompt can
+  // otherwise keep its entire backing text alive at every checkpoint.
+  return current.map(paragraph => unchanged.get(paragraph) ?? structuredClone(paragraph));
+}
+
+function recordUpdate(history, length, keyAt, current) {
+  const last = history.updates.at(-1);
+  if (isDeepStrictEqual(current, (last ?? history.initial).current)) return;
   // A retry or another mode selection at the same history boundary replaces a pending note.
-  const samePosition = history.updates.at(-1)?.after === contents.length;
-  const before = samePosition ? history.beforeLast : history.current;
-  const notes = [instructionUpdate(difference(before.paragraphs, current.paragraphs))];
-  if (!isDeepStrictEqual(before.unavailable, current.unavailable)) notes.push(availabilityUpdate(current.unavailable));
+  if (last?.after === length) history.updates.pop();
+  const before = history.updates.at(-1) ?? history.initial;
+  const notes = [instructionUpdate(difference(before.current.paragraphs, current.paragraphs))];
+  if (!isDeepStrictEqual(before.current.unavailable, current.unavailable)) notes.push(availabilityUpdate(current.unavailable));
   const text = notes.filter(Boolean).join('\n\n');
-  const previous = samePosition ? history.updates.slice(0, -1) : history.updates;
-  history.updates = text ? [...previous, { after: contents.length, text }] : previous;
-  history.beforeLast = before;
-  history.current = current;
-  if (contents.length !== history.mark.length) history.mark = checkpoint(contents);
+  if (!text) return;
+  const mark = length === before.mark.length ? before.mark : { length, key: keyAt(length) };
+  current.paragraphs = retainParagraphs(current.paragraphs, before.current.paragraphs);
+  history.updates.push({ after: length, text, mark, current });
 }
 
-function prepareInstructions(session, request, planTools, unavailable, { retainToolNote = false } = {}) {
+// Older fork releases persisted only the last checkpoint, so earlier updates can be
+// replayed but cannot be independently rewound. Preserve them behind that checkpoint;
+// rewinding farther back safely starts a new baseline instead of inventing old state.
+function migrateHistory(history, contents, keyAt) {
+  if (history.initial) return history;
+  const mark = history.mark;
+  if (!mark || !history.current || !Array.isArray(history.updates) ||
+      !continues(mark, contents.length, length => historyKey(contents, length, false))) return;
+  return {
+    opening: history.opening,
+    initial: { mark: { length: mark.length, key: keyAt(mark.length) }, current: history.current },
+    previousUpdates: history.updates.map(({ after, text }) => ({ after, text })),
+    updates: [],
+  };
+}
+
+function prepareInstructions(session, request, {
+  planTools, unavailable, normalizeToolJson = false, retainToolNote = false,
+}) {
   const { systemInstruction, contents = [] } = request;
   if (!session) {
     if (!unavailable.length) return { systemInstruction };
     return { systemInstruction: withNote(systemInstruction, availabilityUpdate(unavailable)) };
   }
+  const length = contents.length;
+  const keyAt = size => historyKey(contents, size, normalizeToolJson);
   let history = session.history;
-  if (history && !continues(history.mark, contents)) {
-    history = undefined;
-    session.history = undefined;
-    session.base = undefined;
-    session.pending = undefined;
-    session.pendingCount = 0;
-    session.baseToolNote = undefined;
+  if (history) {
+    history = session.history = migrateHistory(history, contents, keyAt);
+    if (!history || !continues(history.updates.at(-1)?.mark ?? history.initial.mark, length, keyAt)) {
+      if (!history || !rewind(history, length, keyAt)) {
+        history = session.history = undefined;
+        session.baseToolNote = undefined;
+      }
+      session.base = undefined;
+      session.pending = undefined;
+      session.pendingCount = 0;
+    }
   }
   const historyChars = historyCharsOf(contents);
   const stable = planTools ? { systemInstruction } : stableSystem(session, systemInstruction, historyChars);
@@ -168,20 +250,21 @@ function prepareInstructions(session, request, planTools, unavailable, { retainT
   if (!planTools && !unavailable.length && !history) return stable;
   const current = { paragraphs: planTools ? paragraphs(systemInstruction) : [], unavailable };
   if (!history) {
-    // Initial tool restrictions belong to the opening baseline immediately so the first turn
-    // does not carry a trailing update or shift prefix on the second turn.
+    // Keep initial restrictions in the opening prefix, rather than moving a trailing
+    // availability update when the next host request arrives.
     const initialNote = unavailable.length ? availabilityUpdate(unavailable) : undefined;
     if (!planTools) session.baseToolNote = initialNote;
     history = session.history = {
       opening: planTools ? withNote(planOpening(systemInstruction), initialNote) : undefined,
-      mark: checkpoint(contents),
       updates: [],
-      current: { paragraphs: current.paragraphs, unavailable: [...unavailable] },
+      initial: { mark: { length, key: keyAt(length) },
+        current: { paragraphs: current.paragraphs, unavailable: [...unavailable] } },
     };
   }
-  recordUpdate(history, contents, current);
+  recordUpdate(history, length, keyAt, current);
+  const historyUpdates = [...(history.previousUpdates || []), ...history.updates].map(({ after, text }) => ({ after, text }));
   const opening = planTools ? history.opening : withNote(stable.systemInstruction, session.baseToolNote);
-  return { ...stable, systemInstruction: opening, historyUpdates: history.updates };
+  return { ...stable, systemInstruction: opening, historyUpdates };
 }
 
 module.exports = { prepareInstructions };

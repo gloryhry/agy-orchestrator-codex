@@ -166,7 +166,7 @@ function confirmSharedStartup(dialog) {
 // Applies the saved mode before the language server starts. Returns the active mode, or undefined
 // when Lab should exit. A shared setup that cannot start offers the Lab's own history instead,
 // since the setting is otherwise reachable only from inside the app.
-function startHistory({ userData, originalAppDir, dialog, confirmShared = confirmSharedStartup, log = console }) {
+function prepareHistory({ userData, originalAppDir, dialog, confirmShared = confirmSharedStartup, log = console }) {
   const labAppDir = path.join(userData, 'gemini', 'agy-lab');
   let mode;
   let failure;
@@ -197,4 +197,18 @@ function startHistory({ userData, originalAppDir, dialog, confirmShared = confir
   }
 }
 
-module.exports = { HISTORY, readMode, writeMode, applyHistoryMode, startHistory, originalRunning, confirmSharedStartup };
+let active;
+
+function startHistory(options) {
+  active = prepareHistory(options);
+  return active;
+}
+
+// The mode this run started with. A saved change waits for the next start, also in WSL distros.
+function activeMode() {
+  return active;
+}
+
+module.exports = {
+  HISTORY, readMode, writeMode, applyHistoryMode, startHistory, activeMode, originalRunning, confirmSharedStartup,
+};

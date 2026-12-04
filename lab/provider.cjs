@@ -7,6 +7,7 @@ const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpErr
   cacheProfileFor } = require('./provider-wire.cjs');
 const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
+const { usageTracker } = require('./provider-usage.cjs');
 
 // Only documented supporting gateways (or explicit opt-ins) receive cache_control.
 // Keep at most three message breakpoints and never tag empty content or tool schemas.
@@ -99,19 +100,10 @@ function toolParts(calls) {
   });
 }
 
-function cachedTokens(usage) {
-  return usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens ??
-    usage.prompt_cache_hit_tokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens ?? 0;
-}
-
-function cacheWriteTokens(usage) {
-  return usage.prompt_tokens_details?.cache_write_tokens ?? usage.input_tokens_details?.cache_write_tokens ??
-    usage.cache_creation_input_tokens;
-}
-
-async function generate({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
+async function generate(options) {
+  const { connection, request, signal, onChunk, onPost, onUsage, reasoningEffort, cache } = options;
   if (usesResponses(connection, request, reasoningEffort)) {
-    return generateResponses({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache });
+    return generateResponses(options);
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
   const payload = requestFor(connection, request, reasoningEffort, cache);
@@ -119,14 +111,15 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  });
+  }, { onPost });
   if (!response.ok) throw await httpError(response, connection.apiKey);
   return consumeProviderStream(response, signal, connection.apiKey,
-    () => readCompletions(response, onChunk, connection.apiKey));
+    () => readCompletions(response, onChunk, onUsage, connection.apiKey));
 }
 
-async function readCompletions(response, onChunk, apiKey) {
+async function readCompletions(response, onChunk, onUsage, apiKey) {
   const calls = new Map();
+  const observeUsage = usageTracker(onUsage);
   let finished = false;
   let writeTokens;
   for await (const data of sseData(response.body)) {
@@ -137,6 +130,7 @@ async function readCompletions(response, onChunk, apiKey) {
     } catch {
       throw new Error('The model provider returned invalid stream data');
     }
+    const usage = observeUsage(event.usage);
     if (event.error) {
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
     }
@@ -174,16 +168,9 @@ async function readCompletions(response, onChunk, apiKey) {
         finished = true;
       }
     }
-    if (event.usage) {
-      writeTokens = cacheWriteTokens(event.usage) ?? writeTokens;
-      await onChunk({
-        usageMetadata: {
-          promptTokenCount: event.usage.prompt_tokens,
-          candidatesTokenCount: event.usage.completion_tokens,
-          totalTokenCount: event.usage.total_tokens,
-          cachedContentTokenCount: cachedTokens(event.usage),
-        },
-      });
+    if (usage) {
+      writeTokens = usage.cacheWriteTokens ?? writeTokens;
+      await onChunk({ usageMetadata: usage.metadata });
     }
   }
   if (!finished) throw new Error('The model stream ended before a finish event');

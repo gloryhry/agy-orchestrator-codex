@@ -83,9 +83,10 @@ button.danger { color: var(--danger); }
 
 #list, #siwcAccounts, #googleAccounts { list-style: none; margin: 0; padding: 0; }
 #list li, #siwcAccounts li, #googleAccounts li { display: flex; align-items: center; gap: 2px; min-height: 48px; padding: 6px 10px 6px 14px; }
-#list .subscription-model { flex-wrap: wrap; row-gap: 6px; }
-.subscription-model-header { flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.subscription-model-header > .grow { flex-basis: 100%; }
+#list li { flex-direction: column; align-items: stretch; gap: 6px; padding-block: 10px; }
+.model-header, .model-controls { display: flex; align-items: center; gap: 6px 8px; }
+.model-controls { flex-wrap: wrap; }
+.model-actions { display: flex; margin-left: auto; }
 .subscription-speed { display: flex; align-items: center; gap: 6px; }
 .subscription-speed .check { font-size: 12px; white-space: nowrap; }
 #list .name, #siwcAccounts .name, #googleAccounts .name { font-weight: 500; }
@@ -94,15 +95,15 @@ button.danger { color: var(--danger); }
 .current { font-size: 11px; color: var(--muted); margin-right: 6px; }
 .account-feedback { font-size: 12px; }
 .account-feedback:not(:empty) { margin-top: 3px; }
-#list .context { display: flex; align-items: center; gap: 4px; margin-right: 6px; font-size: 11px; color: var(--muted); }
+#list .context { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 11px; color: var(--muted); }
 #list .context input { width: 56px; height: 22px; padding: 0 6px; text-align: right; }
-#list .wire { font: inherit; font-size: 11px; color: var(--muted); height: 22px; margin-right: 6px; padding: 0 4px; border: 0; border-radius: 6px; background: var(--field); outline: none; }
-#list .wire:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
-#list .efforts { position: relative; margin-right: 8px; font-size: 11px; }
+#list .choice { font: inherit; font-size: 11px; color: var(--muted); height: 22px; padding: 0 4px; border: 0; border-radius: 6px; background: var(--field); outline: none; }
+#list .choice:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+#list .efforts { position: relative; font-size: 11px; }
 #list .efforts summary { list-style: none; cursor: default; white-space: nowrap; height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; color: var(--muted); background: var(--field); }
 #list .efforts summary::-webkit-details-marker { display: none; }
 #list .efforts summary:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
-#list .efforts > div { position: absolute; z-index: 1; top: 26px; right: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 .5px var(--control-line), 0 6px 20px rgba(0, 0, 0, .18); }
+#list .efforts > div { position: absolute; z-index: 1; top: 26px; left: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 .5px var(--control-line), 0 6px 20px rgba(0, 0, 0, .18); }
 #list .efforts button { justify-self: start; padding: 0; }
 #list:not(:empty) + #empty { display: none; }
 #siwcEmpty[hidden], #googleEmpty[hidden] { display: none; }

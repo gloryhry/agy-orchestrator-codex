@@ -74,22 +74,78 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
 });
 
-test('reclaims retired placeholders while preserving live assignments under capacity pressure', context => {
+test('keeps Orchestrator-only models out of the group the conversation picker shows', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
-  const retired = Array.from({ length: 450 }, (_, i) => ['retired-' + i, 1200 + i]);
-  fs.writeFileSync(file, JSON.stringify(Object.fromEntries([...retired, ['still-active', 1650]])));
+  const listed = { id: CONNECTION_ID, model: 'plain', baseUrl: 'https://api.example.test/v1' };
+  const hidden = { ...listed, id: 'b'.repeat(36), model: 'worker', orchestratorOnly: true };
+  const { catalogue, variants } = injectCatalogue(officialCatalogue(), [listed, hidden], new SlotTable(file));
+  const [listedId] = variantsFor(listed).map(variant => variant.id);
+  const [hiddenId] = variantsFor(hidden).map(variant => variant.id);
+  assert.deepEqual(catalogue.agentModelSorts[0].groups, [
+    { modelIds: ['gemini-4-neon-low', listedId] }, { modelIds: [hiddenId] },
+  ]);
+  assert.ok(catalogue.models[hiddenId]);
+  assert.ok(variants.has(hiddenId));
+});
+
+test('never reuses a retired Lab placeholder for a new subscription speed or effort', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const nextCatalogue = new SlotTable(file);
+  const standard = {
+    id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['low', 'high'],
+  };
+  const lowId = GROUP + '-low';
+  const saved = injectCatalogue(officialCatalogue(), [standard], new SlotTable(file)).catalogue.models[lowId].model;
+  // The native Orchestrator remembers this numeric value, even after the Low option is hidden.
+  const fast = { ...standard, fastMode: true, ultraFastMode: true, effortOverride: ['high'] };
+  const hidden = injectCatalogue(officialCatalogue(), [fast], nextCatalogue).catalogue.models;
+  assert.ok(hidden[GROUP + '-fast-high']);
+  assert.ok(hidden[GROUP + '-ultrafast-high']);
+  assert.equal(Object.values(hidden).some(model => model.model === saved), false);
+
+  const restored = injectCatalogue(officialCatalogue(), [
+    { ...fast, effortOverride: ['low', 'high'] },
+  ], new SlotTable(file)).catalogue.models;
+  assert.equal(restored[lowId].model, saved);
+  assert.equal(restored[GROUP + '-fast-high'].model, hidden[GROUP + '-fast-high'].model);
+});
+
+test('never offers a placeholder that an earlier official catalogue reserved', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const connection = { id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['low'] };
+  const lowId = GROUP + '-low';
+  fs.writeFileSync(file, JSON.stringify({ [lowId]: 1200 }));
+  const official = officialCatalogue();
+  official.models['gemini-new'] = { model: 'MODEL_PLACEHOLDER_M1201' };
+  assert.deepEqual(injectCatalogue(official, [], new SlotTable(file)).catalogue, official);
+  const occupied = injectCatalogue(official, [connection], new SlotTable(file)).catalogue.models;
+  assert.equal(occupied['gemini-4-neon-low'].model, 'MODEL_PLACEHOLDER_M1200');
+  assert.equal(occupied[lowId].model, 'MODEL_PLACEHOLDER_M1202');
+
+  const released = injectCatalogue({}, [
+    { ...connection, fastMode: true },
+  ], new SlotTable(file)).catalogue.models;
+  assert.equal(released[lowId].model, 'MODEL_PLACEHOLDER_M1202');
+  assert.equal(released[GROUP + '-fast-low'].model, 'MODEL_PLACEHOLDER_M1203');
+});
+
+test('keeps legacy bindings when no new placeholders remain', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const retired = Array.from({ length: 450 }, (_, i) => ['agy-ext-retired' + i, 1200 + i]);
+  const active = 'agy-ext-still';
+  const legacy = Object.fromEntries([...retired, [active, 1650]]);
+  fs.writeFileSync(file, JSON.stringify(legacy));
   const table = new SlotTable(file);
-  const expected = { 'new-effort': 1201, 'still-active': 1650 };
-  assert.deepEqual(table.assign(['new-effort', 'still-active'], [1200]), expected);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
-  const limited = { 'still-active': 1650 };
-  assert.deepEqual(table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), limited);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), limited);
-  assert.deepEqual(table.assign(Object.keys(expected), [1200]), expected);
+  assert.deepEqual(table.assign(['agy-ext-new-high', active], [1200]), { [active]: 1650 });
 
   const original = officialCatalogue();
   assert.deepEqual(injectCatalogue(original, [], new SlotTable(file)).catalogue, original);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), {});
+  const { officialSlots, ...bindings } = JSON.parse(fs.readFileSync(file));
+  assert.deepEqual(bindings, legacy);
+  assert.deepEqual(officialSlots, [1200]);
+  assert.deepEqual(new SlotTable(file).assign([retired[1][0], active], []), {
+    [retired[1][0]]: 1201, [active]: 1650,
+  });
 });
 
 test('publishes only assigned Standard and Fast variants when placeholders run out', context => {
@@ -145,7 +201,9 @@ test('keeps signatures scoped to the call history, connection and session', cont
   store.track(scope, history);
   assert.equal(history[1].parts[0].thoughtSignature, 'first-state');
   assert.equal(history[3].parts[0].thoughtSignature, 'second-state');
-  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Read this file twice|sample/);
+  for (const saved of fs.readdirSync(path.dirname(file))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(path.dirname(file), saved), 'utf8'), /Read this file twice|sample/);
+  }
 
   for (const other of [{ ...scope, sessionId: 'other' }, { ...scope, connectionId: 'other' },
     { connectionId: scope.connectionId }]) {
@@ -285,6 +343,8 @@ test('reports upstream HTTP and partial-stream errors in the same Cloud Code gen
   const { statuses, recentCalls } = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
   assert.deepEqual(statuses, { 200: 1, 400: 1 });
   assert.deepEqual(recentCalls.map(call => call.failed), [true, true]);
+  assert.deepEqual(recentCalls.map(call => [call.postAttempts, call.usageReports, call.promptTokens]),
+    [[1, 0, undefined], [1, 0, undefined]]);
 });
 
 test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
@@ -305,9 +365,10 @@ test('preserves the ChatGPT subscription error and its upstream request ID', asy
     /ChatGPT 订阅共享额度已达上限.*HTTP 429.*request_id=req-subscription.*Shared usage reached its limit/);
 });
 
-test('does not expose unrelated fields from a failed Responses event', async context => {
+test('retains reported usage and keeps private output out of errors for failed Responses events', async context => {
   const { proxy, connections } = await nativeFixture(context, [{ events: [
-    { type: 'response.failed', response: { status: 'failed', output: [{ text: 'private-output' }] } },
+    { type: 'response.failed', response: { status: 'failed', output: [{ text: 'private-output' }],
+      usage: { input_tokens: 125, output_tokens: 18, output_tokens_details: { reasoning_tokens: 12 } } } },
   ] }]);
   connections[0].wireApi = 'responses';
   const response = await generation(proxy, {
@@ -318,6 +379,14 @@ test('does not expose unrelated fields from a failed Responses event', async con
   const { error } = await response.json();
   assert.match(error.message, /reported a response error.*HTTP 200/);
   assert.doesNotMatch(error.message, /private-output|"response"/);
+  const [row] = proxy.inventory.snapshot();
+  const [call] = row.recentCalls;
+  assert.equal(call.failed, true);
+  assert.deepEqual([call.usageReports, call.promptTokens, call.outputTokens, call.reasoningTokens], [1, 125, 18, 12]);
+  assert.equal(call.cachedTokens, undefined);
+  assert.equal(row.cache.hitRate, null);
+  assert.equal(call.unreportedPromptTokens, 125);
+  assert.doesNotMatch(JSON.stringify(row), /private-output/);
 });
 
 test('rejects a cached external model locally after its effort or connection is removed', async context => {
@@ -621,9 +690,12 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
     { events: [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }] },
     { events: [{ choices: [{ index: 0, delta: { content: '先退出。' } }] },
       { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_x', function: { name: 'exit_plan_mode', arguments: '{}' } }] } }] },
-      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
+      { choices: [], usage: { prompt_tokens: 90 } },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 100, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 80 } } }] },
     { events: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_r', function: { name: 'read_file', arguments: '{}' } }] } }] },
-      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 120, completion_tokens: 5 } }] },
   ], false, new PromptStability());
   const tool = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
   const system = text => ({ role: 'user', parts: [{ text: `You are AGY.\n\nUse tools.\n\n${text}\n\nCite files.\n\nBe brief.` }] });
@@ -655,7 +727,52 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   assert.equal(parts.find(part => part.text)?.text, '先退出。');
   await proxy.close();
   const row = proxy.inventory.snapshot().find(item => item.path === '/agy-lab-external/v1internal:streamGenerateContent');
-  assert.equal(row.recentCalls.at(-1).unofferedCalls, 1);
+  const call = row.recentCalls.at(-1);
+  assert.equal(call.unofferedCalls, 1);
+  assert.deepEqual([call.generations, call.postAttempts, call.usageReports], [2, 2, 2]);
+  assert.deepEqual([call.promptTokens, call.cachedTokens, call.outputTokens], [220, 80, 12]);
+  assert.equal(call.unreportedPromptTokens, 120);
+  assert.deepEqual(row.cache, { promptTokens: 220, cachedTokens: 80, unreportedPromptTokens: 120, hitRate: 0.8 });
+});
+
+test('stops subscription tool correction after one follow-up and accounts for both generations', async context => {
+  const { proxy } = await nativeFixture(context, [], true, new PromptStability());
+  const fetchNormally = globalThis.fetch;
+  const payloads = [];
+  context.mock.method(globalThis, 'fetch', (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+    const sequence = payloads.push(JSON.parse(options.body));
+    return Response.json({
+      status: 'completed', output: [
+        { type: 'function_call', call_id: 'call_bad_' + sequence, name: 'write_file', arguments: '{}' },
+      ],
+      usage: { input_tokens: sequence * 100, input_tokens_details: { cached_tokens: sequence * 80, cache_write_tokens: 1 },
+        output_tokens: 7, output_tokens_details: { reasoning_tokens: 3 } },
+    });
+  });
+  const model = GROUP + '-medium';
+  const response = await generation(proxy, { model, request: {
+    sessionId: 'planning', contents: [{ role: 'user', parts: [{ text: 'Make a plan.' }] }],
+    tools: [{ functionDeclarations: [{ name: 'exit_plan_mode' }, { name: 'write_file' }] }],
+    toolConfig: { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['exit_plan_mode'] } },
+  } });
+  const body = await response.text();
+  assert.match(body, /已停止自动续写/);
+  assert.doesNotMatch(body, /"functionCall"/);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[1].tools, payloads[0].tools);
+  assert.deepEqual(payloads[1].input.slice(0, payloads[0].input.length), payloads[0].input);
+  assert.equal(payloads[1].input.at(-1).type, 'function_call_output');
+  const [row] = proxy.inventory.snapshot();
+  const [call] = row.recentCalls;
+  assert.equal(call.model, model);
+  assert.equal(call.providerModel, 'gpt-5.4');
+  assert.equal(call.reasoningEffort, 'medium');
+  assert.ok(Date.parse(call.at));
+  assert.equal(call.failed, true);
+  assert.deepEqual([call.generations, call.postAttempts, call.usageReports, call.unofferedCalls], [2, 2, 2, 2]);
+  assert.deepEqual([call.promptTokens, call.cachedTokens, call.cacheWriteTokens, call.outputTokens, call.reasoningTokens],
+    [300, 240, 2, 14, 6]);
 });
 
 for (const wireApi of ['chat', 'responses']) {
@@ -728,7 +845,10 @@ for (const wireApi of ['chat', 'responses']) {
 test('SIWC Option A stabilizes plan prefixes and screens calls without losing host updates', async context => {
   const stability = new PromptStability();
   const declaration = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
-  stability.stableTools(CONNECTION_ID, ['read_file', 'enter_plan_mode', 'exit_plan_mode'].map(declaration));
+  // Both modes must have been learned by this conversation, not a shared connection seed.
+  stability.sessionToolsFor(CONNECTION_ID,
+    stability.sessionFor(CONNECTION_ID, 'subscription-stable-session', true),
+    ['read_file', 'enter_plan_mode', 'exit_plan_mode'].map(declaration), Date.now(), true);
   const { proxy } = await nativeFixture(context, [], true, stability);
   const fetchNormally = globalThis.fetch;
   const sent = [];
@@ -823,29 +943,27 @@ test('tool-less route requests still retain the system and baseline availability
   assert.equal(provider[1].payload.tools, undefined);
 });
 
-test('signature LRU retains active early call states under capacity pressure', context => {
-  const file = path.join(temporaryDirectory(context), 'lru-signatures.json');
+test('desktop signatures retain early call states beyond the former cache capacity', context => {
+  const file = path.join(temporaryDirectory(context), 'persistent-signatures.json');
   const store = new SignatureStore(file);
   const scope = { connectionId: 'connection', sessionId: 'long-session' };
   const user = { role: 'user', parts: [{ text: 'Read file' }] };
   const first = { functionCall: { id: 'early-call', name: 'read_file', args: {} }, thoughtSignature: 'early-state' };
   store.track(scope, [user]).conceal([first]);
-  for (let i = 0; i < 19998; i++) store.entries.set(`inactive-${i}`, 'inactive-state');
-  assert.equal(store.entries.size, 20000);
+  store.track({ ...scope, sessionId: 'unrelated-session' }, [user]).conceal(
+    Array.from({ length: 10001 }, (_, i) => ({
+      functionCall: { id: `later-${i}`, name: 'read_file', args: { i } }, thoughtSignature: `later-state-${i}`,
+    })));
   const history = [user, { role: 'model', parts: [structuredClone(first)] }];
   store.track(scope, history);
   assert.equal(history[1].parts[0].thoughtSignature, 'early-state');
-  for (let i = 0; i < 10; i++) store.entries.set(`new-${i}`, 'new-state');
-  store.save();
-  assert.equal(store.entries.size, 20000);
-  assert.equal(store.entries.has('inactive-0'), false);
   const resumed = new SignatureStore(file);
   const restored = [user, { role: 'model', parts: [first] }];
   resumed.track(scope, restored);
   assert.equal(restored[1].parts[0].thoughtSignature, 'early-state');
 });
 
-test('CLI reasoning references refresh activity even when served from memory', context => {
+test('CLI reasoning references refresh activity when read from disk', context => {
   const directory = temporaryDirectory(context);
   const store = new SignatureStore(undefined, { cliDirectory: directory });
   const part = { functionCall: { id: 'call', name: 'read_file', args: {} }, thoughtSignature: 'private-state' };
@@ -858,28 +976,24 @@ test('CLI reasoning references refresh activity even when served from memory', c
 });
 
 
-test('locked signature writes preserve history-read LRU activity across shared reloads', async context => {
+test('locked signature writes preserve early history across shared reloads', async context => {
   const { withCliLock } = require('../lab/cli-lock.cjs');
-  const file = path.join(temporaryDirectory(context), 'shared-lru.json');
+  const file = path.join(temporaryDirectory(context), 'shared-signatures.json');
   const scope = { connectionId: 'connection', sessionId: 'shared-session' };
   const user = { role: 'user', parts: [{ text: 'Read a file.' }] };
   const first = { functionCall: { id: 'early', name: 'read_file', args: {} }, thoughtSignature: 'early-state' };
-  const seed = new SignatureStore(file);
-  seed.track(scope, [user]).conceal([first]);
-  for (let i = 0; i < 19998; i++) seed.entries.set(`inactive-${i}`, 'inactive-state');
-  seed.save();
+  const seed = new SignatureStore(file, { withLock: withCliLock });
+  await (await seed.track(scope, [user])).conceal([first]);
   const store = new SignatureStore(file, { withLock: withCliLock });
   const history = [user, { role: 'model', parts: [structuredClone(first)] },
     { role: 'user', parts: [{ functionResponse: { name: 'read_file', response: 'ready' } }] }];
-  const tracked = store.track(scope, history);
+  const tracked = await store.track(scope, history);
   assert.equal(history[1].parts[0].thoughtSignature, 'early-state');
   await tracked.conceal([{
     functionCall: { id: 'new', name: 'read_file', args: { next: true } }, thoughtSignature: 'new-state',
   }]);
-  const resumed = new SignatureStore(file);
-  assert.equal(resumed.entries.size, 20000);
-  assert.equal(resumed.entries.has('inactive-0'), false);
+  const resumed = new SignatureStore(file, { withLock: withCliLock });
   const original = [user, { role: 'model', parts: [first] }];
-  resumed.track(scope, original);
+  await resumed.track(scope, original);
   assert.equal(original[1].parts[0].thoughtSignature, 'early-state');
 });

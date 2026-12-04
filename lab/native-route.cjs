@@ -10,9 +10,7 @@ const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { siwcRequestTier } = require('./siwc.cjs');
-
-// How often one generation may continue after calls to tools AGY did not offer.
-const MAX_CONTINUATIONS = 2;
+const { cacheSample } = require('./provider-usage.cjs');
 
 function errorBody(status, message) {
   return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
@@ -30,10 +28,61 @@ function cacheKeyFor(connection, sessionId) {
     : `agy-lab-${digest(connection.id, connection.model)}`;
 }
 
-// Sends a stable tool list and system prompt, pinning plan-mode switches in history and
-// stating other small changes after the history. The official OpenAI Responses API limits
-// callable tools with `allowed_tools`; subscriptions and compatible providers use Option A
-// (availability instructions plus local screening of unoffered calls).
+function addReportedUsage(result, usage) {
+  if (!usage) return;
+  result.usageReports++;
+  const totals = result.usage ??= {};
+  for (const [field, value] of Object.entries(usage)) {
+    if (Number.isFinite(value)) totals[field] = (totals[field] ?? 0) + value;
+  }
+  const sample = cacheSample(usage);
+  if (sample) {
+    result.cacheUsage.promptTokens += sample.promptTokens;
+    result.cacheUsage.cachedTokens += sample.cachedTokens;
+  }
+}
+
+async function generateWithOfferedTools(generate, options, offered, forward, result) {
+  // Each correction replays the conversation and can consume subscription quota.
+  const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
+  let request = options.request;
+  for (;;) {
+    options.signal.throwIfAborted();
+    const reply = screenReply(offered);
+    let usage, cacheWriteTokens;
+    result.generations++;
+    try {
+      const outcome = await generate({
+        ...options, request,
+        onPost: () => { result.postAttempts++; },
+        onUsage: (report, written) => {
+          usage = report;
+          cacheWriteTokens = written;
+        },
+        onChunk: async chunk => {
+          const screened = reply.screen(chunk);
+          if (screened) await forward(screened);
+        },
+      });
+      if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
+    } finally {
+      // Stream usage is cumulative within a generation; count its last report once.
+      addReportedUsage(result, usage);
+      if (Number.isFinite(cacheWriteTokens)) {
+        result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
+      }
+    }
+    if (!reply.rejected.length) return;
+    result.unofferedCalls = (result.unofferedCalls || 0) + reply.rejected.length;
+    if (result.generations >= maxGenerations) throw new Error('模型多次调用本轮未提供的工具，已停止自动续写。');
+    request = reply.continued(request);
+  }
+}
+
+// Sends a stable tool list and system prompt, stating changes after the history. The official
+// OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
+// told which tools are unavailable, and `offered` lets the route screen calls to them.
+// The subscription uses the local tool check during plan-mode workflows.
 async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
   const key = cacheKeyFor(connection, sessionId);
   const session = sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}` : undefined;
@@ -46,6 +95,8 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
     sessionId,
     describeUnavailable: !serverLimitsTools,
     keepToolsWhenEmpty: serverLimitsTools,
+    normalizeToolJson: subscription,
+    isolateTools: subscription,
   });
   if (stable.request === request && !stable.allowedTools && !stable.systemUpdate && !stable.historyUpdates?.length) {
     return plain;
@@ -92,7 +143,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
     let signatureContext, prepared;
     try {
-      signatureContext = signatures.track({
+      signatureContext = await signatures.track({
         connectionId: connection.id, sessionId: original.sessionId, cliReferences: geminiRest,
       }, original.contents);
       prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
@@ -105,6 +156,8 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     const result = {
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
+      providerModel: connection.model,
+      reasoningEffort: variant.effort,
       requestType: envelope.requestType,
       // User messages that carry text, which maps each call to the user turn it serves.
       userTurns: (request.contents || []).filter(content => content.role === 'user' &&
@@ -112,10 +165,10 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       shape: prefixShape(request),
       systemUpdate: Boolean(cache.systemUpdate || cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
       requestedServiceTier: siwcRequestTier(variant.serviceTier),
-      usage: undefined,
+      generations: 0, postAttempts: 0, usageReports: 0,
+      cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
     async function forward(chunk) {
-      if (chunk.usageMetadata) result.usage = chunk.usageMetadata;
       for (const candidate of chunk.candidates || []) {
         const parts = candidate.content?.parts || [];
         await signatureContext.conceal(parts);
@@ -134,34 +187,26 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       }
     }
     try {
-      let current = request;
-      for (let continuations = 0; ; continuations++) {
-        const reply = screenReply(offered);
-        const outcome = await generate({
-          connection, request: current, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
-          signal: controller.signal, cache,
-          onChunk: async chunk => {
-            const screened = reply.screen(chunk);
-            if (screened) await forward(screened);
-          },
-        });
-        result.cacheWriteTokens = outcome?.cacheWriteTokens;
-        result.serviceTier = outcome?.serviceTier;
-        if (!reply.rejected.length) break;
-        if (continuations === MAX_CONTINUATIONS) throw new Error('模型多次调用本轮未提供的工具');
-        result.unofferedCalls = (result.unofferedCalls || 0) + reply.rejected.length;
-        current = reply.continued(current);
-      }
+      await generateWithOfferedTools(generate, {
+        connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
+        signal: controller.signal, cache,
+      }, offered, forward, result);
       response.end();
     } catch (error) {
-      if (controller.signal.aborted) return result;
+      if (controller.signal.aborted) {
+        result.cancelled = true;
+        return result;
+      }
       result.failed = true;
       const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
       // A non-retryable status keeps the language server from repeating a billed request.
       if (!response.headersSent) writeError(response, 400, message);
-      else if (geminiRest) response.destroy(error);
-      // The Cloud Code receiver reads JSON error blocks separately from SSE data fields.
-      else response.end(errorBody(400, message) + '\r\n\r\n');
+      else {
+        // Gemini REST reads an SSE data error; resetting the socket makes the CLI resend the POST.
+        // Cloud Code reads its JSON error block outside the SSE data field.
+        const prefix = geminiRest ? 'data: ' : '';
+        response.end(prefix + errorBody(400, message) + '\r\n\r\n');
+      }
     }
     return result;
   }

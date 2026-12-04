@@ -17,6 +17,28 @@ function sameDeclaration(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function updateTools(catalog, declarations, now, persistSeen = false) {
+  let changed = false;
+  for (const declaration of declarations) {
+    const entry = catalog.find(item => item.declaration.name === declaration.name);
+    if (!entry) {
+      catalog.push({ declaration, seenAt: now });
+      changed = true;
+      continue;
+    }
+    // Shared catalogues are reloaded on each call. Renew active tools before another
+    // terminal expires them, even if their definition has not changed.
+    if (persistSeen && now - entry.seenAt >= TOOL_SEEN_WRITE_INTERVAL) changed = true;
+    if (!isDeepStrictEqual(entry.declaration, declaration)) {
+      entry.declaration = declaration;
+      changed = true;
+    }
+    entry.seenAt = now;
+  }
+  const entries = catalog.filter(item => now - item.seenAt <= TOOL_TTL_MS);
+  return { entries, changed: changed || entries.length !== catalog.length };
+}
+
 class PromptStability {
   constructor(file, withLock, { sessionsFile } = {}) {
     this.file = file;
@@ -38,35 +60,20 @@ class PromptStability {
 
   // Returns the connection seed catalogue, in first-seen order.
   stableTools(connectionId, declarations, now = Date.now()) {
-    const catalog = (this.catalogs[connectionId] ||= []);
-    let changed = false;
-    for (const declaration of declarations) {
-      const entry = catalog.find(item => item.declaration.name === declaration.name);
-      if (!entry) {
-        catalog.push({ declaration, seenAt: now });
-        changed = true;
-      } else {
-        // Renew active shared tools at least daily so another terminal won't expire them.
-        if (this.withLock && now - entry.seenAt >= TOOL_SEEN_WRITE_INTERVAL) changed = true;
-        if (!isDeepStrictEqual(entry.declaration, declaration)) {
-          entry.declaration = declaration;
-          changed = true;
-        }
-        entry.seenAt = now;
-      }
-    }
-    const kept = catalog.filter(item => now - item.seenAt <= TOOL_TTL_MS);
-    if (kept.length !== catalog.length) changed = true;
-    this.catalogs[connectionId] = kept;
+    const { entries, changed } = updateTools(this.catalogs[connectionId] || [], declarations, now, this.withLock);
+    this.catalogs[connectionId] = entries;
     if (changed) this.save();
-    return kept.map(item => item.declaration);
+    return entries.map(item => item.declaration);
   }
 
-  sessionToolsFor(connectionId, session, offered, now = Date.now()) {
-    const seed = this.stableTools(connectionId, offered, now);
+  sessionToolsFor(connectionId, session, offered, now = Date.now(), isolateTools = false) {
+    // Subscription tool schemas belong to this conversation, never to the connection seed.
+    const seed = isolateTools ? offered : this.stableTools(connectionId, offered, now);
     if (!session) return seed;
-    if (!Array.isArray(session.sessionTools)) session.sessionTools = structuredClone(seed);
-    else {
+    if (!Array.isArray(session.sessionTools) || Boolean(session.toolsIsolated) !== isolateTools) {
+      session.sessionTools = structuredClone(seed);
+      session.toolsIsolated = isolateTools;
+    } else {
       for (const declaration of offered) {
         const index = session.sessionTools.findIndex(tool => tool.name === declaration.name);
         if (index < 0) session.sessionTools.push(structuredClone(declaration));
@@ -96,6 +103,7 @@ class PromptStability {
 
   applyRequest(connectionId, request, {
     describeUnavailable = false, keepToolsWhenEmpty = true, planOnly = false, sessionId = request.sessionId,
+    normalizeToolJson = planOnly, isolateTools = planOnly,
   } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
@@ -116,11 +124,12 @@ class PromptStability {
     // Auxiliary generations can share an executor's session ID and omit both mode tools.
     const session = this.sessionFor(connectionId, sessionId, planTools);
     const useTools = offered.length > 0 || keepToolsWhenEmpty;
-    const tools = useTools ? this.sessionToolsFor(connectionId, session, offered) : [];
+    const tools = useTools ? this.sessionToolsFor(connectionId, session, offered, Date.now(), isolateTools) : [];
     const allowed = new Set(allowedTools);
     const unavailable = describeUnavailable && useTools && tools.length
       ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
-    const stable = prepareInstructions(session, request, planTools, unavailable, {
+    const stable = prepareInstructions(session, request, {
+      planTools, unavailable, normalizeToolJson,
       retainToolNote: describeUnavailable && !useTools,
     });
     if (session) {

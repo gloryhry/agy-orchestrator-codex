@@ -31,11 +31,12 @@ function write(rows) {
 }
 
 function publicRow(row) {
-  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi } = row;
+  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly } = row;
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(wireApi ? { wireApi } : {}),
+    ...(orchestratorOnly ? { orchestratorOnly } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
     ...(effortOverride ? { effortOverride } : {}),
   };
@@ -107,6 +108,19 @@ function setWireApi(id, value) {
   if (!wireApiChoosable(row)) throw new Error('该连接的接口格式不可更改。');
   if (value === 'responses') row.wireApi = value;
   else delete row.wireApi;
+  write(rows);
+  return publicRow(row);
+}
+
+// Offers a model as an Orchestrator role only, without listing it in the conversation picker.
+// The catalogue picks it up on restart.
+function setOrchestratorOnly(id, enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('模型显示位置无效。');
+  const rows = records();
+  const row = rows.find(item => item.id === id);
+  if (!row) throw new Error('该连接已移除。');
+  if (enabled) row.orchestratorOnly = true;
+  else delete row.orchestratorOnly;
   write(rows);
   return publicRow(row);
 }
@@ -188,6 +202,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
-  setReasoningEfforts, setWireApi, setSubscriptionSpeed,
+  setReasoningEfforts, setWireApi, setOrchestratorOnly, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels,
 };

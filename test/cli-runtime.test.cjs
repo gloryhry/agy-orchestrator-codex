@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { text: streamText } = require('node:stream/consumers');
 const { promisify } = require('node:util');
 const test = require('node:test');
 const { gzipSync } = require('node:zlib');
@@ -322,6 +323,28 @@ for (const mode of ['google', 'local']) {
   test(`${mode} CLI processes merge tools and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
 }
 
+test('concurrent Google CLI catalogues keep separate model numbers across terminals', async t => {
+  const state = stateDirectory(t);
+  const origin = await serve((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ models: {}, groupedModels: {}, agentModelSorts: [] }));
+  });
+  t.after(() => origin.close());
+  const clients = await Promise.all(['first', 'second'].map(id => separateRuntime(t, state, {
+    id, model: 'fixture-' + id, baseUrl: origin.url + '/v1', effortOverride: [],
+  }, 'google')));
+  async function modelNumber(client, id) {
+    const response = await fetch(client.url + '/v1internal:fetchAvailableModels', { method: 'POST' });
+    const { models } = await response.json();
+    return models['agy-ext-' + id].model;
+  }
+  const [first, second] = await Promise.all([modelNumber(clients[0], 'first'), modelNumber(clients[1], 'second')]);
+  assert.notEqual(first, second);
+  assert.equal(await modelNumber(clients[0], 'first'), first);
+  assert.equal(await modelNumber(clients[1], 'second'), second);
+  await Promise.all(clients.map(client => client.close()));
+});
+
 test('local CLI inventory tracks completed, failed and interrupted requests without saving payloads', async t => {
   const state = stateDirectory(t);
   const directory = path.join(state, 'request-inventories');
@@ -383,8 +406,13 @@ test('local CLI inventory tracks completed, failed and interrupted requests with
   assert.equal(stream.status, 200);
   const reader = stream.body.getReader();
   assert.match(Buffer.from((await reader.read()).value).toString(), /hello/);
+  reader.releaseLock();
   failStream();
-  await assert.rejects(reader.read());
+  const errorFrame = (await streamText(stream.body)).trim();
+  assert.match(errorFrame, /^data: /);
+  const failure = JSON.parse(errorFrame.slice(6)).error;
+  assert.equal(failure.code, 400);
+  assert.equal(failure.status, 'FAILED_PRECONDITION');
 
   const interrupted = await send();
   assert.equal(interrupted.status, 200);

@@ -36,10 +36,20 @@ function bundledServer() {
   return linuxServer().path;
 }
 
-function forwardEnv(env) {
+function forwardEnv(env, proxyEnv) {
   const key = Object.keys(env).find(name => name.toLowerCase() === 'wslenv') || 'WSLENV';
-  const entries = (env[key] || '').split(':').filter(Boolean);
+  let entries = (env[key] || '').split(':').filter(Boolean);
   if (!entries.includes(FORWARDED_AUTH_APP)) entries.push(FORWARDED_AUTH_APP);
+  if (proxyEnv) {
+    // Windows env names ignore case. WSLENV must pass this process's URL verbatim,
+    // including its session credential, only from Windows to the selected distro.
+    for (const name of Object.keys(env)) {
+      if (name !== 'HTTP_PROXY' && name.toUpperCase() === 'HTTP_PROXY') delete env[name];
+    }
+    env.HTTP_PROXY = proxyEnv;
+    entries = entries.filter(entry => entry.split('/', 1)[0].toUpperCase() !== 'HTTP_PROXY');
+    entries.push('HTTP_PROXY/u');
+  }
   env[key] = entries.join(':');
 }
 
@@ -57,7 +67,7 @@ async function proxyReachable({ distro, proxyUrl, expectProbe, execFile, wslExe 
   return reachable;
 }
 
-function warnUnreachable() {
+function warnUnreachable(reason) {
   if (warnedUnreachable) return;
   if (!require('./connections.cjs').listConnections().length) return;
   warnedUnreachable = true;
@@ -65,12 +75,12 @@ function warnUnreachable() {
     type: 'warning',
     title: '第三方模型在 WSL 中不可用',
     message: 'WSL 里的语言服务连不到 Windows 上的 Lab 模型代理，本次只能使用 Google 官方模型。',
-    detail: '开启 WSL 镜像网络后即可使用：在 %UserProfile%\\.wslconfig 的 [wsl2] 下加入 networkingMode=mirrored，执行 wsl --shutdown，然后重新打开 Lab。',
+    detail: reason || 'Windows 11 22H2 及以上可启用 WSL 镜像网络。Windows 10 请安装带 WSL 支持的桌面包。',
     buttons: ['知道了'],
   });
 }
 
-async function prepareServer(distro, proxyEndpoint, officialEndpoint) {
+async function prepareServer(distro, proxyEndpoint, officialEndpoint, nat) {
   active = true;
   const wsl = require('../wsl');
   const home = await wsl.getDistroHome(distro);
@@ -83,6 +93,7 @@ async function prepareServer(distro, proxyEndpoint, officialEndpoint) {
   } catch (error) {
     console.error('[agy-lab] could not share rules and Skills in WSL: ' + error.message);
   }
+  await require('./wsl-history.cjs').startWslHistory({ wslExe: wsl.WSL_EXE, distro });
   const reachable = await proxyReachable({
     distro,
     proxyUrl: proxyEndpoint,
@@ -90,11 +101,22 @@ async function prepareServer(distro, proxyEndpoint, officialEndpoint) {
     execFile: execFileAsync,
     wslExe: wsl.WSL_EXE,
   });
-  if (!reachable) warnUnreachable();
-  return {
-    geminiDir: `${home}/.agy-lab/gemini`,
-    cloudEndpoint: reachable ? proxyEndpoint : officialEndpoint,
-  };
+  const geminiDir = `${home}/.agy-lab/gemini`;
+  if (reachable) return { geminiDir, cloudEndpoint: proxyEndpoint };
+  if (nat) {
+    try {
+      const session = await require('./wsl-nat.cjs').startWslNat({
+        wslExe: wsl.WSL_EXE, distro, proxyEndpoint, hostBridgeUrl: nat.hostBridgeUrl,
+      });
+      return { geminiDir, ...session };
+    } catch (error) {
+      console.error('[agy-lab] WSL 桌面连接未启动：' + error.message);
+      warnUnreachable(error.message);
+    }
+  } else {
+    warnUnreachable();
+  }
+  return { geminiDir, cloudEndpoint: officialEndpoint };
 }
 
 module.exports = {

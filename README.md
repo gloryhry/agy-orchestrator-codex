@@ -69,7 +69,7 @@ python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 
 | 安装包 | 怎么选 |
 | --- | --- |
-| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 日常使用。原版与包内语言服务版本一致时，可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
+| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 WSL 2 或 SSH 时选用。原版与包内语言服务版本一致时，可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
 | [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
 | [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
 | [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 `agy 1.5.16`，可独立于桌面版安装。 |
@@ -145,7 +145,7 @@ Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）�
 
 1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 账号与模型连接…**。在 Windows 上，这些入口位于系统托盘菜单。Linux 可从应用菜单或托盘打开，也可在应用启动器中右键点击 **Antigravity Lab → 账号与模型连接…**。
 2. 选择连接方式：
-   - **API Key**：输入 OpenAI 兼容服务的接口根地址和 Key，点 **获取模型**。接口地址需使用 HTTPS；未加密的 HTTP 仅接受本机和内网地址（`10.x`、`172.16–31.x`、`192.168.x`、`169.254.x`、IPv6 的 `fc00::/7` 与 `fe80::/10`，以及不带点的主机名和 `.local`、`.internal`、`.home.arpa` 域名），此时 Key 和对话在内网中明文传输。已有连接可从列表复用凭据。同一服务的目录可能包括不支持聊天的模型，可用 **测试工具** 检查工具调用兼容性。连接默认使用 Chat Completions（`/chat/completions`），服务商支持时可在列表中把接口格式切到 Responses（`/responses`），下一次请求生效；官方 OpenAI 和 ChatGPT 订阅由 Lab 自动选择，不提供此选项。
+   - **API Key**：输入 OpenAI 兼容服务的接口根地址和 Key，点 **获取模型**。接口地址需使用 HTTPS；未加密的 HTTP 仅接受本机和内网地址（`10.x`、`172.16–31.x`、`192.168.x`、`169.254.x`、IPv6 的 `fc00::/7` 与 `fe80::/10`，以及不带点的主机名和 `.local`、`.internal`、`.home.arpa` 域名），此时 Key 和对话在内网中明文传输。已有连接可从列表复用凭据。同一服务的目录可能包括不支持聊天的模型，可用 **测试工具** 检查工具调用兼容性。连接默认使用 Chat Completions（`/chat/completions`），服务商支持时可在列表中把接口格式切到 Responses（`/responses`），下一次请求生效；官方 OpenAI 和 ChatGPT 订阅由 Lab 自动选择，不提供此选项。每个模型还可设为 **仅编排**：只在 Orchestrator 的规划者和执行者中可选，不出现在对话的模型选择器里，重启 Lab 后生效。
    - **ChatGPT 订阅（实验性）**：点 **Sign in with ChatGPT**，在浏览器完成授权并允许订阅共享，再点 **获取订阅模型**。可用性取决于账号资格、授权和服务端支持；该连接使用订阅共享额度，达到上限后不会自动切到 API 计费。
 3. 选中模型并点 **添加所选模型**，然后重启 Lab。新增或删除连接都要重启才会更新模型列表。模型与推理档位会出现在原生模型选择器及 **Settings → Models → Orchestrator Settings** 的角色列表中。
 
@@ -155,15 +155,21 @@ Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）�
 
 在 **Orchestrator Settings** 里，当前账号可用的原生对话模型和已添加的 Lab 模型都可以选作主模型或执行模型。第三方模型也可以与官方模型在同一会话中交替使用。读写文件、运行命令和工具审批仍由 Antigravity 处理。
 
+Orchestrator 用数字保存角色选择。Lab 会为停用的模型档位保留原编号，也会避开已见过的官方编号。1200–1650 的编号用完时，新档位会显示「目录已满」。如果在旧版中曾删除连接、隐藏推理档位或调整加速选项，升级后请核对一次规划者和执行者的当前选择。
+
+在会话里点选具体规划者后，重新打开会话或重启 Lab 都会恢复这个选择。执行者跟随 **Orchestrator Settings**；新会话也从这里读取规划者。会话菜单里的 **Default** 会让两个角色都使用官方默认值。设置尚未加载或所选模型不可用时，Lab 会提示并暂停发送。
+
 ### 请求去向与诊断
 
 - 只有选中第三方模型的生成请求会转给对应服务。Lab 重建请求，不复制 Google 的请求头或项目元数据，但**会将生成所需的对话、代码片段及工具结果发给选定服务商**。Google 登录、额度和官方模型请求仍发往 Google；Lab 只在返回的模型目录中追加本地连接。
-- **规划模式与缓存**：在同一会话进出规划模式时，Lab 把新指令和工具限制留在切换发生的那一轮；两种模式的工具定义都已见过后，来回切换可复用此前的完整请求前缀（包括 ChatGPT 订阅）。API 和 ChatGPT 订阅都使用会话级系统提示基线与工具快照，其他会话新增工具或种子目录到期不再修改当前会话目录；历史被压缩或改写后，以宿主发来的历史为准。首轮已有的不可用工具说明直接固定在开头基线；规划模式外的小改动先在历史末尾说明，短历史连续两次相同后采纳，长历史延迟采纳（最多 20 次）。官方 OpenAI Responses 用 `allowed_tools` 限定可调用工具；ChatGPT 订阅和兼容服务采用方案 A：说明不可用工具并在本机拦截违规调用、回复错误后继续生成，不将其交给 Antigravity，不向订阅发送 `allowed_tools`。无工具请求仍稳定系统提示，但兼容接口不会凭空附加工具。
-- 第三方工具调用以占位签名写入会话，服务商推理状态由 Lab 在本机保留供续接使用；存储上限为 20,000 条，命中会续期，容量淘汰仍可能影响很旧的会话。Chat Completions 请求要求流式用量，缓存统计识别标准字段、DeepSeek 字段及兼容服务的 `cache_read_input_tokens` / `cache_creation_input_tokens` 等读写字段；服务未上报不能视为确定未命中。xAI 按会话发送 `x-grok-conv-id`。服务端缓存保留时间、账号切换和路由由服务商管理，稳定请求前缀不保证缓存命中。
+- **规划模式与缓存**：在同一会话进出规划模式时，Lab 把变更的指令和工具限制留在生效那一轮，两处变更之间未变的规则只发送一次；两种模式的工具定义都已见过后，来回切换可复用此前的请求前缀。API 和 ChatGPT 订阅使用会话级系统提示基线与工具快照，其他会话新增工具或种子目录到期不会修改当前会话目录。回退时复用仍与宿主历史一致的部分；压缩改写了历史起点时重新建立前缀。首轮已有的不可用工具说明固定在开头基线；规划模式外的小改动先在历史末尾说明，短历史连续两次相同后采纳，长历史延迟采纳（最多 20 次）。无工具请求仍稳定系统提示，但兼容接口不会凭空附加工具。
+- 官方 OpenAI Responses 用 `allowed_tools` 限定本轮工具；ChatGPT 订阅和兼容服务采用不可用工具说明与本机拦截，不把违规调用交给 Antigravity，也不向订阅发送 `allowed_tools`。订阅最多让模型纠正一次，再次违规即停止。
+- 第三方工具调用以占位签名写入会话，服务商推理状态在本机持久化保存供续接使用；桌面使用 SQLite，Google 模式 CLI 使用分文件索引，并兼容迁移原有签名记录，避免其他会话挤掉旧会话状态。Chat Completions 请求要求流式用量，缓存统计识别标准字段、DeepSeek 字段及兼容服务的 `cache_read_input_tokens` / `cache_creation_input_tokens` 等读写字段；服务未上报不能视为确定未命中。xAI 按会话发送 `x-grok-conv-id`。服务端缓存保留时间、账号切换和路由由服务商管理，稳定请求前缀不保证缓存命中。
 
-  > **提示**：第三方 API 做了基础的缓存优化，但尚未测试实际缓存命中情况。若缓存有问题，请提交 Issue 反馈，谢谢。
-- 如果外部请求在收到 HTTP 响应前因网络错误失败（如连接被重置、DNS 解析失败），最多重试 5 次（间隔 1、2、4、8、16 秒）；拒绝重定向等确定性错误不重试；收到错误状态、响应开始后失败或用户取消时不重试。最终错误会显示模型、服务商及可用的失败原因（如网络错误码），不会自动换用其他模型。
-- **显示云端请求清单**查看路径、状态码及请求结构统计；清单不记录请求头、令牌、对话正文或文件内容。分享清单前请先检查其中的模型名、工具名和其他环境信息。
+- 登录和获取订阅模型列表不会生成回答。手动点 **测试对话** 或测试速度档位会发起一次生成；**测试工具** 成功跑完会发起两次：先让模型调用工具，再让它读取工具结果。这些是设置窗口里的测试，独立于会话请求清单。
+- 如果启用了 **Best of N** 模型对比，只选一个订阅模型也会按设定的分支数分别运行。查看用量时应计入各个分支中的工具步骤。订阅接口不接受 `max_output_tokens`，因此也不能用宿主设置的单次输出上限推算订阅额度。[OpenAI 订阅接口限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+- ChatGPT 订阅只在明确未送达时自动重试，例如 DNS 查询失败、无法建立连接。请求发出后断线且送达状态不明时，Lab 会提示并停止重发。其他外部连接遇到响应前网络错误时仍最多重试 5 次（间隔 1、2、4、8、16 秒）。收到 HTTP 错误、响应中断或用户取消时均停止。
+- **显示云端请求清单**：一次用户对话可以触发多次模型调用。在第三方路径的 `recentCalls` 中，可按时间、模型和会话查看每一步。`generations` 是生成尝试数（含工具纠正），`postAttempts` 是 HTTP 发送尝试数，`usageReports` 是返回用量的生成次数。输出总数已经包含推理。缓存命中率只用服务端报告了缓存读数的输入计算；`unreportedPromptTokens` 是其余已知输入量，命中率为 `null` 表示没有可计算的样本。清单不记录请求头、令牌、对话正文或文件内容。分享前请检查其中的模型名、工具名和其他环境信息。
 - **导出错误信息…** 保存官方模型、ChatGPT 订阅和其他 API 的会话错误。默认选中当前会话，也可按会话 ID 选择其他会话或全部，保存为文本。报告保留实际取得的错误原因、状态码和请求编号，子代理错误归入主会话。本机只保留最近 7 天、最多 500 条已脱敏的失败记录，启动时和每小时清理。SSH 断开期间发生的错误，重连时可补查仍显示失败的会话。
 
 API Key、ChatGPT OAuth 凭据和已保存的 Google 账号副本由 Electron `safeStorage` 加密后保存在 Lab 用户数据目录。macOS 使用系统钥匙串，Windows 使用 DPAPI，Linux 需要已解锁的 GNOME Keyring 或 KWallet。没有可用密钥环时，**账号与模型连接…** 窗口会提示如何启用。更多说明和漏洞报告方式见 [SECURITY.md](SECURITY.md)。
@@ -208,7 +214,7 @@ Lab 启动时把全局规则 `~/.gemini/GEMINI.md` 和全局 Skills 目录链接
 - **独立**：恢复 Lab 开启同步前的对话记录和项目；同步期间新建或修改的内容保留在原版目录。
 - 同步时不要同时运行两个应用：两边可能互相覆盖对话列表或项目修改。打开 Lab 时如果检测到原版正在运行，会提示先退出原版。
 - Lab 和原版登录不同的 Google 账号时，同步后两边会看到对方账号下的对话。在 Lab 里继续的第三方模型对话，在原版中打开后只能换用原版的模型。
-- 只影响本机工作区；WSL 和 SSH 远程主机的对话记录仍然独立。
+- WSL 工作区同样遵循此设置：连接发行版时，Lab 与该发行版内原版的 `~/.gemini` 同步对话和项目，需要发行版内有 Python 3.7 或更高版本。Windows 本机和各发行版的记录彼此独立，WSL 里只会看到原版在同一发行版中的对话和项目。SSH 远程主机的记录仍然独立。
 
 ## 本地构建
 
@@ -254,7 +260,7 @@ Windows 构建只用到 Python 和 `asar`，也可以在 macOS 上对一份原�
 
 #### WSL 工作区（实验性）
 
-支持 2.36.0 和 2.37.0。2.36.0 已在 Windows + Ubuntu 上确认可以把随包的 Linux 语言服务安装到发行版并启动；登录和第三方模型交接尚未验收。
+Windows x64 上的 WSL 2 工作区支持原版 2.36.0 和 2.37.0。请选择带匹配版本 Linux 语言服务的**桌面标准版**或 **Google 导入版**；只用本机工作区可选 Lite。
 
 WSL 工作区需要在构建时加入与原版一致的官方 Linux x64 语言服务（[2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64)、[2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会按登记的 SHA-256 核验并补丁后随 Lab 携带：
 
@@ -262,7 +268,9 @@ WSL 工作区需要在构建时加入与原版一致的官方 Linux x64 语言�
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
 ```
 
-WSL 里的语言服务还需要能访问 Windows 上的 Lab 模型代理：在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下加入 `networkingMode=mirrored`（Windows 11 22H2+），执行 `wsl --shutdown` 后重新打开 Lab。Lab 启动 WSL 会话时会从发行版内探测代理（需要发行版里有 `bash`）；探测不通时 WSL 会话仍可使用，但只走 Google 官方模型，Lab 会提示第三方模型不可用。未带 `--linux-server`（旧名 `--wsl-server` 仍可用）的构建不能连接 WSL。Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；与 Windows 一样，全局规则和 Skills 会链接到发行版内原版应用的 `~/.gemini` 副本。
+打开 WSL 工作区时，Lab 先用发行版内的 `bash` 探测能否直接连接 Windows 模型代理，能连就沿用直连。**Windows 10 默认 NAT 网络**下，Lab 会通过 `wsl.exe` 和发行版内的 `python3`（3.7 或更高版本）接通模型请求和桌面回调。用户保留现有网络设置即可。若助手无法启动，本次会话会使用 Google 官方端点；安装好发行版内的 Python 3 后重新打开工作区即可重试。
+
+Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；全局规则和 Skills 链接到发行版内原版应用的 `~/.gemini`。2.36.0 已在 Windows + Ubuntu 上验证语言服务安装和启动。NAT 通道已用临时模型服务验证流式回复、并发、取消和桌面回调，真实 Win10 机器上的登录及模型交接仍待验收。
 
 ### Linux x86_64（Ubuntu 22.04、24.04、26.04）
 
@@ -350,6 +358,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git
 cd agy-context-speed
+git switch --detach 58ea9dd
 git apply -p1 /path/to/agy-lab/plugins/agy-context-speed.lab.patch
 ```
 

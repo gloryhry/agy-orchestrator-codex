@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from bundle_base import INSTALLER_OAUTH_CONFIG, PROJECT_ROOT, read_google_oauth_client
+from bundle_base import INSTALLER_OAUTH_CONFIG, PROJECT_ROOT, WSL_HELPER_FILES, read_google_oauth_client
 from bundled_resources import (
     MANIFEST, SSH_SERVER, ZH_SUBDIRS, find_zh_project, resolve_ssh_server, ssh_server_version, zh_files,
 )
@@ -23,12 +23,13 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     prefix = "Antigravity-Lab-Installer/"
+    exclusions = [] if ssh else [f":(exclude)lab/{name}" for name in WSL_HELPER_FILES]
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         staged = Path(temporary) / "installer.zip"
         subprocess.run([
             "git", "archive", "--format=zip", f"--prefix={prefix}", "-o", str(staged), "HEAD", "--",
             "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "package.json", "package-lock.json",
-            "lab", "plugins", "scripts",
+            "lab", "plugins", "scripts", *exclusions,
         ], cwd=PROJECT_ROOT, check=True)
         with zipfile.ZipFile(staged, "a") as archive:
             if client is not None:

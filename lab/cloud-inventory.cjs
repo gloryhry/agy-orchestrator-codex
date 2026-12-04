@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { cacheSample } = require('./provider-usage.cjs');
 
 const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
@@ -181,7 +182,7 @@ class Inventory {
     }
   }
 
-  logCall(url, model, call, shape) {
+  logCall(url, call, shape) {
     if (!this.file || this.externalCallsIncomplete) return;
     const lines = [];
     for (const [kind, hash, description] of [
@@ -191,7 +192,7 @@ class Inventory {
       this.loggedVariants.add(kind + hash);
       lines.push({ variant: kind, hash, description });
     }
-    lines.push({ at: new Date().toISOString(), path: url, model, ...call });
+    lines.push({ path: url, ...call });
     const text = lines.map(line => JSON.stringify(line) + '\n').join('');
     const written = this.appendCalls(calls => fs.appendFileSync(calls, text, { mode: 0o600 }));
     if (written && this.externalCallsBytes !== undefined) this.externalCallsBytes += Buffer.byteLength(text);
@@ -250,25 +251,32 @@ class Inventory {
   // changes between turns of one conversation means the cacheable prefix is not stable. Each
   // distinct system prompt and tool set is described once, by paragraph and tool hashes.
   externalCall(url, {
-    model, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
-    requestedServiceTier, serviceTier, failed,
+    model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
+    generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
   }) {
     const { entry } = this.entry('POST', url);
-    const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: 0 };
-    totals.promptTokens += usage?.promptTokenCount || 0;
-    totals.cachedTokens += usage?.cachedContentTokenCount || 0;
-    totals.hitRate = totals.promptTokens ? Number((totals.cachedTokens / totals.promptTokens).toFixed(3)) : 0;
+    const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
+    const sample = cacheUsage ?? cacheSample(usage);
+    const input = usage?.promptTokenCount ?? 0;
+    totals.promptTokens += input;
+    totals.cachedTokens += sample?.cachedTokens ?? 0;
+    const unreported = input - (sample?.promptTokens ?? 0);
+    if (unreported) totals.unreportedPromptTokens = (totals.unreportedPromptTokens ?? 0) + unreported;
+    const knownInput = totals.promptTokens - (totals.unreportedPromptTokens ?? 0);
+    totals.hitRate = knownInput ? Number((totals.cachedTokens / knownInput).toFixed(3)) : null;
     entry.systemVariants = withVariant(entry.systemVariants, shape.system, shape.systemSections);
     entry.toolVariants = withVariant(entry.toolVariants, shape.tools, shape.toolList);
     const call = {
-      session, requestType, userTurns, system: shape.system, tools: shape.tools, systemUpdate,
+      at: new Date().toISOString(), model, providerModel, reasoningEffort, session, requestType, userTurns,
+      system: shape.system, tools: shape.tools, systemUpdate, generations, postAttempts, usageReports,
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
-      requestedServiceTier, serviceTier, failed,
-      // Calls to tools AGY did not offer, answered by Lab; the usage is the last continuation's.
+      ...(unreported ? { unreportedPromptTokens: unreported } : {}),
+      outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
+      requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
-    this.logCall(url, model, call, shape);
+    this.logCall(url, call, shape);
     this.scheduleWrite();
   }
 

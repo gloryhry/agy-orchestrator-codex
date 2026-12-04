@@ -128,3 +128,40 @@ test('retains only diagnostic fields from a standalone or appended JSON error', 
   assert.match(report, /错误码：invalid_api_key\n请求编号：req_example_429\nService rejected \[已隐去\]/);
   assert.doesNotMatch(report, /synthetic-test-bearer|private header|private prompt/);
 });
+
+test('retains subscription diagnostics after native Sherlog headers', () => {
+  const error = {
+    code: 400,
+    status: 'FAILED_PRECONDITION',
+    message: '模型回复提前结束 · HTTP 200 · format=SSE · last_event=response.created · end=EOF',
+    details: { input: 'synthetic-request-body' },
+  };
+  const wrapped = [
+    'Error: HTTP 400 Bad Request',
+    'Sherlog:',
+    'TraceID: 0x',
+    'Headers: ' + JSON.stringify({ 'Content-Type': ['application/json; charset=utf-8'], 'X-Custom': ['synthetic-header'] }),
+    '',
+    JSON.stringify({ error }, null, 2),
+  ].join('\r\n');
+
+  const report = formatErrorReport([{ conversationId: 'native:case', fullError: wrapped }]);
+  assert.match(report, /HTTP 400 Bad Request[\s\S]+错误码：400\n状态：FAILED_PRECONDITION\n模型回复提前结束 · HTTP 200 · format=SSE · last_event=response\.created · end=EOF/);
+  assert.doesNotMatch(report, /X-Custom|synthetic-header|synthetic-request-body|Content-Type/);
+  assert.equal(redactErrorText(redactErrorText(wrapped)), redactErrorText(wrapped));
+});
+
+test('does not extract nested or embedded error objects from Sherlog response bodies', () => {
+  const prefix = 'Error: HTTP 400 Bad Request\nSherlog:\nTraceID: 0x\nHeaders: {}\n';
+  const unrelated = JSON.stringify({ error: { code: 400, message: 'synthetic-body-content' } });
+
+  for (const body of [
+    JSON.stringify({ input: JSON.parse(unrelated) }),
+    '<html><body>' + unrelated + '</body></html>',
+    'Request body: ' + unrelated,
+  ]) {
+    const report = formatErrorReport([{ conversationId: 'native:case', fullError: prefix + body }]);
+    assert.match(report, /HTTP 400 Bad Request[\s\S]+已隐去原始内容/);
+    assert.doesNotMatch(report, /synthetic-body-content|Headers:/);
+  }
+});

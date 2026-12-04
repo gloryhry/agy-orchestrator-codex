@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('modelConnections', {
   setContext: (id, tokens) => ipcRenderer.invoke('agy-lab:set-context', id, tokens),
   setEfforts: (id, efforts) => ipcRenderer.invoke('agy-lab:set-efforts', id, efforts),
   setWireApi: (id, value) => ipcRenderer.invoke('agy-lab:set-wire-api', id, value),
+  setOrchestratorOnly: (id, enabled) => ipcRenderer.invoke('agy-lab:set-orchestrator-only', id, enabled),
   setSubscriptionSpeed: (id, speed, enabled) => ipcRenderer.invoke('agy-lab:set-subscription-speed', id, speed, enabled),
   historyMode: () => ipcRenderer.invoke('agy-lab:history-mode'),
   setHistoryMode: mode => ipcRenderer.invoke('agy-lab:set-history-mode', mode),

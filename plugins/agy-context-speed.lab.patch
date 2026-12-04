@@ -31,7 +31,15 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
  /**
   * 计算单个额度池的活动窗口：
   * - 周期到期或点击「重置」后，不会按固定钟表自动切入下一轮，而是等待该池首次实际调用才开始计时；
-@@ -140,12 +148,12 @@
+@@ -134,18 +142,19 @@
+   const steps = readJsonlTail(session.file);
+   const calls = readRecentCalls(session.rootDir, session.uuid);
+   const { turns } = extractTurns(steps, calls);
+-  const priced = priceTurns(turns, { fallbackWhen: session.modified, now: session.modified })
++  // A transcript can be modified days later; the file time cannot place an undated call in a window.
++  const priced = priceTurns(turns, { now: session.modified })
+     .map(t => ({ ...t, sessionId: session.id }));
+   sessionCache.set(session.id, { stamp, turns: priced });
    return priced;
  }
  
@@ -46,7 +54,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
  }
  
  function buildPoolWindow(poolConfigs, turnsByPool, timesByPool, defaultCycleHours, now) {
-@@ -172,7 +180,7 @@
+@@ -172,7 +181,7 @@
  }
  
  /** 汇总所有本地会话（含子代理）在 5 小时、本周（7 天）与本月的用量及等价 API 费用。 */
@@ -55,7 +63,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
    const cfg = sanitizeWindows(windows, DEFAULT_WINDOWS);
    const monthBounds = resolveMonthWindow(cfg, now);
    const anchorTimes = [
-@@ -190,12 +198,14 @@
+@@ -190,12 +199,14 @@
      }
    }
  
@@ -74,7 +82,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
    }
    const timesByPool = new Map(QUOTA_POOLS.map(def => [
      def.id,
-@@ -204,14 +214,19 @@
+@@ -204,14 +215,19 @@
  
    const fiveHour = buildPoolWindow(cfg.fiveHour, turnsByPool, timesByPool, 5, now);
    const week = buildPoolWindow(cfg.week, turnsByPool, timesByPool, 168, now);
@@ -924,7 +932,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
  import { readRecentCalls } from './calls.mjs';
 -import { aggregatePriced, priceTurns } from './pricing.mjs';
 -import { analyzeSpeed, buildContextSnapshot, buildModelViews, cacheHitRate, getWhen, isUserStep } from './models.mjs';
-+import { aggregatePriced, aggregateThirdParty, priceTurns } from './pricing.mjs';
++import { aggregatePriced, aggregateThirdParty, conflictingModelInfo, parseExternalModel, priceTurns } from './pricing.mjs';
 +import {
 +  MIN_STREAM_SECONDS, analyzeSpeed, buildContextSnapshot, cacheHitRate, detectModelRoles, getWhen, isUserStep, roleRank,
 +} from './models.mjs';
@@ -967,8 +975,13 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    return discoverSessions(home).slice(0, Math.max(1, Math.min(200, Number(limit) || MAX_SESSIONS)));
  }
  
-@@ -173,15 +179,15 @@
-   && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0);
+@@ -170,18 +176,21 @@
+ }
+
+ const sameCall = (turn, call) => (turn.input ?? 0) === (call.input ?? 0)
+-  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0);
++  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0)
++  && !conflictingModelInfo(turn.modelInfo, call);
  
  function applyCall(turn, call) {
 -  turn.timing = { stream: call.stream, ttft: call.ttft };
@@ -976,6 +989,8 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 +  turn.timing = { stream: call.stream ?? turn.timing.stream, ttft: call.ttft ?? turn.timing.ttft };
 +  if (call.maxContextTokens > 0) turn.maxContext = call.maxContextTokens;
    if (call.cacheWrite != null) turn.cacheWrite ??= call.cacheWrite;
++  const recordedExternal = parseExternalModel(turn.modelInfo);
++  if (recordedExternal && !parseExternalModel(call)?.source) return;
    if (call.model || call.responseModel || call.responseModelFull || call.modelDisplayName) {
      turn.modelInfo = {
 -      model: call.model,
@@ -989,7 +1004,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
      };
    }
  }
-@@ -237,7 +243,7 @@
+@@ -237,7 +246,7 @@
      sessionOutput += u.output || 0;
      turns.push({
        stepIndex: s.step_index ?? i, when: getWhen(s), ...u,
@@ -998,7 +1013,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
      });
    }
    if (!last && turns.length) {
-@@ -284,54 +290,93 @@
+@@ -284,54 +293,93 @@
    const stamp = `${log.file}:${log.size}:${log.modified}:${dbStamp(rootDir, uuid)}`;
    const hit = subCache.get(`${rootDir}:${uuid}`);
    if (hit?.stamp === stamp) return hit.data;
@@ -1128,7 +1143,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
        })),
        lastStepIndex: lastIdx,
      },
-@@ -342,43 +387,46 @@
+@@ -342,43 +390,46 @@
    return analyzeStepsWithPriced(steps, options).snapshot;
  }
  
@@ -1206,7 +1221,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    return {
      session: {
        id: session.id, title: session.title || '', workspace: session.workspace, source: session.source,
-@@ -393,7 +441,7 @@
+@@ -393,7 +444,7 @@
   * Safe entrypoint: both IDs are only ever matched against discovered sessions.
   * Priority: manually selected `id` → the host's open `conversationId` → most recently active.
   */
@@ -1474,7 +1489,7 @@ diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed
 diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidecars/monitor/pricing.mjs
 --- agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 01:36:41
 +++ agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 03:08:08
-@@ -6,6 +6,49 @@
+@@ -6,6 +6,55 @@
  const ARGON_INTRO_END = Date.UTC(2026, 11, 1); // 2026-12-01 00:00:00 UTC
  const FLASH3_INTRO_END = Date.UTC(2027, 0, 1); // 2027-01-01 00:00:00 UTC
  
@@ -1499,17 +1514,23 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
 +  [id, { name, tiers: [openAiTier(272_000, short), openAiTier(Infinity, long)] }]));
 +
 +// Subscription speed variants keep the same model and source for equivalent API estimates.
-+const EXTERNAL_LABEL = /^([\w.-]+) · (.+?)(?: \([^)]*\))?$/;
++const EXTERNAL_LABEL = /^([\w./:@-]+) · (.+?)(?: \([^)]*\))?$/;
++const EXTERNAL_ROUTE = /^agy-ext-[a-z0-9-]+$/i;
 +const SUBSCRIPTION_SOURCE = 'ChatGPT 订阅';
 +const OPENAI_SOURCES = new Set([SUBSCRIPTION_SOURCE, 'api.openai.com']);
 +
 +export function parseExternalModel(info) {
 +  const label = typeof info === 'string' ? info : info?.modelDisplayName;
 +  const matched = stripModelPath(label).match(EXTERNAL_LABEL);
-+  if (!matched) return null;
-+  const [, model, labelSource] = matched;
-+  const source = ['Fast', 'Ultra Fast'].some(speed => labelSource === `${SUBSCRIPTION_SOURCE} ${speed}`) ? SUBSCRIPTION_SOURCE : labelSource;
-+  return { model, source, billing: source === SUBSCRIPTION_SOURCE ? 'chatgpt' : 'key' };
++  if (matched) {
++    const [, model, labelSource] = matched;
++    const source = ['Fast', 'Ultra Fast'].some(speed => labelSource === `${SUBSCRIPTION_SOURCE} ${speed}`) ? SUBSCRIPTION_SOURCE : labelSource;
++    return { model, source, billing: source === SUBSCRIPTION_SOURCE ? 'chatgpt' : 'key' };
++  }
++  const route = [label, info?.responseModelFull, info?.responseModel].map(stripModelPath)
++    .find(id => EXTERNAL_ROUTE.test(id));
++  // The Lab route identifies an external call even when the host omitted the provider label.
++  return route ? { model: route, source: '', billing: 'unknown' } : null;
 +}
 +
 +export function externalBilling(info) {
@@ -1524,7 +1545,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  export const MODEL_CATALOG = {
    'gemini-4-hydrogen': { name: 'Gemini 4 Hydrogen', input: 1.5, cached: 0.075, output: 7.5 },
    'gemini-4-argon': {
-@@ -82,6 +125,7 @@
+@@ -82,6 +131,7 @@
    'claude-opus-4': { name: 'Claude Opus 4', input: 15.0, cached: 1.5, cacheWrite: 18.75, output: 75.0 },
    'claude-sonnet-4': { name: 'Claude Sonnet 4', input: 3.0, cached: 0.3, cacheWrite: 3.75, output: 15.0 },
    'gpt-oss-120b': { name: 'GPT-OSS 120B', input: 0.15, cached: 0.075, output: 0.6 },
@@ -1532,7 +1553,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  };
  
  const NAME_PATTERNS = [
-@@ -172,6 +216,8 @@
+@@ -172,6 +222,8 @@
  export function matchModelName(raw) {
    const cleaned = stripModelPath(raw);
    if (!cleaned) return null;
@@ -1541,7 +1562,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    for (const [pattern, id] of NAME_PATTERNS) {
      if (pattern.test(cleaned)) return id;
    }
-@@ -186,6 +232,9 @@
+@@ -186,6 +238,9 @@
      return matchModelName(cleaned) || ROUTE_ALIASES[cleaned.toLowerCase()] || null;
    }
    if (typeof info === 'number') return ENUM_TO_ID[info] || null;
@@ -1551,7 +1572,32 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    const resp = stripModelPath(info.responseModel);
    const full = stripModelPath(info.responseModelFull);
    return matchModelName(full)
-@@ -223,7 +272,9 @@
+@@ -196,6 +251,24 @@
+     || null;
+ }
+
++export function conflictingModelInfo(step, call) {
++  if (!step || !call) return false;
++  const firstExternal = parseExternalModel(step);
++  const secondExternal = parseExternalModel(call);
++  if (firstExternal && secondExternal) {
++    return Boolean(firstExternal.source && secondExternal.source &&
++      (firstExternal.model !== secondExternal.model || firstExternal.source !== secondExternal.source));
++  }
++  // Aliases and placeholder enums may identify the host's transport instead of the provider.
++  const namedNative = info => matchModelName(info.modelDisplayName)
++    || matchModelName(info.responseModelFull) || matchModelName(info.responseModel);
++  if (firstExternal) return Boolean(namedNative(call));
++  if (secondExternal) return Boolean(namedNative(step));
++  const firstNative = namedNative(step);
++  const secondNative = namedNative(call);
++  return Boolean(firstNative && secondNative && firstNative !== secondNative);
++}
++
+ /** 根据模型 ID、上下文总长度和调用时间确定当前生效的百万 token 费率。 */
+ export function activeRates(modelId, promptTokens = 0, whenMs = Date.now()) {
+   const spec = MODEL_CATALOG[modelId];
+@@ -223,7 +296,9 @@
    const cached = turn.cached || 0;
    const cacheWrite = turn.cacheWrite || 0;
    const output = turn.output || 0;
@@ -1562,7 +1608,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    if (!rates) return null;
    const inputCost = (input / 1e6) * rates.input;
    const cacheCost = (cached / 1e6) * rates.cached + (cacheWrite / 1e6) * rates.cacheWrite;
-@@ -249,25 +300,34 @@
+@@ -249,25 +324,34 @@
    return disp || id || (info.model ? `#${info.model}` : '');
  }
  
@@ -1613,7 +1659,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    });
  }
  
-@@ -277,25 +337,17 @@
+@@ -277,25 +361,17 @@
    const fallbackWhen = options.fallbackWhen ?? null;
    const resolved = resolveTurnModels(turns);
    return turns.map((turn, i) => {
@@ -1646,7 +1692,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
      };
    });
  }
-@@ -373,6 +425,32 @@
+@@ -373,6 +449,32 @@
    };
  }
  
@@ -1679,7 +1725,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  /** 汇总整场会话的等价 API 价格、单模型明细与覆盖情况。 */
  export function summarizeCosts(turns, options = {}) {
    return aggregatePriced(priceTurns(turns, options));
-@@ -391,8 +469,8 @@
+@@ -391,8 +493,8 @@
    { id: 'claude', name: 'Claude / GPT', hint: 'Claude · GPT-OSS' },
  ]);
  
@@ -2372,7 +2418,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
  
    // Non-orchestrator multi-model conversation preserves first-seen order without forced roles.
    const plainSteps = [
-@@ -655,8 +659,43 @@
+@@ -655,8 +659,117 @@
      { input: 2_000, cached: 0, output: 200, ttft: 1, stream: 1, maxContextTokens: 512_000, responseModel: 'gemini-4-hydrogen' },
    ];
    const plain = analyzeSteps(plainSteps, { calls: plainCalls });
@@ -2383,7 +2429,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
 +    ['native:claude-sonnet-4-6', null, false],
 +    ['native:gemini-4-hydrogen', null, true],
    ]);
-+});
+ });
 +
 +test('separates a third-party executor from native planner cost and telemetry', () => {
 +  const steps = [
@@ -2418,4 +2464,78 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
 +  assert.equal(m.cost.tokens.input, planner.totals.input);
 +  assert.equal(m.cost.tokens.output, planner.totals.output);
 +  assert.equal(m.thirdParty.totalCalls, external.calls);
- });
++});
++
++test('keeps the subscription attribution when a newer native call has the same usage', () => {
++  const usage = { input: 15_000, cached: 285_000, output: 1_000 };
++  const label = 'gpt-6.2-sol · ChatGPT 订阅 (High)';
++  const snapshot = analyzeSteps([step(0, {
++    source: 'MODEL', input_tokens: usage.input, cache_read_tokens: usage.cached, output_tokens: usage.output,
++    model_display_name: label,
++  })], {
++    calls: [
++      { ...usage, modelDisplayName: label, responseModel: 'gemini-flash-worker-agy', stream: 8 },
++      { ...usage, responseModel: 'gemini-4-neon', stream: 16 },
++    ],
++  });
++  assert.equal(snapshot.cost.totalCalls, 0);
++  assert.equal(snapshot.thirdParty.totalCalls, 1);
++  assert.equal(snapshot.thirdParty.tokens.total, 301_000);
++  assert.equal(snapshot.performance.tps, 125);
++});
++
++test('counts a Lab route without a provider label as external and leaves the cost unknown', () => {
++  const snapshot = analyzeSteps([step(0, {
++    source: 'MODEL', model: 'agy-ext-7f7671c2ac39-high', input_tokens: 15_000, cache_read_tokens: 285_000, output_tokens: 1_000,
++  })], {
++    calls: [{ input: 15_000, cached: 285_000, output: 1_000, responseModel: 'gemini-flash-worker-agy', stream: 8 }],
++  });
++  assert.equal(snapshot.cost.totalCalls, 0);
++  assert.equal(snapshot.thirdParty.totalCalls, 1);
++  assert.equal(snapshot.thirdParty.unpricedCalls, 1);
++  assert.equal(snapshot.thirdParty.tokens.total, 301_000);
++  assert.equal(snapshot.performance.tps, 125);
++});
++
++test('keeps slash- and colon-qualified provider models out of the native quota pool', () => {
++  const snapshot = analyzeSteps([step(0, {
++    source: 'MODEL', model: 1525, model_display_name: 'deepseek/deepseek-v4:free · openrouter.ai (High)',
++    input_tokens: 10_000, cache_read_tokens: 8_000, output_tokens: 100,
++  })]);
++  assert.equal(snapshot.cost.totalCalls, 0);
++  assert.equal(snapshot.thirdParty.totalCalls, 1);
++  assert.equal(snapshot.thirdParty.models[0].source, 'openrouter.ai');
++});
++
++test('keeps undated usage in its session only and counts child calls once in calendar windows', async (t) => {
++  const { DatabaseSync } = await import('node:sqlite');
++  const home = mkdtempSync(join(tmpdir(), 'agy-usage-'));
++  t.after(() => rmSync(home, { recursive: true, force: true }));
++  const root = join(home, 'agy-lab');
++  const parent = 'aaaaaaaa-1111-1111-1111-111111111111';
++  const child = 'bbbbbbbb-2222-2222-2222-222222222222';
++  const now = new Date(2026, 10, 17, 10, 30, 0).getTime();
++  const usage = { source: 'MODEL', input_tokens: 30_000, cache_read_tokens: 270_000, output_tokens: 1000,
++    model_display_name: 'gpt-6.2-sol · ChatGPT 订阅 (High)' };
++  for (const [uuid, row] of [
++    [parent, usage], [child, { ...usage, created_at: new Date(now - 600_000).toISOString() }],
++  ]) {
++    const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
++    mkdirSync(logs, { recursive: true });
++    const file = join(logs, 'transcript.jsonl');
++    writeFileSync(file, JSON.stringify(row) + '\n');
++    utimesSync(file, new Date(now), new Date(now));
++  }
++  const db = new DatabaseSync(join(root, 'conversation_summaries.db'));
++  db.exec('CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, workspace_uris text, parent_conversation_id text)');
++  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(child, '', '', '[]', parent);
++  db.close();
++
++  const { snapshot } = getSnapshot({ home, conversationId: parent });
++  assert.equal(snapshot.thirdParty.totalCalls, 2);
++  assert.equal(snapshot.thirdParty.subagentCalls, 1);
++  const windows = summarizeAllWindows({ home, now });
++  assert.equal(windows.fiveHour.totalCalls, 0);
++  assert.equal(windows.thirdParty.week.totalCalls, 1);
++  assert.equal(windows.thirdParty.month.totalCalls, 1);
++});

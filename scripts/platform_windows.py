@@ -236,7 +236,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
 
         install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None,
-                    context_speed=context_speed_project is not None, ssh=ssh)
+                    context_speed=context_speed_project is not None, ssh=ssh,
+                    wsl_nat=wsl_server is not None)
         if wsl_server is not None:
             bundle_linux_server(wsl_server, version, resources, app_root)
         package_file = app_root / "package.json"

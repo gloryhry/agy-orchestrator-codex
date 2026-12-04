@@ -65,20 +65,22 @@ async function startCliRuntime({ listConnections, getConnection }, stateDir) {
 // The CLI uses the experiments response to choose which models can take either role.
 async function startCliCloudProxy({ listConnections, getConnection }, stateDir, upstream) {
   const inventory = cliInventory(stateDir, 'google');
+  const slotFile = path.join(stateDir, 'native-model-slots.json');
+  const route = createNativeRoute({
+    listConnections, getConnection, generate,
+    slotTable: new SlotTable(slotFile),
+    signatures: new SignatureStore(path.join(stateDir, 'native-signatures.json'), { withLock: withCliLock }),
+    stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock, {
+      sessionsFile: path.join(stateDir, 'native-prompt-sessions.json'),
+    }),
+  });
   const proxy = await startCloudProxy({
     upstream,
     inventoryFile: inventory.file,
     external: {
-      ...createNativeRoute({
-        listConnections,
-        getConnection,
-        generate,
-        slotTable: new SlotTable(path.join(stateDir, 'native-model-slots.json')),
-        signatures: new SignatureStore(path.join(stateDir, 'native-signatures.json'), { withLock: withCliLock }),
-        stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock, {
-          sessionsFile: path.join(stateDir, 'native-prompt-sessions.json'),
-        }),
-      }),
+      ...route,
+      // Two terminals can be using different snapshots of the same model configuration.
+      rewriteCatalogue: document => withCliLock(slotFile, () => route.rewriteCatalogue(document)),
       rewriteExperiments: (document, fetchCatalogue) => allowLabRoles(document, listConnections(), fetchCatalogue),
     },
   });

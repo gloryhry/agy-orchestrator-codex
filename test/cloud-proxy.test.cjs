@@ -6,7 +6,9 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { once } = require('node:events');
 const { Readable } = require('node:stream');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 const { createGzip } = require('node:zlib');
 const { expectProbe, startCloudProxy } = require('../lab/cloud-proxy.cjs');
 
@@ -129,6 +131,39 @@ test('stops the upstream request when the client disconnects', async context => 
   await reader.read();
   controller.abort();
   await closedUpstream;
+});
+
+test('persists usage from an interrupted external stream before closing the proxy', async context => {
+  const external = {
+    matches: model => model === 'fixture',
+    async handle(_envelope, response) {
+      const closed = once(response, 'close');
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write('data: model working\n\n');
+      await closed;
+      await nextTurn();
+      return {
+        cancelled: true, postAttempts: 1, usageReports: 1, usage: { promptTokenCount: 10000 },
+        shape: { system: 'sys', tools: 'tools', systemSections: [], toolList: [] },
+      };
+    },
+  };
+  const { proxy, inventoryFile, received } = await fixture(context, (_request, response) => response.end('{}'), external);
+  const response = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"model":"fixture","request":{}}',
+  });
+  const reader = response.body.getReader();
+  assert.equal(response.status, 200);
+  assert.equal((await reader.read()).done, false);
+  await proxy.close();
+  assert.equal(received.length, 0);
+
+  const [saved] = JSON.parse(fs.readFileSync(inventoryFile, 'utf8')).requests;
+  assert.deepEqual(saved.statuses, { aborted: 1 });
+  const [call] = saved.recentCalls;
+  assert.deepEqual([call.cancelled, call.postAttempts, call.usageReports, call.promptTokens], [true, 1, 1, 10000]);
+  const report = fs.readFileSync(path.join(path.dirname(inventoryFile), 'external-calls.jsonl'), 'utf8');
+  assert.deepEqual(JSON.parse(report.trim().split('\n').at(-1)), { path: saved.path, ...call });
 });
 
 test('never forwards to a host named in the request line', async context => {

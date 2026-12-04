@@ -36,7 +36,7 @@ function upstreamProblem(body) {
   return problem;
 }
 
-function withProviderDetails(error, response, body, apiKey) {
+function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   if (error instanceof ModelProviderError) return error;
   const message = modelFailureMessage(error, apiKey);
   const problem = body && typeof body === 'object' ? upstreamProblem(body) : undefined;
@@ -55,6 +55,7 @@ function withProviderDetails(error, response, body, apiKey) {
   const description = errorText(typeof problem === 'string' && !code ? problem : problem?.message, apiKey);
   const status = response.status && `HTTP ${response.status}`;
   const extras = status && !message.includes(status) ? [status] : [];
+  extras.push(...diagnostics);
   for (const [label, value] of fields) {
     if (value) extras.push(`${label}=${value}`);
   }
@@ -64,7 +65,7 @@ function withProviderDetails(error, response, body, apiKey) {
 
 async function consumeProviderStream(response, signal, apiKey, consume) {
   try {
-    if (!response.body) throw new Error('The model provider returned an empty response');
+    if (!response.body) throw new Error('The model provider returned an empty response · format=empty · end=EOF');
     return await consume();
   } catch (error) {
     if (signal?.aborted) throw error;
