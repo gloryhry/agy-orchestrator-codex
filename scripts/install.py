@@ -11,9 +11,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bundle_base import DISPLAY_NAME, PROJECT_ROOT
-from bundled_resources import ZH_ROOT, bundled_server, read_manifest
-from installer_dependencies import prepare_dependencies
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive  # noqa: E402
+from bundled_resources import POWERTOOLS_ROOT, ZH_ROOT, bundled_server, has_powertools_files, read_manifest  # noqa: E402
+from installer_dependencies import prepare_dependencies  # noqa: E402
+
+USE_BUNDLED_POWERTOOLS = object()
 
 
 def install_parent():
@@ -126,7 +130,8 @@ def publish(built, target):
         staged.rename(target)
 
 
-def install_standalone(source, parent, zh=None, linux_server=None, ssh=True):
+def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, powertools=None):
+    assert_ui_exclusive(zh is not None, powertools is not None)
     if PROJECT_ROOT.is_relative_to(source):
         raise RuntimeError("请将安装器解压到原版 Antigravity 应用目录之外。")
     target = destination_for(source, parent)
@@ -145,6 +150,8 @@ def install_standalone(source, parent, zh=None, linux_server=None, ssh=True):
                    "--electron-archive", archive, "--electron-checksums", checksums, "--output", built]
         if zh:
             command.extend(["--zh", zh])
+        if powertools:
+            command.extend(["--powertools", powertools])
         if linux_server:
             command.extend(["--linux-server", linux_server])
         if not ssh:
@@ -178,23 +185,94 @@ def bundled_zh():
     return path if all((path / name).is_dir() for name in ("src", "runtime", "locales")) else None
 
 
+def bundled_powertools():
+    """Return the bundled Agy Powertools checkout, or None when the package has none."""
+    path = PROJECT_ROOT / POWERTOOLS_ROOT
+    return path if has_powertools_files(path) else None
+
+
 def ask_chinese():
     """Ask interactively whether to enable the bundled Chinese UI. Defaults to no."""
     if not sys.stdin.isatty():
         return False
     try:
         answer = input("是否启用中文界面？[y/N]：").strip().lower()
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         return False
     return answer in {"y", "yes", "是"}
+
+
+def ask_powertools():
+    """Ask interactively whether to enable the bundled Agy Powertools UI. Defaults to no."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        answer = input("是否启用 Agy Powertools（带汉化）增强界面？[y/N]：").strip().lower()
+    except EOFError:
+        return False
+    return answer in {"y", "yes", "是"}
+
+
+def ask_ui_choice(*, has_zh, has_powertools):
+    """Ask interactively for one mutually-exclusive UI mode: 'default', 'zh', or 'powertools'."""
+    if not sys.stdin.isatty():
+        return "default"
+    if has_zh and not has_powertools:
+        return "zh" if ask_chinese() else "default"
+    if has_powertools and not has_zh:
+        return "powertools" if ask_powertools() else "default"
+    if not has_zh and not has_powertools:
+        return "default"
+    print("请选择界面模式（中文界面与 Agy Powertools 互斥，只能二选一）：")
+    print("  1. 原版英文界面（默认）")
+    print("  2. 中文界面（antigravity-zh）")
+    print("  3. Agy Powertools（带汉化）增强界面（含多语言、用量统计、会话分支等）")
+    while True:
+        try:
+            answer = input("请输入选项 [1/2/3]（默认 1）：").strip().lower()
+        except EOFError:
+            return "default"
+        if answer in {"", "1", "en", "default"}:
+            return "default"
+        if answer in {"2", "zh", "cn"}:
+            return "zh"
+        if answer in {"3", "powertools", "pt"}:
+            return "powertools"
+        print("请输入 1、2 或 3。")
+
+
+def resolve_ui_selection(args):
+    """Resolve mutually exclusive (zh, powertools) paths from CLI args and bundled resources."""
+    zh = args.zh
+    powertools = args.powertools
+    if zh is not None and powertools is not None:
+        raise ValueError("不能同时启用中文界面（--zh）和 Agy Powertools（--powertools），请二选一。")
+    if powertools is USE_BUNDLED_POWERTOOLS:
+        powertools = bundled_powertools()
+        if powertools is None:
+            raise RuntimeError("当前安装包未内置 Agy Powertools 资源。请通过 --powertools <目录> 指定。")
+    if zh is None and powertools is None:
+        zh_dir = None if args.no_zh else bundled_zh()
+        pt_dir = None if args.no_powertools else bundled_powertools()
+        choice = ask_ui_choice(has_zh=zh_dir is not None, has_powertools=pt_dir is not None)
+        if choice == "zh":
+            zh = zh_dir
+        elif choice == "powertools":
+            powertools = pt_dir
+    return zh, powertools
 
 
 def main():
     parser = argparse.ArgumentParser(description="Antigravity Lab 安装器")
     parser.add_argument("--source", type=Path, help="原版 Antigravity 的安装目录")
     parser.add_argument("--install-dir", type=Path, help="独立版的安装位置（父目录）")
-    parser.add_argument("--zh", type=Path, help="可选：antigravity-zh 项目目录（覆盖安装包内置资源）")
+    parser.add_argument("--zh", type=Path, help="可选：antigravity-zh 项目目录（与 --powertools 互斥）")
     parser.add_argument("--no-zh", action="store_true", help="不启用中文界面，即使安装包已内置")
+    parser.add_argument(
+        "--powertools", nargs="?", const=USE_BUNDLED_POWERTOOLS, default=None, type=Path,
+        help="可选：启用 Agy Powertools 增强界面（可附带项目目录，与 --zh 互斥）",
+    )
+    parser.add_argument("--no-powertools", action="store_true", help="不启用 Agy Powertools，即使安装包已内置")
     parser.add_argument("--linux-server", type=Path, help="可选：同版本 Linux x64 语言服务（macOS / Windows）")
     parser.add_argument("--no-ssh", action="store_true", help="构建不支持 SSH 远程主机的版本")
     args = parser.parse_args()
@@ -204,13 +282,16 @@ def main():
         parser.exit(1, f"不支持的平台：{sys.platform}\n")
     if args.linux_server and sys.platform == "linux":
         parser.error("Linux 桌面版已经包含语言服务。")
-    zh = args.zh
-    if zh is None and not args.no_zh and bundled_zh():
-        zh = bundled_zh() if ask_chinese() else None
+    try:
+        zh, powertools = resolve_ui_selection(args)
+    except ValueError as error:
+        parser.error(str(error))
     parent = args.install_dir or install_parent()
     if sys.platform == "darwin" and not args.install_dir and (Path("/Applications") / f"{DISPLAY_NAME}.app").exists():
         parent = Path("/Applications")
-    executable = install_standalone(find_source(args.source), parent, zh, args.linux_server, not args.no_ssh)
+    executable = install_standalone(
+        find_source(args.source), parent, zh, args.linux_server, not args.no_ssh, powertools=powertools,
+    )
     if sys.stdin.isatty():
         reveal_installed(executable)
 

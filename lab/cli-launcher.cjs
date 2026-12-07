@@ -13,25 +13,29 @@ const { runCliRequests } = require('./cli-requests.cjs');
 const { runAutoReviewCommand } = require('./cli-auto-review.cjs');
 const { createModelCatalog, runDiscoverCommand, runSpeedCommand } = require('./cli-models.cjs');
 const { startCliCloudProxy, startCliRuntime } = require('./cli-runtime.cjs');
+const { cachedUpdateNotice, runCliUpdate, triggerBackgroundCheck } = require('./cli-update.cjs');
 const { MODEL_PREFIX, variantsFor } = require('./native-models.cjs');
 const { subscriptionSpeed } = require('./subscription-speed.cjs');
 const HELP = `agy-lab init                    创建模型配置并显示文件路径
 agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新推理档位和上下文
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
-agy-lab chatgpt [list|login|use|logout]  管理 ChatGPT 订阅账号
+agy-lab chatgpt [list|quota|login|use|logout]  管理 ChatGPT 订阅账号与额度
 agy-lab auto-review [default|chatgpt|model <ID>|test]  查看、设置或测试 Auto 权限审查模型
 agy-lab fast <模型 ID> [on|off|test]  查看或切换是否提供 Fast 版；test 消耗订阅额度测试一次
 agy-lab ultra-fast <模型 ID> [on|off|test]  查看或切换是否提供 Ultra Fast 版；test 消耗订阅额度测试一次
 agy-lab mode [google|local]     查看或切换登录方式
 agy-lab errors [会话ID|--all|--list] [--output 文件]  导出会话错误，默认最近出错的会话
 agy-lab requests [运行ID|--all|--list] [--output 文件]  导出 local / google 请求清单，默认最近更新的一次
+agy-lab update [--check] [--source 文件]  检查或原地更新 AGY Lab CLI
 agy-lab --remote-control        在 Google 模式下用浏览器接管当前交互会话
 `;
 // The CLI's own default (main.main); enterprise accounts would need cloudcode-pa instead.
 const CLOUD_CODE_UPSTREAM = 'https://daily-cloudcode-pa.googleapis.com';
-// Variables that select another sign-in or endpoint in the official CLI.
+// Variables that select another sign-in, endpoint, or shared server in the official CLI.
 const AUTH_OVERRIDES = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH',
-  'AGY_LLM_GATEWAY_URL', 'AGY_CLI_CDE_AUTH_ACTION', 'CLOUD_CODE_URL'];
+  'AGY_LLM_GATEWAY_URL', 'AGY_CLI_CDE_AUTH_ACTION', 'CLOUD_CODE_URL', 'USE_AICODE', 'AICODE_ENDPOINT_URL',
+  'AGY_USE_BAIC_FETCH_CONFIG', 'AGY_USE_BAIC_FETCH_DEFAULT_CONFIG', 'AGY_CDE_ENTERPRISE_AUTH',
+  'AGY_CDE_SEAMLESS_AUTH', 'AGY_ACP_ENABLE_GATEWAY_AUTH', 'AGY_ENABLE_SHARED_SERVER'];
 const MODE_FILE = 'mode.json';
 const MODE_HINT = 'agy-lab mode google   使用 Google 登录，Google 模型与 Lab 模型同在一个会话\n' +
   'agy-lab mode local    只使用 Lab 模型，不需要 Google 登录（默认）';
@@ -176,7 +180,7 @@ function setMode(data, args, googleLogin) {
   }
   if (args.length !== 1 || !['google', 'local'].includes(args[0])) throw new Error(MODE_HINT);
   if (args[0] === 'google' && !googleLogin) {
-    throw new Error('此构建不支持 Google 登录。请用官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 或 Linux x64（glibc）版本重新构建。');
+    throw new Error('此构建不支持 Google 登录。请用官方 agy 1.5.16 或 1.5.25 的 macOS Apple Silicon、Windows x64 或 Linux x64（glibc）版本重新构建。');
   }
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(data, MODE_FILE), JSON.stringify({ mode: args[0] }) + '\n', { mode: 0o600 });
@@ -209,7 +213,11 @@ async function main(args, directory = __dirname) {
   const root = path.join(data, 'gemini');
   const profile = ['--gemini_dir', root, '--app_data_dir', 'agy-lab-cli'];
   const env = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
-  const { googleLogin = false, version } = readInstall(directory);
+  const installInfo = readInstall(directory);
+  const { googleLogin = false, version } = installInfo;
+  if (args[0] === 'update') {
+    return await runCliUpdate(args.slice(1), { directory, dataDir: data, installInfo });
+  }
   if (args[0] === 'requests') {
     await runCliRequests(args.slice(1), data);
     return 0;
@@ -237,7 +245,10 @@ async function main(args, directory = __dirname) {
     await runChatgptCommand(args.slice(1), account());
     return 0;
   }
-  const connections = openCliConnections(data, process.env, { chatgptToken: (signal, accountId) => account().getAccessToken(signal, accountId) });
+  const connections = openCliConnections(data, process.env, {
+    chatgptToken: (signal, accountId) => account().getAccessToken(signal, accountId),
+    chatgptCredentials: signal => account().getActiveCredentials(signal),
+  });
   if (args[0] === 'auto-review') {
     await runAutoReviewCommand(args.slice(1), { directory: data, connections, account });
     return 0;
@@ -256,9 +267,18 @@ async function main(args, directory = __dirname) {
   if (options.command === 'remote-control') {
     throw new Error('Lab 仅支持当前会话远控。请用 agy-lab --remote-control 启动交互会话。');
   }
-  if (['update', 'install'].includes(options.command)) {
-    throw new Error('agy-lab 管理本机专用配置。更新 CLI 请使用独立安装脚本。');
+  if (options.command === 'update') {
+    throw new Error('请直接运行 agy-lab update 来更新 AGY Lab CLI。');
   }
+  if (options.command === 'install') {
+    throw new Error('agy-lab 管理本机专用配置。安装 CLI 请使用独立安装脚本。');
+  }
+  const maybeCheckUpdate = () => {
+    if (options.print || !process.stderr.isTTY) return null;
+    const notice = cachedUpdateNotice(data, installInfo);
+    if (notice) process.stderr.write(notice + '\n');
+    return triggerBackgroundCheck({ dataDir: data });
+  };
   const googleMode = readMode(data) === 'google';
   if (options.remoteControl && !googleMode) {
     throw new Error('当前会话远控需要 Google 登录。请先运行 agy-lab mode google。');
@@ -275,7 +295,12 @@ async function main(args, directory = __dirname) {
   env.NO_PROXY = env.no_proxy = noProxy;
   if (googleMode && !(args.length === 1 && args[0] === 'models')) {
     if (!googleLogin) throw new Error('此构建不支持 Google 登录。运行 agy-lab mode local 切回本地模式。');
-    return launchGoogle({ binary, profile, env, data, connections, options });
+    const bgUpdateCheck = maybeCheckUpdate();
+    try {
+      return await launchGoogle({ binary, profile, env, data, connections, options });
+    } finally {
+      bgUpdateCheck?.abort();
+    }
   }
   const models = connections.listConnections().flatMap(variantsFor);
   if (!models.length) throw new Error('请运行 agy-lab init，并在 connections.json 中添加模型。');
@@ -285,6 +310,7 @@ async function main(args, directory = __dirname) {
   }
   const selected = selectModel(models, options.model, path.join(root, 'agy-lab-cli'), options.print);
   const runtime = await startCliRuntime(connections, data);
+  const bgUpdateCheck = maybeCheckUpdate();
   let temporary;
   try {
     env.GEMINI_API_KEY = runtime.key;
@@ -298,6 +324,7 @@ async function main(args, directory = __dirname) {
     try {
       await runtime.close();
     } finally {
+      bgUpdateCheck?.abort();
       if (temporary) fs.rmSync(temporary, { recursive: true, force: true });
     }
   }

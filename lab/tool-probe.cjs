@@ -1,6 +1,6 @@
 'use strict';
 
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { generate } = require('./provider.cjs');
 
 const readSample = {
@@ -13,6 +13,7 @@ const readSample = {
 
 async function probeTools(connection, signal) {
   const sample = `agy-probe-${randomBytes(8).toString('hex')}`;
+  const cache = { session: `agy-lab-probe-${randomUUID()}` };
   const initial = {
     contents: [{
       role: 'user',
@@ -27,6 +28,7 @@ async function probeTools(connection, signal) {
     connection,
     request: initial,
     signal,
+    cache,
     onChunk(chunk) {
       const candidate = chunk.candidates?.[0];
       firstParts.push(...(candidate?.content?.parts || []));
@@ -62,6 +64,7 @@ async function probeTools(connection, signal) {
     connection,
     request,
     signal,
+    cache,
     onChunk(chunk) {
       const candidate = chunk.candidates?.[0];
       for (const part of candidate?.content?.parts || []) {

@@ -4,14 +4,17 @@
 // from the inner Gemini-format body only: the Cloud Code wrapper (project, labels, user agent)
 // and every incoming header are dropped, and the provider is called with its own credential.
 const { once } = require('node:events');
+const { performance } = require('node:perf_hooks');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { siwcRequestTier } = require('./siwc.cjs');
+const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { isAutoReviewRequest } = require('./auto-review.cjs');
+const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 
 function errorBody(status, message) {
   return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
@@ -56,6 +59,11 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
       const outcome = await generate({
         ...options, request,
         onPost: () => { result.postAttempts++; },
+        onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
+          (result.transportFailures ??= []).push({
+            attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
+          });
+        },
         onUsage: (report, written) => {
           usage = report;
           cacheWriteTokens = written;
@@ -115,7 +123,10 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
   };
 }
 
-function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, autoReview }) {
+function createNativeRoute({
+  listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity, onSiwcGeneration,
+  autoReview,
+}) {
   function matches(model, envelope) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return (typeof model === 'string' && model.startsWith(MODEL_PREFIX)) ||
@@ -222,13 +233,20 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         await once(response, 'drain', { signal: controller.signal });
       }
     }
+    const startedAt = performance.now();
+    const conversationId = activity && extractConversationId(envelope);
+    const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
+    let responseHeaders;
+    let limitHit = false;
     try {
       await generateWithOfferedTools(generate, {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
-        signal: controller.signal, cache,
+        signal: controller.signal, cache, onPhase: liveActivity?.update,
+        onResponseHeaders: headers => { responseHeaders = headers; },
       }, offered, forward, result);
       response.end();
     } catch (error) {
+      if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
       if (controller.signal.aborted) {
         result.cancelled = true;
         return result;
@@ -243,6 +261,21 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         const prefix = geminiRest ? 'data: ' : '';
         response.end(prefix + errorBody(400, message) + '\r\n\r\n');
       }
+    } finally {
+      liveActivity?.end();
+      if (connection.authType === 'siwc' && onSiwcGeneration && (result.postAttempts > 0 || result.generations > 0 || limitHit)) {
+        try {
+          await onSiwcGeneration({
+            accountId: connection.siwcAccountId || reviewTarget?.config?.accountId,
+            email: connection.siwcAccountEmail,
+            usage: result.usage,
+            serviceTier: variant.serviceTier,
+            headers: responseHeaders,
+            limitHit,
+          });
+        } catch { /* Quota recording must never disrupt model traffic. */ }
+      }
+      if (result.transportFailures) result.durationMs = Math.round(performance.now() - startedAt);
     }
     return result;
   }

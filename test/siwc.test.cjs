@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const Module = require('node:module');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { createSiwcAuth, SIWC_ISSUER, SIWC_RESOURCE_URL } = require('../lab/siwc.cjs');
 const { generate } = require('../lab/provider.cjs');
 const { discoverModels } = require('../lab/model-discovery.cjs');
@@ -38,26 +39,28 @@ function fixture(t, options = {}) {
     const data = `${encode({ alg: 'RS256', kid })}.${encode({ iss: issuer, sub: 'account', aud: options.aud || 'assigned', nonce: options.nonce || nonce, iat: Math.floor(state.time / 1000) + (options.skew || 0), exp: Math.floor(state.time / 1000) + (options.skew || 0) + 600 })}`;
     return `${data}.${options.badSignature ? 'AAAA' : crypto.sign('RSA-SHA256', Buffer.from(data), pair.privateKey).toString('base64url')}`;
   }
+  async function replyTo(endpoint, body) {
+    if (endpoint.startsWith('/.well-known')) return Response.json({ issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token', jwks_uri: issuer + '/keys', revocation_endpoint: issuer + '/revoke' });
+    if (endpoint === '/keys') return state.keyOutage ? new Response(null, { status: 503 }) : Response.json({ keys: ['initial', 'new'].map(kid => ({ ...pair.publicKey.export({ format: 'jwk' }), kid })).filter(k => state.refreshes || k.kid === 'initial') });
+    if (endpoint === '/revoke') { state.revoked = body.get('token'); return new Response(); }
+    assert.equal(endpoint, '/token');
+    assert.equal(body.get('resource'), SIWC_RESOURCE_URL);
+    assert.equal(body.get('client_id'), 'assigned');
+    if (body.get('grant_type') === 'refresh_token') {
+      ++state.refreshes;
+      await state.refreshGate;
+      if (state.invalidGrant) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      return Response.json({ access_token: 'rotated', refresh_token: 'next-refresh', token_type: 'Bearer', expires_in: 120, id_token: jwt(undefined, 'new') });
+    }
+    assert.equal(body.get('redirect_uri'), state.callback);
+    assert.equal(crypto.createHash('sha256').update(body.get('code_verifier')).digest('base64url'), state.challenge);
+    if (options.denyExchange) return new Response(null, { status: 403 });
+    return Response.json({ access_token: 'first-token', refresh_token: 'first-refresh', token_type: 'Bearer', expires_in: 120, scope, id_token: jwt(state.nonce, 'initial') });
+  }
   const runtime = { issuer, storageFile, encryption, now: () => state.time,
     async fetch(url, init) {
       assert.equal(init.redirect, 'error');
-      const endpoint = new URL(url).pathname;
-      if (endpoint.startsWith('/.well-known')) return Response.json({ issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token', jwks_uri: issuer + '/keys', revocation_endpoint: issuer + '/revoke' });
-      if (endpoint === '/keys') return state.keyOutage ? new Response(null, { status: 503 }) : Response.json({ keys: ['initial', 'new'].map(kid => ({ ...pair.publicKey.export({ format: 'jwk' }), kid })).filter(k => state.refreshes || k.kid === 'initial') });
-      if (endpoint === '/revoke') { state.revoked = init.body.get('token'); return new Response(); }
-      assert.equal(endpoint, '/token');
-      assert.equal(init.body.get('resource'), SIWC_RESOURCE_URL);
-      assert.equal(init.body.get('client_id'), 'assigned');
-      if (init.body.get('grant_type') === 'refresh_token') {
-        ++state.refreshes;
-        await state.refreshGate;
-        if (state.invalidGrant) return Response.json({ error: 'invalid_grant' }, { status: 400 });
-        return Response.json({ access_token: 'rotated', refresh_token: 'next-refresh', token_type: 'Bearer', expires_in: 120, id_token: jwt(undefined, 'new') });
-      }
-      assert.equal(init.body.get('redirect_uri'), state.callback);
-      assert.equal(crypto.createHash('sha256').update(init.body.get('code_verifier')).digest('base64url'), state.challenge);
-      if (options.denyExchange) return new Response(null, { status: 403 });
-      return Response.json({ access_token: 'first-token', refresh_token: 'first-refresh', token_type: 'Bearer', expires_in: 120, scope, id_token: jwt(state.nonce, 'initial') });
+      return replyTo(new URL(url).pathname, init.body);
     },
     async openBrowser(url) {
       const q = new URL(url).searchParams;
@@ -76,11 +79,11 @@ function fixture(t, options = {}) {
       assert.doesNotMatch(await reply.text(), /private-code|assigned|access_denied/);
     },
   };
-  return { auth: createSiwcAuth(runtime), runtime, state, storageFile };
+  return { auth: createSiwcAuth(runtime), runtime, state, storageFile, replyTo };
 }
 
 test('desktop completes browser sign-in when the OIDC discovery URL returns 403', async t => {
-  const { runtime, storageFile } = fixture(t, { issuer: SIWC_ISSUER });
+  const { runtime, storageFile, replyTo } = fixture(t, { issuer: SIWC_ISSUER });
   const electron = {
     app: { getPath: () => path.dirname(storageFile) },
     safeStorage: { isEncryptionAvailable: runtime.encryption.isAvailable,
@@ -91,17 +94,15 @@ test('desktop completes browser sign-in when the OIDC discovery URL returns 403'
   t.mock.method(Module, '_load', function (name, ...args) {
     return name === 'electron' ? electron : load.call(this, name, ...args);
   });
-  const localFetch = globalThis.fetch;
   const steps = [];
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  mockUpstream(t, (url, { body }) => {
     const target = new URL(url);
-    if (target.hostname === '127.0.0.1') return localFetch(url, init);
     assert.equal(target.origin, SIWC_ISSUER);
     steps.push(target.pathname);
     if (target.pathname === '/.well-known/openid-configuration') return new Response(null, { status: 403 });
-    if (target.pathname === '/api/accounts/oauth/token') return runtime.fetch(SIWC_ISSUER + '/token', init);
+    if (target.pathname === '/api/accounts/oauth/token') return replyTo('/token', new URLSearchParams(body));
     assert.equal(target.pathname, '/.well-known/jwks.json');
-    return runtime.fetch(SIWC_ISSUER + '/keys', init);
+    return replyTo('/keys');
   });
   const accounts = require('../lab/siwc-desktop.cjs');
   const [account] = await accounts.add({ openBrowser(url) {
@@ -190,11 +191,12 @@ test('uses the fixed subscription endpoint for catalog and Responses without API
     new Response('data: {"type":"response.completed","response":{"status":"completed"}}\n\n'),
     Response.json({ error: { message: 'secret' } }, { status: 401 }),
     Response.json({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }, { status: 429 })];
-  const mock = t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(url, SIWC_RESOURCE_URL + (init.method ? '/responses' : '/models'));
+  const mock = mockUpstream(t, (url, init) => {
+    const generating = init.method === 'POST';
+    assert.equal(init.method, generating ? 'POST' : 'GET');
+    assert.equal(url, SIWC_RESOURCE_URL + (generating ? '/responses' : '/models'));
     assert.equal(init.headers.authorization, 'Bearer fixture');
-    assert.equal(init.redirect, 'error');
-    if (init.method) assert.deepEqual(JSON.parse(init.body), { model: 'example', input: [{ role: 'developer', content: 'Guide' }, { role: 'user', content: 'Hi' }], store: false, stream: true });
+    if (generating) assert.deepEqual(JSON.parse(init.body), { model: 'example', input: [{ role: 'developer', content: 'Guide' }, { role: 'user', content: 'Hi' }], store: false, stream: true });
     return replies.shift();
   });
   assert.deepEqual(await discoverModels(connection), [{ id: 'example', displayName: 'Example' }]);
@@ -203,5 +205,9 @@ test('uses the fixed subscription endpoint for catalog and Responses without API
   await run();
   await assert.rejects(run(), /重新登录/);
   await assert.rejects(run(), /额度已达上限/);
-  assert.equal(mock.mock.callCount(), 4);
+  for (const request of [() => discoverModels(connection), run]) {
+    replies.push(Response.redirect('https://wrong.test'));
+    await assert.rejects(request(), error => error.cause?.code === 'ERR_UNEXPECTED_REDIRECT');
+  }
+  assert.equal(mock.mock.callCount(), 6);
 });

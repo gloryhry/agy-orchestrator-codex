@@ -32,7 +32,9 @@ function reply(response, delta, finishReason) {
 
 test('checks that a model calls the read-only tool and receives its result', async (context) => {
   const requests = [];
+  const sessions = [];
   const baseUrl = await serverFor(async (request, response) => {
+    sessions.push(request.headers['x-session-id']);
     const payload = await readPayload(request);
     requests.push(payload);
     if (requests.length === 1) {
@@ -49,6 +51,8 @@ test('checks that a model calls the read-only tool and receives its result', asy
   const result = await probeTools({ baseUrl, model: 'gpt-6-luna' });
   assert.deepEqual(result, { ok: true, message: '工具调用和结果回传成功。' });
   assert.equal(requests.length, 2);
+  assert.match(sessions[0], /^agy-lab-probe-[0-9a-f-]{36}$/);
+  assert.equal(sessions[1], sessions[0]);
   assert.equal(requests[0].reasoning_effort, 'none');
   assert.equal(requests[1].reasoning_effort, 'none');
   assert.equal(requests[0].tool_choice, 'required');

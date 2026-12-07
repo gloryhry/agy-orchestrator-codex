@@ -1,0 +1,137 @@
+// Adapt Powertools Overview so Google subscription, ChatGPT subscription, and third-party
+// external models are cleanly separated instead of lumped into Google's weekly quota window.
+import path from 'node:path';
+
+function patchOverviewPanels(src, replaceOnce) {
+  src = replaceOnce(
+    src,
+    `      const baseScopedRequests=dashboard?allRequests.filter(r=>{
+        const reqEmail=String(r?.accountEmail||'').trim().toLowerCase();
+        const accountOk=effectiveAccountFilter==='all'||(effectiveAccountFilter==='__unattributed__'?!reqEmail:reqEmail===effectiveAccountFilter);
+        const deviceOk=effectiveDeviceFilter==='all'||r?.deviceId===effectiveDeviceFilter;
+        return accountOk&&deviceOk;
+      }):[];`,
+    `      const labModelSource=model=>{
+        const raw=String(model||'').trim();
+        if(!raw)return 'google';
+        if(/·\\s*ChatGPT(?:\\s*(?:订阅|Subscription))?/i.test(raw))return 'chatgpt';
+        if(/^(?:agy-ext-|MODEL_PLACEHOLDER_)|·/i.test(raw))return 'external';
+        return 'google';
+      };
+      const hasChatgptReqs=Boolean(globalThis.__agyLabManaged&&allRequests.some(r=>labModelSource(r?.model)==='chatgpt'));
+      const hasExternalReqs=Boolean(globalThis.__agyLabManaged&&allRequests.some(r=>labModelSource(r?.model)==='external'));
+      const showSourceFilter=hasChatgptReqs||hasExternalReqs;
+      const sourceItems=showSourceFilter?[
+        ['google',text('Google 订阅','Google')],
+        ...(hasChatgptReqs?[['chatgpt',text('ChatGPT 订阅','ChatGPT')]]:[]),
+        ...(hasExternalReqs?[['external',text('外接模型','External')]]:[]),
+        ['all',text('全部','All')]
+      ]:[];
+      const rawSourceFilter=viewState.userPickedSource?(viewState.sourceFilter||'google'):(preset==='weeklyQuota'?'google':'all');
+      const validSource=sourceItems.some(([id])=>id===rawSourceFilter);
+      const effectiveSourceFilter=showSourceFilter?(validSource?rawSourceFilter:(preset==='weeklyQuota'?'google':'all')):'all';
+      const setSourceFilter=next=>updateViewState({sourceFilter:next,userPickedSource:true,modelFilter:null});
+      const sourceScopedBase=dashboard?allRequests.filter(r=>{
+        const deviceOk=effectiveDeviceFilter==='all'||r?.deviceId===effectiveDeviceFilter;
+        if(!deviceOk)return false;
+        const srcKind=labModelSource(r?.model);
+        if(effectiveSourceFilter==='chatgpt'||effectiveSourceFilter==='external')return srcKind===effectiveSourceFilter;
+        const reqEmail=String(r?.accountEmail||'').trim().toLowerCase();
+        const accountOk=effectiveAccountFilter==='all'||(effectiveAccountFilter==='__unattributed__'?!reqEmail:reqEmail===effectiveAccountFilter);
+        if(!accountOk)return false;
+        return effectiveSourceFilter==='all'||srcKind===effectiveSourceFilter;
+      }):[];
+      const baseScopedRequests=sourceScopedBase;`,
+    'native-panels.js Overview sourceFilter scoping',
+  );
+  src = replaceOnce(
+    src,
+    `      const rangeEmail=effectiveAccountFilter==='all'?(preset==='weeklyQuota'?activeEmail:''):(effectiveAccountFilter==='__unattributed__'?'':effectiveAccountFilter);
+      const range=dashboard?D.dateRange(preset,now,{start,end,oldestTimestamp,account:env.account?.(),estimates:env.estimates?.(),accounts:env.accounts?.(),quotaSamples:dashboard?.quotaSamples,email:rangeEmail,filterByEmail:effectiveAccountFilter!=='all',activeEmail,fetchedAtMs:env.accountFetchedAt?.()}):null;`,
+    `      const rangeEmail=effectiveAccountFilter==='all'?(preset==='weeklyQuota'?activeEmail:''):(effectiveAccountFilter==='__unattributed__'?'':effectiveAccountFilter);
+      const rawRange=dashboard?D.dateRange(preset,now,{start,end,oldestTimestamp,account:env.account?.(),estimates:env.estimates?.(),accounts:env.accounts?.(),quotaSamples:dashboard?.quotaSamples,email:rangeEmail,filterByEmail:effectiveAccountFilter!=='all',activeEmail,fetchedAtMs:env.accountFetchedAt?.()}):null;
+      const labActiveChatgpt=globalThis.__agyLabManaged?(env.labQuota?.()?.chatgpt?.accounts?.find(a=>a?.active)||env.codexQuota?.()||null):null;
+      R.useEffect?.(()=>{
+        if(globalThis.__agyLabManaged&&!isRemoteSsh&&effectiveSourceFilter==='chatgpt'&&!labActiveChatgpt){
+          void env.refreshLabQuota?.(false);
+        }
+      },[isRemoteSsh,effectiveSourceFilter,Boolean(labActiveChatgpt)]);
+      const range=(()=>{
+        if(!rawRange||preset!=='weeklyQuota')return rawRange;
+        if(effectiveSourceFilter==='chatgpt'){
+          const wkResetMs=labActiveChatgpt?.weekly?.resetsAt?labActiveChatgpt.weekly.resetsAt*1000:null;
+          const startMs=wkResetMs&&wkResetMs>now?wkResetMs-7*864e5:now-7*864e5;
+          return {start:startMs,end:now,resetTimeMs:wkResetMs&&wkResetMs>now?wkResetMs:null,status:wkResetMs&&wkResetMs>now?'active':'fallback',source:'chatgpt',pools:[],activePools:[],match:r=>Number.isFinite(r?.timestampMs)&&r.timestampMs>=startMs&&r.timestampMs<=now};
+        }
+        if(effectiveSourceFilter==='external'){
+          const startMs=now-7*864e5;
+          return {start:startMs,end:now,resetTimeMs:null,status:'fallback',source:'external',pools:[],activePools:[],match:r=>Number.isFinite(r?.timestampMs)&&r.timestampMs>=startMs&&r.timestampMs<=now};
+        }
+        return rawRange;
+      })();`,
+    'native-panels.js Overview source-aware weekly range',
+  );
+  src = replaceOnce(
+    src,
+    `      const rangeSummaryText=preset==='weeklyQuota'
+        ?weeklyLabel`,
+    `      const sourceWeeklyLabel=effectiveSourceFilter==='chatgpt'
+        ?(range?.resetTimeMs?text(\`\${fmtCycleFull(range.start)} - 现在（ChatGPT \${fmtCycleShort(range.resetTimeMs)} 重置）\`,\`\${fmtCycleFull(range.start)} - Now (ChatGPT resets \${fmtCycleShort(range.resetTimeMs)})\`):text('最近 7 天（ChatGPT 订阅）','Last 7 days (ChatGPT subscription)'))
+        :effectiveSourceFilter==='external'
+          ?text('最近 7 天（外接模型）','Last 7 days (external models)')
+          :weeklyLabel;
+      const rangeSummaryText=preset==='weeklyQuota'
+        ?sourceWeeklyLabel`,
+    'native-panels.js Overview source-aware weekly label',
+  );
+  src = replaceOnce(
+    src,
+    `      const showWeeklySourceNote=Boolean(!opts.syncSharedQuotaPool&&showAccountFilter&&accountEmails.length>1&&effectiveAccountFilter==='all'&&preset==='weeklyQuota');`,
+    `      const showWeeklySourceNote=Boolean(!opts.syncSharedQuotaPool&&showAccountFilter&&(effectiveSourceFilter==='google'||effectiveSourceFilter==='all')&&accountEmails.length>1&&effectiveAccountFilter==='all'&&preset==='weeklyQuota');`,
+    'native-panels.js Overview source-aware weekly note',
+  );
+  src = replaceOnce(
+    src,
+    `      const buildDrillPayload=(extra={})=>({
+        account:showAccountFilter?effectiveAccountFilter:undefined,`,
+    `      const buildDrillPayload=(extra={})=>({
+        account:showAccountFilter&&(effectiveSourceFilter==='google'||effectiveSourceFilter==='all')?effectiveAccountFilter:undefined,`,
+    'native-panels.js Overview source-aware drill payload',
+  );
+  src = replaceOnce(
+    src,
+    `          h(Select,{value:preset,onChange:next=>{setPreset(next);if(next!=='custom'&&next!==opts.overviewRange)void env.change?.({overviewRange:next});},label:text('时间范围','Time range'),testId:'agy-range',items:overviewRangeItems(true)}),
+          showAccountFilter&&h(Select,{value:effectiveAccountFilter,onChange:setAccountFilter,label:text('账号','Account'),testId:'agy-overview-account-filter',items:accountItems,preserveValueText:true}),`,
+    `          h(Select,{value:preset,onChange:next=>{setPreset(next);if(next!=='custom'&&next!==opts.overviewRange)void env.change?.({overviewRange:next});},label:text('时间范围','Time range'),testId:'agy-range',items:overviewRangeItems(true)}),
+          showSourceFilter&&h(Tabs,{value:effectiveSourceFilter,onChange:setSourceFilter,testId:'agy-overview-source-filter',items:sourceItems}),
+          showAccountFilter&&(effectiveSourceFilter==='google'||effectiveSourceFilter==='all')&&h(Select,{value:effectiveAccountFilter,onChange:setAccountFilter,label:text('账号','Account'),testId:'agy-overview-account-filter',items:accountItems,preserveValueText:true}),`,
+    'native-panels.js Overview source filter bar',
+  );
+  return replaceOnce(
+    src,
+    '        h(Heatmap,{requests:summary.requests,range,metric:viewState.heatmapMetric||\'tokens\',onMetricChange:next=>updateViewState({heatmapMetric:next})}),',
+    `        showSourceFilter&&effectiveSourceFilter==='all'&&summary.requests.length>0&&(()=>{
+          const groups=[['google',text('Google 订阅','Google')],['chatgpt',text('ChatGPT 订阅','ChatGPT')],['external',text('外接模型','External')]].map(([id,label])=>{
+            const items=summary.requests.filter(r=>labModelSource(r?.model)===id);
+            if(!items.length)return null;
+            let tokens=0,cost=0,priced=0;
+            for(const r of items){
+              tokens+=(Number(r.inputTokens)||0)+(Number(r.cacheReadTokens)||0)+(Number(r.outputTokens)||0);
+              if(Number.isFinite(r.costUsd)){cost+=r.costUsd;priced+=1;}
+            }
+            return {id,label,count:items.length,tokens,cost,priced};
+          }).filter(Boolean);
+          if(groups.length<=1)return null;
+          return h('div',{className:'pt-card','data-testid':'agy-overview-source-breakdown',style:{padding:'10px 14px',display:'flex',flexWrap:'wrap',gap:'10px 18px',alignItems:'center'}},
+            ...groups.map(g=>h('button',{key:g.id,type:'button',onClick:()=>setSourceFilter(g.id),style:{display:'inline-flex',alignItems:'center',gap:8,border:0,background:'transparent',padding:'2px 4px',borderRadius:6,cursor:'pointer',color:'var(--foreground)',font:'inherit',fontSize:12.5}},
+              h('span',{style:{fontWeight:'var(--agy-fw-medium,500)'}},g.label),
+              h('span',{className:'pt-muted tabular-nums'},\`\${g.count} \${text('次','req')} · \${n(g.tokens)}\${g.priced?\` · \${money(g.cost)}\`:''}\`))));
+        })(),
+        h(Heatmap,{requests:summary.requests,range,metric:viewState.heatmapMetric||'tokens',onMetricChange:next=>updateViewState({heatmapMetric:next})}),`,
+    'native-panels.js Overview all-mode source breakdown strip',
+  );
+}
+
+export async function adaptOverviewSources(libDir, { patchFile, replaceOnce }) {
+  await patchFile(path.join(libDir, 'native-panels.js'), source => patchOverviewPanels(source, replaceOnce));
+}

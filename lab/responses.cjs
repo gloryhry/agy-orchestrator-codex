@@ -1,8 +1,7 @@
 'use strict';
 
-const { normalizeBaseUrl, messagesFor, toolsFor, httpError, postStream, clientHeaders,
+const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   cacheProfileFor } = require('./provider-wire.cjs');
-const { consumeProviderStream } = require('./model-provider-error.cjs');
 const { isOfficialOpenAI } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError, siwcRequestTier } = require('./siwc.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
@@ -195,20 +194,24 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
 }
 
 // Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
-async function generateResponses({ connection, request, signal, onChunk, onPost, onUsage, reasoningEffort, serviceTier, cache }) {
+async function generateResponses({
+  connection, request, signal, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase, reasoningEffort, serviceTier, cache,
+}) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
   const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...clientHeaders(connection, cache?.session) };
+  const headers = {
+    'content-type': 'application/json',
+    accept: 'text/event-stream',
+    ...clientHeaders(connection, generationSession(connection, cache?.session)),
+  };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
-  const response = await postStream(url, {
-    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { avoidReplay: isSiwc, onPost });
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
-  if (!response.ok) throw await httpError(response, connection.apiKey, formatError);
-  return consumeProviderStream(response, signal, connection.apiKey,
-    () => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey, signal, onUsage }));
+  return requestProviderStream(url, {
+    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
+  }, { apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders },
+  response => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase }));
 }
 
 module.exports = { generateResponses, requestFor };

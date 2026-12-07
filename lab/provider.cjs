@@ -3,9 +3,11 @@
 const { randomUUID } = require('node:crypto');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
-const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders,
-  cacheProfileFor } = require('./provider-wire.cjs');
-const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
+const {
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, requestProviderStream, clientHeaders, generationSession,
+  cacheProfileFor,
+} = require('./provider-wire.cjs');
+const { withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 
@@ -101,23 +103,25 @@ function toolParts(calls) {
 }
 
 async function generate(options) {
-  const { connection, request, signal, onChunk, onPost, onUsage, reasoningEffort, cache } = options;
+  const { connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onPhase, reasoningEffort, cache } = options;
   if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses(options);
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
   const payload = requestFor(connection, request, reasoningEffort, cache);
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...clientHeaders(connection, cache?.session) };
+  const headers = {
+    'content-type': 'application/json',
+    accept: 'text/event-stream',
+    ...clientHeaders(connection, generationSession(connection, cache?.session)),
+  };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
-  const response = await postStream(url, {
+  return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { onPost });
-  if (!response.ok) throw await httpError(response, connection.apiKey);
-  return consumeProviderStream(response, signal, connection.apiKey,
-    () => readCompletions(response, onChunk, onUsage, connection.apiKey));
+  }, { apiKey: connection.apiKey, onPost, onTransportFailure },
+  response => readCompletions(response, onChunk, onUsage, connection.apiKey, onPhase));
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey) {
+async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage);
   let finished = false;
@@ -139,13 +143,21 @@ async function readCompletions(response, onChunk, onUsage, apiKey) {
       const delta = choice.delta || {};
       const reasoning = delta.reasoning_content ?? delta.reasoning;
       if (typeof reasoning === 'string' && reasoning) {
+        onPhase?.({ phase: 'thinking' });
         await onChunk(responseChunk([{ text: reasoning, thought: true }]));
+      }
+      if ((typeof delta.content === 'string' && delta.content) || (typeof delta.refusal === 'string' && delta.refusal)) {
+        onPhase?.({ phase: 'streaming' });
       }
       if (typeof delta.content === 'string' && delta.content) {
         await onChunk(responseChunk([{ text: delta.content }]));
       }
       if (typeof delta.refusal === 'string' && delta.refusal) {
         await onChunk(responseChunk([{ text: delta.refusal }]));
+      }
+      if (onPhase && Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
+        const named = delta.tool_calls.find(fragment => typeof fragment?.function?.name === 'string' && fragment.function.name);
+        onPhase({ phase: 'tool-args', toolName: named?.function.name });
       }
       for (const fragment of delta.tool_calls || []) {
         if (!Number.isInteger(fragment.index) || fragment.index < 0) {

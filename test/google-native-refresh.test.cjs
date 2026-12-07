@@ -86,8 +86,8 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
   return { accounts, slot, restarts, observations, probes, refresh };
 }
 
-async function nativeSignIns({ accounts, slot }, expiry) {
-  slot.value = JSON.stringify(profile('old', expiry));
+async function nativeSignIns({ accounts, slot }, expiry, metadata = {}) {
+  slot.value = JSON.stringify({ ...profile('old', expiry), ...metadata });
   await accounts.list();
   const current = JSON.stringify(profile('current', Date.now() + 3600000));
   slot.value = current;
@@ -116,6 +116,29 @@ test('renews expired and near-expiry native Google accounts before replacing the
   }
 });
 
+test('removes native writer IDs from the staged and renewed profiles without dropping metadata', async t => {
+  const nativeMetadata = { fixture: true };
+  const savedProfile = {
+    ...profile('old', Date.now() - 60000), native_metadata: nativeMetadata, writer_id: 'previous-writer-fixture',
+  };
+  let staged;
+  const { refresh } = setup(t, { respond({ candidate, save }) {
+    staged = candidate;
+    save({
+      ...candidate,
+      writer_id: 'worker-writer-fixture',
+      token: { ...candidate.token, expiry: new Date(Date.now() + 3600000).toISOString() },
+    });
+    return { authResult: { hasValidAuth: true } };
+  } });
+
+  const renewed = await refresh('fixture-old', { savedProfile });
+  assert.equal(Object.hasOwn(staged, 'writer_id'), false);
+  assert.equal(Object.hasOwn(renewed, 'writer_id'), false);
+  assert.deepEqual(staged.native_metadata, nativeMetadata);
+  assert.deepEqual(renewed.native_metadata, nativeMetadata);
+});
+
 test('keeps the current session and saves a rotation when native verification fails', async t => {
   const state = setup(t, { outcome: 'reject-first' });
   const current = await nativeSignIns(state, Date.now() - 60000);
@@ -142,7 +165,7 @@ test('switches back to an expired saved login that the native service verified w
     },
   });
   const expiry = Date.now() - 60000;
-  const current = await nativeSignIns(state, expiry);
+  const current = await nativeSignIns(state, expiry, { writer_id: 'previous-writer-fixture' });
   await state.accounts.renewSavedAccounts();
   assert.equal(state.slot.value, current);
   assert.deepEqual(state.restarts, []);

@@ -1,4 +1,5 @@
 'use strict';
+const { proxyFetch } = require('./proxy-transport.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -59,7 +60,7 @@ function wait(promise, signal) {
   });
 }
 function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, providerMetadata, resourceUrl = SIWC_RESOURCE_URL,
-  redirectPort = 0, openBrowser, fetch: remote = (...args) => fetch(...args), now = Date.now, sendHostId = false }) {
+  redirectPort = 0, openBrowser, fetch: remote = proxyFetch, now = Date.now, sendHostId = false }) {
   let epoch = 0, login, rotation, metadata, keys;
   const empty = { status: 'disconnected', scopes: [] };
   function storageReady() {

@@ -3,10 +3,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import release
 from release import release_version
 
 
@@ -37,6 +39,15 @@ class ReleaseCommandTest(unittest.TestCase):
 
 
 class DualReleaseBuildTest(unittest.TestCase):
+    def test_validate_only_refuses_stale_antigravity_inputs_before_emitting_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            outputs = Path(temporary) / 'github-output'
+            with patch('release_inputs.latest_supported_antigravity_version', return_value='99.0.0'), \
+                    patch('sys.argv', ['release.py', '--validate-only', '--github-output', str(outputs)]):
+                with self.assertRaises(SystemExit):
+                    release.main()
+            self.assertFalse(outputs.exists())
+
     def test_each_native_build_reuses_inputs_and_records_both_editions(self):
         from unittest.mock import patch
         from release import build_release

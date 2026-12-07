@@ -1,5 +1,6 @@
 """Patch the macOS x64 language server."""
 
+import re
 import struct
 from pathlib import Path
 
@@ -11,10 +12,12 @@ from bundle_context import (
     X64ContextCapPatch,
     patch_x64_cap,
 )
-from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout
+from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, X64Pointer, patch_x64_layout
 
 
 class MachOX64Image:
+    BASE = 0x100000000
+
     def __init__(self, stream):
         self.stream = stream
         stream.seek(0)
@@ -25,6 +28,8 @@ class MachOX64Image:
         command_offset = 32
         commands_end = command_offset + commands_size
         self.filesz = None
+        self.segments = []
+        self.text_section = None
         for _ in range(command_count):
             stream.seek(command_offset)
             command_header = stream.read(8)
@@ -38,15 +43,30 @@ class MachOX64Image:
                 segment = stream.read(min(size, 72))
                 if len(segment) < 72:
                     raise ValueError("truncated Mach-O segment command")
+                vmaddr = struct.unpack_from("<Q", segment, 24)[0]
+                fileoff, filesize = struct.unpack_from("<QQ", segment, 40)
+                self.segments.append((vmaddr - self.BASE, fileoff, filesize))
                 if segment[8:24].rstrip(b"\0") == b"__TEXT":
-                    vmaddr = struct.unpack_from("<Q", segment, 24)[0]
-                    fileoff, self.filesz = struct.unpack_from("<QQ", segment, 40)
-                    if vmaddr != 0x100000000 or fileoff != 0:
+                    if vmaddr != self.BASE or fileoff != 0:
                         raise ValueError("expected Mach-O __TEXT to map file offset zero at 0x100000000")
-                    break
+                    self.filesz = filesize
+                    self.text_section = self._find_text_section(stream, command_offset, size, segment)
             command_offset += size
         if self.filesz is None:
             raise ValueError("expected a Mach-O __TEXT segment")
+
+    @staticmethod
+    def _find_text_section(stream, command_offset, size, segment):
+        section_count = struct.unpack_from("<I", segment, 64)[0]
+        if 72 + 80 * section_count > size:
+            raise ValueError("truncated Mach-O section table")
+        stream.seek(command_offset + 72)
+        for _ in range(section_count):
+            section = stream.read(80)
+            if section[:16].rstrip(b"\0") == b"__text":
+                address, length = struct.unpack_from("<QQ", section, 32)
+                return address - MachOX64Image.BASE, struct.unpack_from("<I", section, 48)[0], length
+        return None
 
     def check_range(self, rva, size):
         if rva < 0 or size < 0 or rva + size > self.filesz:
@@ -61,6 +81,30 @@ class MachOX64Image:
         self.check_range(rva, len(data))
         self.stream.seek(rva)
         self.stream.write(data)
+
+    # Pointers hold absolute addresses at the fixed __TEXT base.
+    def read_address(self, rva):
+        return struct.unpack("<Q", self.read_rva(rva, 8))[0] - self.BASE
+
+    def write_address(self, rva, target_rva):
+        self.write_rva(rva, struct.pack("<Q", self.BASE + target_rva))
+
+    def code_regions(self):
+        if self.text_section is None:
+            raise ValueError("expected a Mach-O __TEXT,__text section")
+        address, offset, length = self.text_section
+        self.stream.seek(offset)
+        yield address, self.stream.read(length)
+
+    def address_slots(self, target_rva):
+        """Addresses of the aligned pointers in any segment that hold `target_rva`."""
+        key = re.compile(re.escape(struct.pack("<Q", self.BASE + target_rva)))
+        slots = []
+        for address, offset, length in self.segments:
+            self.stream.seek(offset)
+            data = self.stream.read(length)
+            slots += [address + match.start() for match in key.finditer(data) if (address + match.start()) % 8 == 0]
+        return slots
 
 
 # The cave is zero padding between __eh_frame and the end of __TEXT.
@@ -109,11 +153,35 @@ MACOS_X64_LAYOUTS = {
             X64LengthPatch(0x2B36B7D, "48c744245007000000", 5, "codeassistclient.NewFileTokenStorage"),
         ),
     ),
+    "2.38.0": X64Layout(
+        cave_rva=0xA27EE00, account_rva=0xA27EE00, fallback_rva=0xA27EE0C, plugin_rva=0xA27EE15, byok_rva=0xA27EE29,
+        original_account_rva=0x3E89EFC, original_fallback_rva=0x3E2A100, original_plugin_rva=0x3F338CA,
+        original_byok_rva=0x3EFC598,
+        loads=(
+            X64LeaPatch(0x307CB8B, "488d0d6ad3e000", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x0FBB9C6, "488d152fe5ec02", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x0FBD111, "488d15e4cdec02", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x0FBBEC6, "488d152fe0ec02", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x2BF8FC0, "488d1539112301", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x2C38866, "488d1593181f01", "fallback", "codeassistclient.NewFileTokenStorage"),
+            X64LeaPatch(0x0FBB619, "488d1daa82f702", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x2BF8FB7, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2C3885D, "48c744245007000000", 5, "codeassistclient.NewFileTokenStorage"),
+        ),
+        # Static service name headers in __TEXT,__rodata.
+        pointers=(
+            X64Pointer(0x48B7620, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x48B7630, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 MACOS_X64_CAP_PATCHES = {
     "2.36.0": X64ContextCapPatch(sequence_rva=0x179C87E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179C88D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.37.0": X64ContextCapPatch(sequence_rva=0x179DEFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179DF0D, original_hex=WINDOWS_CAP_ORIGINAL),
+    "2.38.0": X64ContextCapPatch(sequence_rva=0x17DDFFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x17DE00D, original_hex=WINDOWS_CAP_ORIGINAL),
 }
 
 

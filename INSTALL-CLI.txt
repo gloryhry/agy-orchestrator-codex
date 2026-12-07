@@ -1,16 +1,17 @@
 Antigravity Lab CLI
 
-准备官方 agy 1.5.16、Python 3.9+ 和 Node.js 22+，完整解压本包。
-With the official agy 1.5.16, Python 3.9+, and Node.js 22+ installed, extract this ZIP.
+准备官方 agy 1.5.25（也支持 1.5.16）、Python 3.9+ 和 Node.js 22+，完整解压本包。
+With the official agy 1.5.25 (or 1.5.16), Python 3.9+, and Node.js 22+ installed, extract this ZIP.
 
 进入本文件所在目录，在终端运行 / From this folder, run in a terminal:
   macOS / Linux:  python3 scripts/install_cli.py
   Windows:        py -3 scripts/install_cli.py
 
-安装器从 PATH 查找原版 agy。也可以用 --source 指定官方可执行文件，
-或用 --output 指定一个空目录，生成可移动的同平台副本。
-The installer finds the official agy on PATH. Use --source to select its executable,
-or --output to build a portable copy in an empty directory for the same platform.
+安装器从 PATH 查找原版 agy。如果下载的可执行文件名为 antigravity（Windows 为 antigravity.exe），请用 --source 指定路径。
+用 --output 指定一个空目录可生成可移动的同平台副本。
+The installer finds the official agy on PATH. If the downloaded executable is named
+antigravity (antigravity.exe on Windows), pass its path with --source.
+Use --output to build a portable copy in an empty directory for the same platform.
 
 首次使用 / First run:
   agy-lab init
@@ -19,5 +20,16 @@ or --output to build a portable copy in an empty directory for the same platform
 如果命令不在 PATH 上，使用安装器打印的完整路径。
 If the command isn't on PATH, use the full path printed by the installer.
 
+ChatGPT 订阅 / ChatGPT subscriptions:
+  agy-lab chatgpt login
+  agy-lab chatgpt quota
+  agy-lab chatgpt quota --local
+quota 显示各账号可用的剩余额度与本机用量。--local 只看 Lab 的记录，不查询本机 Codex。
+quota shows available account limits and local usage. Use --local to skip the local Codex lookup.
+
+检查并安装更新 / Check for and install updates:
+  agy-lab update --check
+  agy-lab update
+
 使用说明 / Usage: https://github.com/Fanch-hui/agy-lab#独立终端命令-agy-lab
-Official agy 1.5.16: https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16
+Official agy 1.5.25: https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25

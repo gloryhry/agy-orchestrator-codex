@@ -1,4 +1,5 @@
 'use strict';
+const { proxyFetch } = require('./proxy-transport.cjs');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -96,7 +97,9 @@ async function requireDesktopScope(token, fetchImpl, signal) {
   }
 }
 
-async function exchangeGoogleRefreshToken(refreshToken, { client = desktopClient, fetchImpl = fetch, signal, onRotation } = {}) {
+async function exchangeGoogleRefreshToken(refreshToken, {
+  client = desktopClient, fetchImpl = proxyFetch, signal, onRotation, savedProfile,
+} = {}) {
   if (typeof refreshToken !== 'string' || !refreshToken) throw new Error('缺少 Refresh Token。');
   if (typeof client?.client_id !== 'string' || !client.client_id) {
     throw new Error('这份构建未配置 Google OAuth 客户端，无法导入 Refresh Token；请使用官方安装器或通过「添加 Google 账号」登录。');
@@ -143,13 +146,18 @@ async function exchangeGoogleRefreshToken(refreshToken, { client = desktopClient
   if (info.body?.email_verified !== true || !/^[^\s@]+@[^\s@]+$/.test(email)) {
     throw new Error('Google 未返回已验证的邮箱，请使用「添加 Google 账号」重新授权。');
   }
+  const token = {
+    access_token: body.access_token,
+    refresh_token: body.refresh_token || refreshToken,
+    token_type: 'Bearer',
+    expiry: new Date(expiresAt).toISOString(),
+  };
+  if (savedProfile && typeof savedProfile === 'object') {
+    const { writer_id: _writerId, id_token: _idToken, ...profile } = savedProfile;
+    return { ...profile, auth_method: profile.auth_method || 'consumer', id_token_email: email, token };
+  }
   return {
-    token: {
-      access_token: body.access_token,
-      refresh_token: body.refresh_token || refreshToken,
-      token_type: 'Bearer',
-      expiry: new Date(expiresAt).toISOString(),
-    },
+    token,
     auth_method: 'consumer',
     id_token_email: email,
     ...(typeof body.id_token === 'string' && body.id_token && { id_token: body.id_token }),

@@ -149,6 +149,23 @@ function parseFrame({ data, format }) {
   throw new Error(format === 'JSON' ? 'The model provider returned invalid JSON' : 'The model provider returned invalid stream data');
 }
 
+function emitPhase(type, event, onPhase) {
+  if (!onPhase) return;
+  if (type === 'response.output_item.added') {
+    const item = event.item;
+    if (item?.type === 'reasoning') onPhase({ phase: 'thinking' });
+    else if (item?.type === 'function_call') onPhase({ phase: 'tool-args', toolName: item.name });
+    else if (item?.type === 'message') onPhase({ phase: 'streaming' });
+    return;
+  }
+  if (type === 'response.function_call_arguments.delta') onPhase({ phase: 'tool-args' });
+  else if (type === 'response.reasoning_summary_part.added') onPhase({ phase: 'thinking' });
+  else if (DELTA_TYPES.has(type)) {
+    const part = DELTA_TYPES.get(type);
+    onPhase({ phase: part === 'summary_text' || part === 'reasoning_text' ? 'thinking' : 'streaming' });
+  }
+}
+
 async function emitDelta(type, event, onChunk, openai, streamed) {
   const kind = DELTA_TYPES.get(type);
   if (!kind || (openai && kind === 'reasoning_text')) return;
@@ -194,6 +211,7 @@ async function readResponses(response, onChunk, options) {
         // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
         return await emitCompleted(snapshot, onChunk, options, streamed, usage);
       }
+      emitPhase(type, event, options.onPhase);
       await emitDelta(type, event, onChunk, openai, streamed);
       end = 'read_error';
     }

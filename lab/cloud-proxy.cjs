@@ -5,7 +5,7 @@
 // response bodies only to record their structure; header values are never passed to it.
 const { randomUUID } = require('node:crypto');
 const http = require('node:http');
-const https = require('node:https');
+const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 const { readBody, MAX_BODY } = require('./http-body.cjs');
 
@@ -50,14 +50,13 @@ function collectResponse(incoming, inventory, request) {
   });
 }
 
-async function fetchExperimentCatalogue({ upstream, agent, inventory }, request, response, value) {
+async function fetchExperimentCatalogue({ upstream, transport, inventory }, request, response, value) {
   const project = value?.project || value?.metadata?.duetProject;
   if (typeof project !== 'string' || !project) {
     throw Object.assign(new Error('Missing Cloud Code project'), { code: 'CLOUD_CATALOGUE_PROJECT_MISSING' });
   }
 
   const target = new URL(CATALOGUE_PATH, upstream);
-  const client = target.protocol === 'https:' ? https : http;
   const body = JSON.stringify({ project });
   const headers = [
     'Host', target.host,
@@ -72,9 +71,10 @@ async function fetchExperimentCatalogue({ upstream, agent, inventory }, request,
   let status = 'upstream-error';
   try {
     const incoming = await new Promise((resolve, reject) => {
-      const outgoing = client.request(target, { method: 'POST', agent, headers, signal }, resolve);
-      outgoing.once('error', reject);
-      outgoing.end(body);
+      transport.request(target, { method: 'POST', headers, signal }, resolve).then(outgoing => {
+        outgoing.once('error', reject);
+        outgoing.end(body);
+      }, reject);
     });
     status = incoming.statusCode;
     if (status !== 200) {
@@ -140,10 +140,9 @@ function rewriteResponse(incoming, response, inventory, request, rewrite, record
   });
 }
 
-function forward({ upstream, agent, inventory }, request, response, body, model, rewrite) {
+async function forward({ upstream, transport, inventory }, request, response, body, model, rewrite) {
   // Only origin-form paths are accepted, so a request can never redirect the proxy to another host.
   const target = new URL(upstream.origin + request.url);
-  const client = target.protocol === 'https:' ? https : http;
   let recorded = false;
   const record = status => {
     if (recorded) return;
@@ -153,7 +152,9 @@ function forward({ upstream, agent, inventory }, request, response, body, model,
   // Raw header arrays bypass Node's defaults, so Host and the body length are set explicitly.
   const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders)];
   if (request.headers['content-length'] === undefined && body.length) headers.push('Content-Length', String(body.length));
-  const outgoing = client.request(target, { method: request.method, agent, headers }, incoming => {
+  const controller = new AbortController();
+  response.once('close', () => { if (!response.writableFinished) controller.abort(); });
+  const onResponse = incoming => {
     incoming.on('error', () => {
       record('upstream-error');
       if (!response.destroyed && !response.writableEnded) response.destroy();
@@ -166,11 +167,8 @@ function forward({ upstream, agent, inventory }, request, response, body, model,
     response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
     if (inventory.wantsResponse(request.url)) collectResponse(incoming, inventory, request);
     incoming.pipe(response);
-  });
-  response.on('close', () => {
-    if (!response.writableFinished) outgoing.destroy();
-  });
-  outgoing.on('error', error => {
+  };
+  function onError(error) {
     record('upstream-error');
     if (response.writableEnded || response.destroyed) return;
     if (response.headersSent) {
@@ -179,8 +177,14 @@ function forward({ upstream, agent, inventory }, request, response, body, model,
     }
     response.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify({ error: { code: 502, message: `Cloud endpoint unreachable: ${error.code || error.message}` } }));
-  });
-  outgoing.end(body);
+  }
+  try {
+    const outgoing = await transport.request(target, { method: request.method, headers, signal: controller.signal }, onResponse);
+    outgoing.on('error', onError);
+    outgoing.end(body);
+  } catch (error) {
+    onError(error);
+  }
 }
 
 const probes = new Map();
@@ -203,12 +207,12 @@ function expectProbe() {
 // `external` optionally serves generations for external models and extends the catalogue:
 // { matches(model), handle(envelope, response), rewriteCatalogue(catalogue),
 //   rewriteExperiments?(document, fetchCatalogue) }.
-async function startCloudProxy({ upstream, inventoryFile, external }) {
+async function startCloudProxy({ upstream, inventoryFile, external, resolveProxy, allowLoopback }) {
   const upstreamUrl = new URL(upstream);
   if (upstreamUrl.pathname !== '/' || upstreamUrl.search) throw new Error('Cloud endpoint must be an origin');
   const inventory = new Inventory(inventoryFile);
-  const agent = new (upstreamUrl.protocol === 'https:' ? https : http).Agent({ keepAlive: true });
-  const context = { upstream: upstreamUrl, agent, inventory };
+  const transport = createProxyRequestPool({ resolveProxy, allowLoopback });
+  const context = { upstream: upstreamUrl, transport, inventory };
   const externalGenerations = new Map();
 
   async function serveExternal(method, url, model, value, response) {
@@ -262,7 +266,7 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     if (pathname === EXPERIMENTS_PATH && external?.rewriteExperiments) {
       rewrite = document => external.rewriteExperiments(document, () => fetchExperimentCatalogue(context, request, response, value));
     }
-    forward(context, request, response, body, model, rewrite);
+    await forward(context, request, response, body, model, rewrite);
   };
   let host;
   const server = http.createServer((request, response) => {
@@ -292,7 +296,7 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
       await new Promise(resolve => {
         server.close(resolve);
         server.closeAllConnections();
-        agent.destroy();
+        transport.destroy();
       });
       // The socket close aborts generation; wait for its final diagnostic before flushing.
       // Generations from the SSH gate may live on another HTTP server.

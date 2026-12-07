@@ -20,12 +20,12 @@ function temp(t) {
 
 async function childAccount(t, directory, url) {
   const script = `
-    const remote = global.fetch;
-    global.fetch = (url, init) => {
-      const target = new URL(url);
+    const { mock } = require('node:test');
+    const { redirectUpstream } = require(process.env.AGY_AUTH_HELPER);
+    redirectUpstream(mock, target => {
       if (target.origin !== 'https://auth.openai.com') throw new Error('Unexpected fixture endpoint');
-      return remote(new URL(target.pathname, process.env.AGY_AUTH_FIXTURE), init);
-    };
+      return new URL(target.pathname, process.env.AGY_AUTH_FIXTURE);
+    });
     const encryption = {
       masterKey() {},
       isAvailable: () => true,
@@ -52,6 +52,7 @@ async function childAccount(t, directory, url) {
     env: {
       PATH: process.env.PATH,
       AGY_AUTH_MODULE: path.resolve(__dirname, '../lab/cli-chatgpt.cjs'),
+      AGY_AUTH_HELPER: path.join(__dirname, 'helpers', 'upstream-http.cjs'),
       AGY_ACCOUNT_DIR: directory,
       AGY_AUTH_FIXTURE: url,
     },

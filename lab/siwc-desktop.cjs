@@ -25,5 +25,5 @@ function defaults() {
   }
   return singleton;
 }
-module.exports = Object.fromEntries(['list', 'add', 'signIn', 'setActive', 'remove', 'getAccessToken']
+module.exports = Object.fromEntries(['list', 'add', 'signIn', 'setActive', 'remove', 'getAccessToken', 'getActiveAccount']
   .map(key => [key, (...args) => defaults()[key](...args)]));

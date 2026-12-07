@@ -1,4 +1,5 @@
 'use strict';
+const { proxyFetch } = require('./proxy-transport.cjs');
 
 const { recordsOf, fields, preview } = require('./google-import.cjs');
 const { AICODE_SCOPE, clientId, exchangeGoogleRefreshToken } = require('./google-oauth.cjs');
@@ -51,7 +52,7 @@ function profileFromInfo(accessToken, refreshToken, idToken, info) {
 
 const ACCESS_REJECTED = 'GOOGLE_ACCESS_REJECTED';
 
-async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, { fetchImpl = fetch, signal } = {}) {
+async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, { fetchImpl = proxyFetch, signal } = {}) {
   let info;
   try {
     const response = await fetchImpl('https://oauth2.googleapis.com/tokeninfo', {
@@ -102,10 +103,10 @@ async function verifyRenewedGoogleProfile(profile, email, options) {
     accessToken: profile.token.access_token, email, idToken: profile.id_token,
   }, options).catch(error => {
     if (error.code !== ACCESS_REJECTED) throw error;
-    throw new Error('Google 未接受已保存的访问令牌，请重新登录这个账号。');
+    throw Object.assign(new Error('Google 未接受已保存的访问令牌，请重新登录这个账号。'), { code: ACCESS_REJECTED });
   });
   return { ...profile, id_token_email: verified.id_token_email,
     token: { ...profile.token, expiry: verified.token.expiry } };
 }
 
-module.exports = { preview, verifyBackup, verifyRenewedGoogleProfile };
+module.exports = { ACCESS_REJECTED, preview, verifyBackup, verifyRenewedGoogleProfile };

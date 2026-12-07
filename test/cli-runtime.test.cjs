@@ -11,6 +11,7 @@ const { text: streamText } = require('node:stream/consumers');
 const { promisify } = require('node:util');
 const test = require('node:test');
 const { gzipSync } = require('node:zlib');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCliRuntime, startCliCloudProxy } = require('../lab/cli-runtime.cjs');
 const run = promisify(execFile);
 
@@ -91,6 +92,63 @@ function sessionInstruction(state, id, rule) {
     'Common instruction one.', 'Common instruction two.', 'Common instruction three.',
     `Active rule: ${rule}.`, 'Common instruction four.',
   ].join('\n\n') }] };
+}
+
+for (const mode of ['local', 'google']) {
+  test(`${mode} CLI records Auto review quota against its pinned subscription account`, async t => {
+    const state = stateDirectory(t);
+    const accountId = '11111111-1111-4111-8111-111111111111';
+    const { writeAutoReviewConfig } = require('../lab/auto-review.cjs');
+    writeAutoReviewConfig(state, { mode: 'chatgpt', accountId });
+    let tokenReads = 0;
+    const connections = {
+      listConnections: () => [{ id: 'fixture', model: 'fixture-chat', baseUrl: 'https://example.test/v1' }],
+      getConnection: async () => assert.fail('the pinned Auto reviewer must override the chat connection'),
+      chatgptToken: async (_signal, requestedAccount) => {
+        assert.equal(requestedAccount, accountId);
+        tokenReads++;
+        return 'pinned-review-token';
+      },
+    };
+    mockUpstream(t, async (url, options) => {
+      assert.equal(url, 'https://api.openai.com/v1/responses');
+      assert.equal(options.headers.authorization, 'Bearer pinned-review-token');
+      assert.equal(JSON.parse(options.body).model, 'codex-auto-review');
+      return Response.json({
+        object: 'response', status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'safe' }] }],
+        usage: { input_tokens: 11, output_tokens: 3 },
+      });
+    });
+    const runtime = mode === 'local' ? await startCliRuntime(connections, state)
+      : await startCliCloudProxy(connections, state, 'http://127.0.0.1:1');
+    let closed = false;
+    t.after(() => closed ? undefined : runtime.close());
+    const request = {
+      systemInstruction: { parts: [{ text: 'You are the command safety adjudicator.' }] },
+      contents: [{ role: 'user', parts: [{ text: 'Classify a read-only command.' }] }],
+      tools: [{ functionDeclarations: [{
+        name: 'submit_verdict', parameters: { type: 'OBJECT', properties: { reversible: { type: 'BOOLEAN' } } },
+      }] }],
+    };
+    const url = mode === 'local'
+      ? `http://127.0.0.1:${runtime.port}/v1beta/models/agy-ext-fixture:streamGenerateContent`
+      : runtime.url + '/v1internal:streamGenerateContent';
+    const response = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...(mode === 'local' ? { 'x-goog-api-key': runtime.key } : {}) },
+      body: JSON.stringify(mode === 'local' ? request : { model: 'agy-ext-fixture', request }),
+    });
+    assert.equal(response.status, 200, await response.text());
+    await runtime.close();
+    closed = true;
+    const quota = JSON.parse(fs.readFileSync(path.join(state, 'chatgpt-quota.json'), 'utf8'));
+    assert.equal(tokenReads, 1);
+    assert.deepEqual(Object.keys(quota.accounts), [accountId]);
+    const buckets = Object.values(quota.accounts[accountId].buckets);
+    assert.equal(buckets.reduce((total, bucket) => total + bucket.r, 0), 1);
+    assert.equal(buckets.reduce((total, bucket) => total + bucket.in, 0), 11);
+    assert.equal(buckets.reduce((total, bucket) => total + bucket.out, 0), 3);
+  });
 }
 
 test('local sessions route independently and adopt lasting instruction changes', async t => {

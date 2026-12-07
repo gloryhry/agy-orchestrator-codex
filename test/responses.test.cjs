@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { generateResponses, requestFor } = require('../lab/responses.cjs');
 
 async function serverFor(handler, context) {
@@ -123,7 +124,7 @@ test('reports an unfinished response stream', async context => {
 });
 
 function mockSubscription(context, replies, onChunk = () => {}) {
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
+  mockUpstream(context, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     assert.equal(JSON.parse(options.body).stream, true);
     return replies.shift();
@@ -155,7 +156,8 @@ test('finishes at the Responses terminal event and preserves split usage without
   ];
   let closed = false;
   let posts = 0;
-  t.mock.method(globalThis, 'fetch', () => {
+  mockUpstream(t, url => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
     posts++;
     return subscriptionSse(new ReadableStream({
       start(controller) {
@@ -186,7 +188,7 @@ test('keeps a resumed subscription prefix stable when the host reorders structur
   const payloads = [];
   const privateReasoning = { type: 'reasoning', encrypted_content: 'fixture-reasoning', summary: [] };
   const providerCall = { type: 'function_call', call_id: 'call_sample', name: 'read_file', arguments: '{ "z": 1, "a": 2 }' };
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
+  mockUpstream(context, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const sequence = payloads.push(JSON.parse(options.body));
     return Response.json({ status: 'completed', output: sequence === 1 ? [privateReasoning, providerCall] : [] });

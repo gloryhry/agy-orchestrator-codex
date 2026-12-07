@@ -17,6 +17,7 @@ DESKTOP_ACTIONS = (
     ('Connections', '账号与模型连接…', '--agy-lab-open-connections'),
     ('CloudInventory', '显示云端请求清单', '--agy-lab-show-cloud-inventory'),
     ('ExportErrors', '导出错误信息…', '--agy-lab-export-errors'),
+    ('CheckForUpdates', '检查更新…', '--agy-lab-check-for-updates'),
 )
 
 

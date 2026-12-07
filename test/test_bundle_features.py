@@ -1,5 +1,6 @@
 from contextlib import ExitStack
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -19,14 +20,14 @@ class BundleFeaturesTest(unittest.TestCase):
                         tempfile.TemporaryDirectory() as temporary, ExitStack() as contexts:
                     root = Path(temporary)
                     lab = root / 'lab'
-                    lab.mkdir()
-                    (lab / 'main.cjs').write_bytes((PROJECT_ROOT / 'lab/main.cjs').read_bytes())
+                    shutil.copytree(PROJECT_ROOT / 'lab', lab,
+                                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'google-oauth-client.json'))
                     (lab / 'google-oauth-client.json').write_text('stale source configuration')
                     (lab / '__pycache__').mkdir()
                     (lab / '__pycache__/cached.pyc').touch()
                     (lab / 'cached.pyc').touch()
                     (lab / 'cli-runtime.cjs').write_text('standalone CLI only')
-                    for name in ('patch_main', 'patch_paths', 'patch_language_server', 'patch_error_backend', 'patch_wsl', 'patch_menu', 'patch_updater'):
+                    for name in ('patch_main', 'patch_paths', 'patch_language_server', 'patch_error_backend', 'patch_wsl', 'patch_menu', 'patch_updater', 'patch_preload_lab', 'patch_ipc_updater'):
                         contexts.enter_context(patch('bundle_base.' + name))
                     contexts.enter_context(patch('bundle_ssh.patch_ssh'))
                     contexts.enter_context(patch('bundle_base.read_google_oauth_client', return_value=client))
@@ -46,7 +47,7 @@ class BundleFeaturesTest(unittest.TestCase):
             with self.subTest(chinese=chinese, panel=panel), tempfile.TemporaryDirectory() as temporary:
                 app = Path(temporary)
                 patches = [patch('bundle_base.' + name) for name in
-                           ('patch_main', 'patch_paths', 'patch_language_server', 'patch_error_backend', 'patch_wsl', 'patch_menu', 'patch_updater')]
+                           ('patch_main', 'patch_paths', 'patch_language_server', 'patch_error_backend', 'patch_wsl', 'patch_menu', 'patch_updater', 'patch_preload_lab', 'patch_ipc_updater')]
                 for mock in patches:
                     mock.start()
                     self.addCleanup(mock.stop)

@@ -6,15 +6,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+from bundle_cli_windows import WINDOWS_CLI_CAP_PATCHES, WINDOWS_CLI_LAYOUTS  # noqa: E402
 from bundle_login import (  # noqa: E402
     PE64Image,
     STORAGE_LITERALS,
+    literal_block,
     WINDOWS_X64_2_35,
     WINDOWS_X64_LAYOUTS,
     X64Layout,
     X64LeaPatch,
     X64LengthPatch,
     _patch_windows_x64,
+    _x64_originals,
     strip_pe_signature,
 )
 
@@ -110,7 +113,8 @@ class WindowsPEPatchTest(unittest.TestCase):
             binary = self.write_binary(temporary, data)
             _patch_windows_x64(binary, "2.35.2", layout)
             patched = binary.read_bytes()
-        self.assertEqual(patched[0x480:0x480 + len(STORAGE_LITERALS)], STORAGE_LITERALS)
+        names = literal_block(STORAGE_LITERALS, set())[0]
+        self.assertEqual(patched[0x480:0x480 + len(names)], names)
         for patch, target in (
             (layout.loads[0], layout.account_rva),
             (layout.loads[1], layout.fallback_rva),
@@ -192,12 +196,8 @@ class WindowsPEPatchTest(unittest.TestCase):
                 self.assertEqual(immediate, 7)
 
     def test_layout_templates_target_original_literals(self):
-        for layout in set(WINDOWS_X64_LAYOUTS.values()):
-            original_targets = {
-                "account": layout.original_account_rva,
-                "fallback": layout.original_fallback_rva,
-                "plugin": layout.original_plugin_rva,
-            }
+        for layout in set(WINDOWS_X64_LAYOUTS.values()) | set(WINDOWS_CLI_LAYOUTS.values()):
+            original_targets = _x64_originals(layout)
             for patch in layout.loads:
                 with self.subTest(rva=hex(patch.rva), function=patch.function):
                     expected = bytes.fromhex(patch.expected_hex)
@@ -209,6 +209,12 @@ class WindowsPEPatchTest(unittest.TestCase):
                     expected = bytes.fromhex(patch.expected_hex)
                     immediate = struct.unpack_from("<I", expected, patch.immediate_offset)[0]
                     self.assertEqual(immediate, 7)
+
+    def test_cli_layouts_cover_context_and_storage_names(self):
+        self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), set(WINDOWS_CLI_LAYOUTS))
+        layout = WINDOWS_CLI_LAYOUTS["1.5.25"]
+        self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
+        self.assertEqual({patch.literal for patch in layout.loads}, {"account", "fallback", "plugin", "unified"})
 
     def strip_in_dist(self, data):
         dist = Path(__file__).resolve().parent.parent / "dist"

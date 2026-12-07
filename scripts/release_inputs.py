@@ -20,6 +20,11 @@ from urllib.request import Request, urlopen
 import zipfile
 
 from bundle_base import OFFICIAL_REQUIREMENT, sha256_file, verified_electron_archive
+from bundle_context import MACOS_CAP_OFFSETS, WINDOWS_X64_CAP_PATCHES
+from bundle_linux_server import LINUX_X64_CAP_PATCHES, LINUX_X64_LAYOUTS, LINUX_X64_SERVER_SHA256
+from bundle_login import MACOS_LAYOUTS, WINDOWS_X64_LAYOUTS
+from platform_linux import LINUX_APP_SHA256
+from platform_windows import WINDOWS_INPUT_SHA256
 from platform_linux import identify_verified_source as identify_linux_source
 from platform_windows import identify_verified_source as identify_windows_source, validate_installer
 
@@ -28,8 +33,33 @@ MANIFEST_PATH = Path(__file__).with_name('release-inputs.json')
 ADDON_PATCH = Path(__file__).parents[1] / 'plugins' / 'agy-context-speed.lab.patch'
 
 
+def supported_antigravity_versions():
+    """Versions with source verification and every patch required by all release targets."""
+    registries = (
+        LINUX_APP_SHA256, LINUX_X64_SERVER_SHA256, LINUX_X64_LAYOUTS, LINUX_X64_CAP_PATCHES,
+        WINDOWS_INPUT_SHA256, WINDOWS_X64_LAYOUTS, WINDOWS_X64_CAP_PATCHES,
+        MACOS_LAYOUTS, MACOS_CAP_OFFSETS,
+    )
+    return set.intersection(*(set(registry) for registry in registries))
+
+
+def latest_supported_antigravity_version():
+    versions = supported_antigravity_versions()
+    if not versions:
+        raise RuntimeError('No Antigravity version is supported by every native release target')
+    return max(versions, key=lambda value: tuple(map(int, value.split('.'))))
+
+
 def load_manifest():
-    return json.loads(MANIFEST_PATH.read_text(encoding='utf-8'))
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding='utf-8'))
+    latest = latest_supported_antigravity_version()
+    if manifest.get('antigravity_version') != latest:
+        raise RuntimeError(
+            f"Release inputs must use latest supported Antigravity {latest}; "
+            f"found {manifest.get('antigravity_version')!r}. Update and verify the official inputs "
+            "in scripts/release-inputs.json before building or publishing."
+        )
+    return manifest
 
 
 def download_verified(url, destination, expected_sha256=None, verify=None):

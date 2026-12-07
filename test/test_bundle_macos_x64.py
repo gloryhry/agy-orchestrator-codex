@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from bundle_login import STORAGE_LITERALS, patch_x64_layout  # noqa: E402
+from bundle_login import STORAGE_LITERALS, literal_block, patch_x64_layout  # noqa: E402
 from bundle_macos_x64 import MACOS_X64_CAP_PATCHES, MACOS_X64_LAYOUTS, MachOX64Image  # noqa: E402
 from platform_macos import macho_arch  # noqa: E402
 from test_bundle_wsl import FlatImage, populated_flat  # noqa: E402
@@ -48,7 +48,8 @@ class MacOSX64LayoutTest(unittest.TestCase):
     def test_zero_filled_cave_is_accepted(self):
         data, layout = populated_flat(0)
         patch_x64_layout(FlatImage(data), layout)
-        self.assertEqual(data[layout.cave_rva:layout.cave_rva + len(STORAGE_LITERALS)], STORAGE_LITERALS)
+        names = literal_block(STORAGE_LITERALS, set())[0]
+        self.assertEqual(data[layout.cave_rva:layout.cave_rva + len(names)], names)
 
 
 class MachOX64ImageTest(unittest.TestCase):

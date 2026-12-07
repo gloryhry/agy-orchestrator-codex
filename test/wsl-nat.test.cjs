@@ -107,22 +107,11 @@ exec "$@"
   } else {
     session = await startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl });
   }
-  assert.equal(session.cloudEndpoint, 'http://agy-lab-cloud.invalid');
-  const proxyEnv = new URL(session.proxyEnv);
-  const credential = Buffer.from(
-    `${decodeURIComponent(proxyEnv.username)}:${decodeURIComponent(proxyEnv.password)}`,
-  ).toString('base64');
-  const proxyUrl = proxyEnv.origin;
-  const cloudHost = new URL(session.cloudEndpoint).host;
-  assert.equal(proxyEnv.hostname, '127.0.0.1');
-  function cloudRequest(path, options = {}) {
-    return {
-      ...options,
-      path: session.cloudEndpoint + path,
-      headers: { Host: cloudHost, 'Proxy-Authorization': 'Basic ' + credential, ...options.headers },
-    };
-  }
-  return { ...session, proxyUrl, cloudRequest, peerPid: Number(fs.readFileSync(wslExe + '.pid', 'utf8')) };
+  assert.match(session.cloudEndpoint, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(session.proxyEnv, undefined);
+  assert.equal(session.hostBridgeUrl, hostBridgeUrl ? session.cloudEndpoint : undefined);
+  const cloudRequest = (path, options = {}) => ({ ...options, path });
+  return { ...session, cloudRequest, peerPid: Number(fs.readFileSync(wslExe + '.pid', 'utf8')) };
 }
 
 test('the desktop selects WSL NAT when loopback is isolated and delivers concurrent requests', posixOnly, async context => {
@@ -151,7 +140,7 @@ test('the desktop selects WSL NAT when loopback is isolated and delivers concurr
   });
   const session = await start(context, proxyEndpoint, hostBridge, { desktop: true });
   try {
-    const model = await openRequest(session.proxyUrl, session.cloudRequest(MODEL_PATH, {
+    const model = await openRequest(session.cloudEndpoint, session.cloudRequest(MODEL_PATH, {
       method: 'POST', body: [modelBody.subarray(0, 40 * 1024), modelBody.subarray(40 * 1024)],
       headers: { 'Content-Type': 'application/octet-stream', Authorization: 'Bearer fixture-google-token' },
     })).response;
@@ -160,7 +149,7 @@ test('the desktop selects WSL NAT when loopback is isolated and delivers concurr
     const iterator = await readFirstEvent(model);
 
     const [google, host] = await Promise.all([
-      fetchBody(session.proxyUrl, session.cloudRequest(GOOGLE_PATH)),
+      fetchBody(session.cloudEndpoint, session.cloudRequest(GOOGLE_PATH)),
       fetchBody(session.hostBridgeUrl, { method: 'POST', path: HOST_PATH,
         headers: { Authorization: 'Bearer fixture-native-token', 'Content-Length': '3' },
         body: [Buffer.from([1, 0, 255])],
@@ -201,15 +190,39 @@ test('WSL NAT exposes an interrupted model response after delivering the first e
     upstream.resolve(response);
   });
   const session = await start(context, endpoint);
-  const model = await openRequest(session.proxyUrl, session.cloudRequest(MODEL_PATH)).response;
+  const model = await openRequest(session.cloudEndpoint, session.cloudRequest(MODEL_PATH)).response;
   assert.equal(model.statusCode, 200);
   const iterator = await readFirstEvent(model);
   (await upstream.promise).destroy();
   await assert.rejects(iterator.next());
   assert.equal(model.complete, false);
 
-  const catalogue = await fetchBody(session.proxyUrl, session.cloudRequest(GOOGLE_PATH));
+  const catalogue = await fetchBody(session.cloudEndpoint, session.cloudRequest(GOOGLE_PATH));
   assert.equal(catalogue.body.toString(), 'still connected');
+});
+
+test('WSL NAT returns an empty 502 and logs only safe diagnostics when Windows refuses a connection', posixOnly, async context => {
+  const upstream = http.createServer();
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const endpoint = `http://127.0.0.1:${upstream.address().port}`;
+  // Reserve the upstream port until the WSL peer has bound its own listener.
+  const session = await start(context, endpoint).finally(() => new Promise(resolve => upstream.close(resolve)));
+  const diagnostic = context.mock.method(console, 'error', () => {});
+
+  for (const target of [`${GOOGLE_PATH}?project=fixture-private-project`, '/v1internal/fixture-private-segment']) {
+    const response = await fetchBody(session.cloudEndpoint, session.cloudRequest(target, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-google-token' },
+    }));
+    assert.equal(response.status, 502);
+    assert.equal(response.body.length, 0);
+  }
+
+  assert.deepEqual(diagnostic.mock.calls.map(call => call.arguments), [
+    ['[agy-lab] WSL NAT cloud POST /v1internal:fetchAvailableModels failed (ECONNREFUSED)'],
+    ['[agy-lab] WSL NAT cloud POST <redacted> failed (ECONNREFUSED)'],
+  ]);
 });
 
 test('WSL NAT rejects unauthenticated and unrelated requests before they reach either Windows service', posixOnly, async context => {
@@ -219,22 +232,21 @@ test('WSL NAT rejects unauthenticated and unrelated requests before they reach e
     response.end();
   });
   const session = await start(context, endpoint, endpoint);
-  const validCloud = session.cloudRequest(GOOGLE_PATH);
   const native = { method: 'POST', path: HOST_PATH, headers: { Authorization: 'Bearer fixture-native-token' } };
   const cases = [
-    [session.proxyUrl, session.cloudRequest(GOOGLE_PATH, { headers: { 'Proxy-Authorization': 'Basic Zml4dHVyZQ==' } })],
-    [session.proxyUrl, session.cloudRequest(GOOGLE_PATH, { headers: { Origin: 'http://example.test' } })],
-    [session.proxyUrl, session.cloudRequest('/other')],
-    [session.proxyUrl, { ...validCloud, path: 'http://example.test' + GOOGLE_PATH }],
-    [session.hostBridgeUrl, { ...native, headers: {} }],
-    [session.hostBridgeUrl, { ...native, path: '/unrelated/Operation' }],
-    [session.hostBridgeUrl, { ...native, headers: { ...native.headers, Origin: 'http://example.test' } }],
+    [session.cloudEndpoint, session.cloudRequest(GOOGLE_PATH, { headers: { Origin: 'http://example.test' } }), 403],
+    [session.cloudEndpoint, session.cloudRequest(GOOGLE_PATH, { headers: { Host: 'example.test' } }), 403],
+    [session.cloudEndpoint, session.cloudRequest('/other'), 403],
+    [session.cloudEndpoint, session.cloudRequest('http://agy-lab-cloud.invalid' + GOOGLE_PATH), 403],
+    [session.cloudEndpoint, session.cloudRequest('http://example.test' + GOOGLE_PATH), 403],
+    [session.hostBridgeUrl, { ...native, headers: {} }, 401],
+    [session.hostBridgeUrl, { ...native, path: '/unrelated/Operation' }, 403],
+    [session.hostBridgeUrl, { ...native, headers: { ...native.headers, Origin: 'http://example.test' } }, 403],
   ];
-  for (const [url, request] of cases) {
-    const result = await fetchBody(url, request);
-    assert.ok(result.status >= 400, `expected HTTP rejection, got ${result.status}`);
+  for (const [url, request, status] of cases) {
+    assert.equal((await fetchBody(url, request)).status, status, request.path);
   }
-  assert.ok(await connectStatus(session.proxyUrl) >= 400);
+  assert.ok(await connectStatus(session.cloudEndpoint) >= 400);
   assert.equal(reachedWindows, 0);
 });
 
@@ -254,14 +266,14 @@ test('WSL NAT releases pending upstream requests on client cancellation and sess
   let disconnects = 0;
   session.onDisconnect(() => { disconnects++; });
   context.after(() => assert.equal(disconnects, 0));
-  const cancel = openRequest(session.proxyUrl, session.cloudRequest('/v1internal:cancel'));
+  const cancel = openRequest(session.cloudEndpoint, session.cloudRequest('/v1internal:cancel'));
   const cancelClient = assert.rejects(cancel.response);
   const cancelledUpstream = await cancelled.promise;
   cancel.request.destroy();
   await Promise.all([cancelClient, cancelledUpstream.closed]);
   assert.equal(cancelledUpstream.response.writableFinished, false);
 
-  const stop = openRequest(session.proxyUrl, session.cloudRequest('/v1internal:stop'));
+  const stop = openRequest(session.cloudEndpoint, session.cloudRequest('/v1internal:stop'));
   const stopClient = stop.response.then(response => response.statusCode, () => 0);
   const stoppedUpstream = await stopping.promise;
   await session.close();
@@ -270,7 +282,7 @@ test('WSL NAT releases pending upstream requests on client cancellation and sess
   assert.equal(stoppedUpstream.response.writableFinished, false);
 
   const restarted = await start(context, endpoint);
-  const response = await fetchBody(restarted.proxyUrl, restarted.cloudRequest(GOOGLE_PATH));
+  const response = await fetchBody(restarted.cloudEndpoint, restarted.cloudRequest(GOOGLE_PATH));
   assert.equal(response.status, 200);
   assert.equal(response.body.toString(), 'new session');
 });
@@ -288,7 +300,7 @@ test('an unexpected WSL helper exit notifies the session and closes its pending 
     disconnected.resolve();
   });
 
-  const call = openRequest(session.proxyUrl, session.cloudRequest(MODEL_PATH));
+  const call = openRequest(session.cloudEndpoint, session.cloudRequest(MODEL_PATH));
   const failedClient = assert.rejects(call.response);
   const pending = await upstream.promise;
   assert.ok(Number.isSafeInteger(session.peerPid) && session.peerPid > 0 && session.peerPid !== process.pid);

@@ -1,0 +1,22 @@
+[
+  "package.json",
+  "LICENSE",
+  "lib/native-host.mjs",
+  "lib/native-cache.mjs",
+  "lib/native-bindings.js",
+  "lib/native-client.js",
+  "lib/native-i18n.js",
+  "lib/native-panels.js",
+  "lib/native-ui.js",
+  "lib/paths.mjs",
+  "lib/proxy.mjs",
+  "lib/session-parser.mjs",
+  "lib/settings.mjs",
+  "lib/dashboard.mjs",
+  "lib/quota.mjs",
+  "lib/account-helpers.mjs",
+  "lib/context.mjs",
+  "lib/subagents.mjs",
+  "lib/pricing.mjs",
+  "lib/analytics.mjs"
+]

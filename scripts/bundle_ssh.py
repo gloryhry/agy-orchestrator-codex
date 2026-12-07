@@ -8,7 +8,7 @@ With third-party connections, the host's server reaches this computer's model
 proxy through an authenticated ssh -R forward (lab/ssh-proxy.cjs).
 """
 
-from bundle_base import replace_once, update_file
+from bundle_base import AUTH_SUCCESS_APP, replace_once, update_file
 
 SSH = "require('../lab/ssh.cjs')"
 SSH_PROXY = "require('../lab/ssh-proxy.cjs')"
@@ -70,6 +70,13 @@ def patch_remote_manager(remote):
     def transform(source):
         anchor = "            createTransport: (socksPort) => (0, transport_1.openTransport)(entry.hostId, socksPort),"
         source = replace_once(source, anchor, "            labHostId: entry.hostId,\n" + anchor, "SSH connection options")
+        # Use the callback server's built-in success page instead of Google's desktop handoff.
+        source = replace_once(
+            source,
+            "            signInSuccessUrl: (0, signInReturn_1.authSuccessUrl)((0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName())),",
+            "            signInSuccessUrl: undefined,",
+            "SSH sign-in success redirect",
+        )
         ready = "            this.onConnected(entry, sshSession);\n"
         return replace_once(
             source, ready,
@@ -259,6 +266,13 @@ BOOTSTRAP_EDITS = (
         f'  set --${{lsArgs}} --gemini_dir "$HOME/${{{SSH}.GEMINI_DIR}}" --config_dir config\n'
         f"${{{SSH}.EXEC_PROXY}}",
         "SSH server arguments",
+    ),
+    (
+        "    ANTIGRAVITY_VSCODE_HOST=1\n    export ANTIGRAVITY_VSCODE_HOST",
+        f"    ANTIGRAVITY_AUTH_SUCCESS_APP={AUTH_SUCCESS_APP}\n"
+        "    ANTIGRAVITY_VSCODE_HOST=1\n"
+        "    export ANTIGRAVITY_AUTH_SUCCESS_APP ANTIGRAVITY_VSCODE_HOST",
+        "SSH auth success app",
     ),
     (
         '    mkdir -p "$agy_root/bin" "$agy_datadir" 2>/dev/null ||',

@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const { labSlot } = require('./google-credential-slot.cjs');
 const restarter = require('./ls-restart.cjs');
 const { exchangeGoogleRefreshToken, isConfigured } = require('./google-oauth.cjs');
-const { verifyRenewedGoogleProfile } = require('./google-backup.cjs');
+const { ACCESS_REJECTED, verifyRenewedGoogleProfile } = require('./google-backup.cjs');
 
 const REFRESH_MARGIN = 5 * 60 * 1000;
 const AUTO_REFRESH_MARGIN = 10 * 60 * 1000;
@@ -34,6 +34,13 @@ async function readLogin(slot) {
   try { data = JSON.parse(slot.payloadOf(value)); } catch { /* credentialOf reports the format. */ }
   return data?.token === null ? undefined : value;
 }
+function withoutWriterId(slot, value) {
+  const profile = JSON.parse(slot.payloadOf(value));
+  if (!Object.hasOwn(profile, 'writer_id')) return value;
+  // A stopped language server's writer marker does not belong to the next process.
+  delete profile.writer_id;
+  return slot.valueFromPayload(JSON.stringify(profile));
+}
 const emailOf = (slot, value) => credentialOf(slot, value).email;
 const sameEmail = (left, right) => left?.toLowerCase() === right?.toLowerCase();
 function needsRefresh(credential, margin = REFRESH_MARGIN) {
@@ -52,7 +59,7 @@ function needsSavedRenewal(row, credential, margin, renewUndated = false) {
 }
 
 function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refresh,
-  verifyAccess = verifyRenewedGoogleProfile }) {
+  verifyAccess = verifyRenewedGoogleProfile, verifyBeforeSwitch = false }) {
   let mutating = false;
   let queue = Promise.resolve();
   let renewalRound;
@@ -136,7 +143,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       const refreshing = matchesRenewal(row, renewals.get(row.email.toLowerCase()));
       const failure = failureFor(row);
       return { email: row.email, current: false,
-        ...(needsSavedRenewal(row, credential) && { needsRefresh: true }),
+        ...(needsSavedRenewal(row, credential, REFRESH_MARGIN, true) && { needsRefresh: true }),
         ...(refreshing && { refreshing: true }),
         ...(!refreshing && failure && { refreshError: failure.message }),
       };
@@ -275,7 +282,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       if (verifiedAccessExpiresAt !== undefined && verifiedAccessExpiresAt <= Date.now()) {
         throw new Error('已保存的 Google 登录已过期，请重试续期。');
       }
-      await slot.write(value);
+      await slot.write(withoutWriterId(slot, value));
     });
     return listNow();
   }
@@ -300,7 +307,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       return switchAccount(job.value, expiresAt);
     });
   }
-  async function prepareSwitch(email, renewed, previous) {
+  async function prepareSwitch(email, renewed, previous, { forceRenewValue, verifiedValue, verifiedExpiresAt }) {
     const { data, current } = await sync();
     const target = findTarget(data, email);
     if (sameEmail(current, email)) return { result: await listNow() };
@@ -316,20 +323,41 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       delete target.nativeVerifiedAt;
       writeStore(data);
     }
-    if (needsSavedRenewal(target, credential) && (target.pendingRefreshToken || target.value !== renewed)) {
+    const forceRenew = target.value === forceRenewValue && target.value !== renewed;
+    const needsRenewal = needsSavedRenewal(target, credential, REFRESH_MARGIN, true);
+    if (forceRenew || (needsRenewal && (target.pendingRefreshToken || target.value !== renewed))) {
       return { job: startRenewal(target, credential) };
     }
-    return { result: await switchAccount(target.value) };
+    const verified = target.value === verifiedValue;
+    if (verifyBeforeSwitch && target.value !== renewed && !verified && !Number.isFinite(target.nativeVerifiedAt)) {
+      return { verify: { email: target.email, value: target.value, credential } };
+    }
+    return { result: await switchAccount(target.value, verified ? verifiedExpiresAt : undefined) };
+  }
+  async function verifySwitchCandidate({ email, value, credential }) {
+    try {
+      const verified = await verifyAccess(credential.profile, email, { signal: AbortSignal.timeout(5000) });
+      const verifiedExpiry = Date.parse(verified.token.expiry);
+      const savedExpiry = Date.parse(credential.expiry);
+      const expiresAt = Number.isFinite(savedExpiry) ? Math.min(savedExpiry, verifiedExpiry) : verifiedExpiry;
+      if (expiresAt > Date.now() + REFRESH_MARGIN) return { verifiedValue: value, verifiedExpiresAt: expiresAt };
+    } catch (error) {
+      if (error.code !== ACCESS_REJECTED || typeof refresh !== 'function') throw error;
+    }
+    return { forceRenewValue: value };
   }
   async function switchTo(email) {
     return withMutation(async () => {
       await serialize(requireAvailableSlot);
       let renewed;
       let previous;
+      let verification = {};
       while (true) {
-        const plan = await serialize(() => prepareSwitch(email, renewed, previous));
+        const plan = await serialize(() => prepareSwitch(email, renewed, previous, verification));
         if (plan.result) return plan.result;
-        if (plan.previous) {
+        if (plan.verify) {
+          verification = await verifySwitchCandidate(plan.verify);
+        } else if (plan.previous) {
           previous = plan.previous;
           try { await previous.result; } catch { /* Recheck the replacement before using it. */ }
         } else {
@@ -433,7 +461,7 @@ function defaults() {
       const { app, safeStorage } = require('electron');
       singleton = createGoogleAccounts({ storageFile: path.join(app.getPath('userData'), 'google-accounts.json'), slot,
         encryption: credentialStorage(safeStorage), restartWith: restarter.restartWith,
-        refresh: refreshStoredAccount });
+        refresh: refreshStoredAccount, verifyBeforeSwitch: true });
     }
   }
   return singleton;

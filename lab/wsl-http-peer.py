@@ -1,13 +1,15 @@
 """Connect a WSL language server to this desktop session over wsl.exe's pipes."""
 
 import base64
-import hmac
 import itertools
 import json
+import os
 import queue
 import re
 import select
 import socket
+import struct
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +18,9 @@ from urllib.parse import urlsplit
 
 CHUNK = 32 * 1024
 MAX_BODY = 64 * 1024 * 1024
-CLOUD_HOST = "agy-lab-cloud.invalid"
+LOOPBACK_HEX = f"{struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]:08X}"
+ACTIVE_LINUX_TCP_STATES = {"01", "04", "05"}
+ACTIVE_DARWIN_TCP_STATES = {"ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2"}
 HOST_ROUTES = {
     "/exa.host_bridge_pb.HostBridgeService/GetUpdateStatus",
     "/exa.host_bridge_pb.HostBridgeService/ApplyUpdate",
@@ -33,9 +37,74 @@ def hop_headers(connections):
     }
 
 
+def peer_same_uid_linux(peer_port, server_port, expected_uid, proc_path="/proc/net/tcp"):
+    local = f"{LOOPBACK_HEX}:{peer_port:04X}"
+    remote = f"{LOOPBACK_HEX}:{server_port:04X}"
+    uid_text = str(expected_uid)
+    try:
+        with open(proc_path, encoding="ascii", errors="replace") as handle:
+            next(handle, None)
+            for line in handle:
+                fields = line.split()
+                if (len(fields) >= 8 and fields[1].upper() == local and fields[2].upper() == remote
+                        and fields[3].upper() in ACTIVE_LINUX_TCP_STATES):
+                    return fields[7] == uid_text
+    except OSError:
+        return False
+    return False
+
+
+def parse_darwin_lsof(output, peer_port, server_port, expected_uid):
+    target = f"127.0.0.1:{peer_port}->127.0.0.1:{server_port}"
+    uid_text = str(expected_uid)
+    current_uid = None
+    matched_name = False
+    for line in output.splitlines():
+        field, value = line[:1], line[1:]
+        if field == "p":
+            current_uid, matched_name = None, False
+        elif field == "u":
+            current_uid = value
+        elif field == "f":
+            matched_name = False
+        elif field == "n":
+            matched_name = value == target
+        elif (field == "T" and current_uid == uid_text and matched_name
+              and value.startswith("ST=") and value[3:] in ACTIVE_DARWIN_TCP_STATES):
+            return True
+    return False
+
+
+def peer_same_uid_darwin(peer_port, server_port, expected_uid):
+    # Development tests exercise the same client-side socket check on macOS.
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/lsof", "-nP", "-a", f"-u{expected_uid}",
+             f"-i4TCP@127.0.0.1:{peer_port}", "-F", "unT"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and parse_darwin_lsof(result.stdout, peer_port, server_port, expected_uid)
+
+
+def peer_same_uid(connection, server_port):
+    # The server-side socket belongs to this process, so check the reverse tuple.
+    try:
+        peer_ip, peer_port = connection.getpeername()[:2]
+    except OSError:
+        return False
+    if peer_ip != "127.0.0.1" or not 1 <= peer_port <= 65535:
+        return False
+    if sys.platform.startswith("linux"):
+        return peer_same_uid_linux(peer_port, server_port, os.getuid())
+    if sys.platform == "darwin":
+        return peer_same_uid_darwin(peer_port, server_port, os.getuid())
+    return False
+
+
 class Session:
-    def __init__(self, token, host_bridge):
-        self.proxy_auth = b"Basic " + base64.b64encode(("lab:" + token).encode("ascii"))
+    def __init__(self, host_bridge):
         self.host_bridge = host_bridge
         self.lock = threading.Lock()
         self.writer = threading.Lock()
@@ -95,22 +164,20 @@ class PeerHandler(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host")
         if url.fragment or target.startswith("//"):
             raise InvalidRequest()
-        if url.scheme or url.netloc:
-            if (url.scheme != "http" or url.netloc != CLOUD_HOST or hosts != [CLOUD_HOST]
-                    or not url.path.startswith(("/v1internal:", "/v1internal/"))):
-                raise InvalidRequest(403)
-            auth = self.headers.get_all("Proxy-Authorization") or []
-            if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), session.proxy_auth):
-                raise InvalidRequest(407)
+        expected_host = f"127.0.0.1:{self.server.server_port}"
+        if url.scheme or url.netloc or hosts != [expected_host]:
+            raise InvalidRequest(403)
+        if url.path.startswith(("/v1internal:", "/v1internal/")):
             service = "cloud"
-        else:
-            expected_host = f"127.0.0.1:{self.server.server_port}"
-            if not session.host_bridge or hosts != [expected_host] or url.path not in HOST_ROUTES:
-                raise InvalidRequest(403)
+        elif session.host_bridge and url.path in HOST_ROUTES:
             auth = self.headers.get_all("Authorization") or []
             if len(auth) != 1 or not re.fullmatch(r"Bearer\s+\S+", auth[0]):
                 raise InvalidRequest(401)
             service = "host"
+        else:
+            raise InvalidRequest(403)
+        if not peer_same_uid(self.connection, self.server.server_port):
+            raise InvalidRequest(403)
         return service, url.path + ("?" + url.query if url.query else "")
 
     def body_framing(self):
@@ -275,10 +342,9 @@ class PeerServer(ThreadingHTTPServer):
 
 def main():
     init = json.loads(sys.stdin.readline())
-    token = init.get("token", "")
-    if init.get("op") != "init" or not re.fullmatch(r"[0-9a-f]{32,128}", token):
+    if init.get("op") != "init":
         return 1
-    session = Session(token, init.get("hostBridge") is True)
+    session = Session(init.get("hostBridge") is True)
     with PeerServer(("127.0.0.1", 0), PeerHandler) as server:
         server.session = session
         threading.Thread(target=server.serve_forever, daemon=True).start()

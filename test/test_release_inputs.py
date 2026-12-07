@@ -15,10 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from bundle_context import MACOS_CAP_OFFSETS, WINDOWS_X64_CAP_PATCHES
 from bundle_linux import VERSIONS
 from bundle_login import MACOS_LAYOUTS, WINDOWS_X64_LAYOUTS
+from platform_linux import LINUX_APP_SHA256
 from platform_windows import WINDOWS_INPUT_SHA256
 from release_inputs import (
     download_verified, extract_tar_safely, extract_zip_safely,
-    load_manifest, prepare_inputs, prepare_linux_source,
+    latest_supported_antigravity_version, load_manifest, prepare_inputs, prepare_linux_source,
     prepare_windows_source, validate_electron_checksums,
     validate_macos_image,
 )
@@ -147,10 +148,13 @@ class ReleaseInputsTest(unittest.TestCase):
     def test_manifest_antigravity_version_is_registered_for_all_release_targets(self):
         manifest = load_manifest()
         version = manifest['antigravity_version']
-        self.assertIn(version, VERSIONS)
+        self.assertEqual(version, latest_supported_antigravity_version())
+        self.assertIn(version, LINUX_APP_SHA256)
         linux = manifest['platforms']['linux']
-        self.assertEqual(VERSIONS[version]['source_url'], linux['source_url'])
-        self.assertEqual(VERSIONS[version]['archive_sha256'], linux['source_sha256'])
+        self.assertRegex(linux['source_sha256'], r'^[0-9a-f]{64}$')
+        if version in VERSIONS:
+            self.assertEqual(VERSIONS[version]['source_url'], linux['source_url'])
+            self.assertEqual(VERSIONS[version]['archive_sha256'], linux['source_sha256'])
         for name, registry in (
                 ('Windows inputs', WINDOWS_INPUT_SHA256),
                 ('Windows credential layout', WINDOWS_X64_LAYOUTS),
@@ -164,6 +168,18 @@ class ReleaseInputsTest(unittest.TestCase):
                 item = manifest['platforms'][target]
                 self.assertIn(version, item['source_filename'])
                 self.assertIn(f'/{version}-', item['source_url'])
+
+    def test_rejects_an_old_pin_when_every_platform_supports_a_newer_version(self):
+        with patch('release_inputs.latest_supported_antigravity_version', return_value='99.0.0'):
+            with self.assertRaisesRegex(RuntimeError, 'latest supported Antigravity 99.0.0'):
+                load_manifest()
+
+    def test_latest_version_uses_numeric_order_and_requires_all_patch_registries(self):
+        with patch('release_inputs.supported_antigravity_versions', return_value={'2.9.0', '2.10.0'}):
+            self.assertEqual(latest_supported_antigravity_version(), '2.10.0')
+        with patch.dict(WINDOWS_X64_CAP_PATCHES, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'every native release target'):
+                latest_supported_antigravity_version()
 
     def test_checksum_manifest_must_match_the_pinned_electron_hashes(self):
         manifest = load_manifest()

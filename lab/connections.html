@@ -8,8 +8,11 @@
   <link rel="stylesheet" href="connections.css">
   <script defer src="connections-ui.js"></script>
   <script defer src="auto-review-ui.js"></script>
+  <script defer src="siwc-quota-ui.js"></script>
   <script defer src="google-accounts-ui.js"></script>
   <script defer src="history-ui.js"></script>
+  <script defer src="proxy-ui.js"></script>
+  <script defer src="mcp-ui.js"></script>
 </head>
 <body>
   <main>
@@ -23,17 +26,37 @@
           <button id="googleImportOpen" type="button" aria-controls="googleImport" aria-expanded="false">导入 RT / JSON…</button>
           <button id="googleAdd" type="button">添加 Google 账号</button>
         </div>
-        <div id="googleImport" hidden>
+        <div id="googleImport" class="import-panel" hidden>
           <label for="googleBackupText">Refresh Token 或账号 JSON</label>
           <textarea id="googleBackupText" rows="3" spellcheck="false" autocomplete="off" placeholder="粘贴 Refresh Token、Cockpit 导出的账号 JSON，或选择文件"></textarea>
           <input id="googleBackupFile" type="file" accept=".json,.txt,application/json,text/plain" hidden>
-          <div id="googleBackupRows" role="group" aria-label="要导入的账号"></div>
+          <div id="googleBackupRows" class="import-rows" role="group" aria-label="要导入的账号"></div>
           <p id="googleBackupStatus" role="status" class="muted"></p>
           <div class="row end">
             <button id="googleBackupChoose" type="button">选择文件…</button>
             <button id="googleBackupCancel" type="button">关闭</button>
             <button id="googleBackupSubmit" type="button" class="primary">验证并导入</button>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="proxyTitle" id="proxySettings">
+      <h2 id="proxyTitle">网络代理</h2>
+      <div class="card">
+        <label class="row field">连接方式
+          <select id="proxyMode" disabled>
+            <option value="system">跟随系统代理</option>
+            <option value="custom">自定义代理</option>
+            <option value="direct">直连</option>
+          </select>
+        </label>
+        <label class="row field" id="proxyUrlRow" hidden>代理地址
+          <input id="proxyUrl" type="url" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="row">
+          <span class="grow muted" id="proxySummary" role="status">正在读取代理设置…</span>
+          <button type="button" id="proxyApply" disabled>应用</button>
         </div>
       </div>
     </section>
@@ -49,6 +72,37 @@
         </label>
       </div>
       <p class="note" id="historyNote"></p>
+    </section>
+
+    <section id="mcpSettings" aria-labelledby="mcpTitle">
+      <h2 id="mcpTitle">MCP 与插件</h2>
+      <div class="card">
+        <label class="row field">全局 MCP 与原版 Antigravity
+          <select id="mcpSyncMode" aria-describedby="mcpSyncNote" disabled>
+            <option value="separate">独立</option>
+            <option value="shared">同步</option>
+          </select>
+        </label>
+        <div class="row end">
+          <button type="button" id="mcpConfigDir">打开本机配置目录</button>
+          <button type="button" id="mcpImportOpen" aria-expanded="false" aria-controls="mcpImport" disabled>导入 MCP 配置…</button>
+        </div>
+        <div id="mcpImport" class="import-panel" hidden>
+          <label for="mcpImportText">不含凭据的 MCP 配置</label>
+          <textarea id="mcpImportText" rows="4" spellcheck="false" autocomplete="off" placeholder="粘贴已清除凭据的 MCP JSON，或选择文件"></textarea>
+          <input id="mcpImportFile" type="file" accept=".json,.jsonc,application/json" hidden>
+          <div id="mcpImportRows" class="import-rows" role="group" aria-label="要导入的 MCP 服务"></div>
+          <div class="row end">
+            <button type="button" id="mcpImportChoose">选择文件…</button>
+            <button type="button" id="mcpImportClose">关闭</button>
+            <button type="button" id="mcpImportPreview">预览</button>
+            <button type="button" id="mcpImportApply" class="primary" disabled>导入所选项</button>
+          </div>
+        </div>
+      </div>
+      <p class="note" id="mcpSyncNote"></p>
+      <p class="note" id="mcpImportStatus" role="status"></p>
+      <p class="note">插件仍需在 Lab 插件市场单独安装并登录；需要 OAuth 登录的 MCP 服务请在 Lab 内重新授权。</p>
     </section>
 
     <section aria-labelledby="saved">
@@ -84,10 +138,23 @@
     </section>
 
     <section aria-labelledby="subscriptionTitle">
-      <h2 id="subscriptionTitle">ChatGPT 订阅</h2>
+      <div class="section-head">
+        <h2 id="subscriptionTitle">ChatGPT 订阅</h2>
+        <div class="section-actions">
+          <button id="siwcQuotaRefresh" type="button" class="quiet" hidden>刷新额度</button>
+          <button id="siwcUsageLink" type="button" class="quiet" hidden>官网用量 ↗</button>
+        </div>
+      </div>
       <div class="card">
         <ul id="siwcAccounts"></ul>
         <p id="siwcEmpty" class="row muted">还没有登录 ChatGPT 账号。</p>
+        <div id="siwcQuotaBar" class="row quota-option" hidden>
+          <label class="check grow">
+            <input id="siwcCodexBridge" type="checkbox">
+            <span>读取本机 Codex 剩余额度</span>
+          </label>
+          <span id="siwcBridgeNote" class="muted quota-note"></span>
+        </div>
         <div class="row end">
           <button id="siwcCancel" type="button" hidden>取消登录</button>
           <button id="siwcModels" type="button" disabled>获取订阅模型</button>

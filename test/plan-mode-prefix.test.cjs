@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PassThrough } = require('node:stream');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { variantsFor } = require('../lab/native-models.cjs');
 const { SignatureStore } = require('../lab/native-signatures.cjs');
@@ -56,7 +57,7 @@ function toolTurn(name, turn) {
 
 function outboundRequests(t, connection) {
   let outgoing;
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
+  mockUpstream(t, async (url, options) => {
     outgoing = { url, headers: options.headers, payload: JSON.parse(options.body) };
     const event = String(url).endsWith('/responses')
       ? { type: 'response.completed', response: { status: 'completed', output: [] } }

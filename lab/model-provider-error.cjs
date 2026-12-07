@@ -63,14 +63,4 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   return Object.assign(new ModelProviderError([message, ...extras].join(' · ')), { code: error.code });
 }
 
-async function consumeProviderStream(response, signal, apiKey, consume) {
-  try {
-    if (!response.body) throw new Error('The model provider returned an empty response · format=empty · end=EOF');
-    return await consume();
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    throw withProviderDetails(error, response, undefined, apiKey);
-  }
-}
-
-module.exports = { consumeProviderStream, modelFailureMessage, upstreamProblem, withProviderDetails };
+module.exports = { modelFailureMessage, upstreamProblem, withProviderDetails };

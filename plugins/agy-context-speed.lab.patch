@@ -1,6 +1,7 @@
-diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sidecars/monitor/aggregate.mjs
---- agy-context-speed/sidecars/monitor/aggregate.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/aggregate.mjs	2026-11-28 03:33:40
+diff --git a/sidecars/monitor/aggregate.mjs b/sidecars/monitor/aggregate.mjs
+index 81e63a4..236355e 100644
+--- a/sidecars/monitor/aggregate.mjs
++++ b/sidecars/monitor/aggregate.mjs
 @@ -3,11 +3,10 @@
   * 每个额度池周期均支持「首次调用才开始计时、不用不开始」的滚动机制及额外发放重置。
   */
@@ -13,12 +14,12 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
 +import { LAB_DATA, discoverSessions, extractTurns, readJsonlTail } from './metrics.mjs';
 +import { QUOTA_POOLS, aggregatePriced, aggregateThirdParty, modelPool, priceTurns } from './pricing.mjs';
  import { DEFAULT_WINDOWS, sanitizeWindows } from './settings.mjs';
- 
+
  const DAY_MS = 86_400_000;
-@@ -54,6 +53,15 @@
+@@ -54,6 +53,15 @@ export function resolveMonthWindow(cfg = DEFAULT_WINDOWS, nowMs = Date.now()) {
    return { startMs: monthStart, endMs: nowMs, nextMs: monthNext };
  }
- 
+
 +export function resolveCalendarWeekWindow(nowMs = Date.now()) {
 +  const monday = new Date(nowMs);
 +  monday.setHours(0, 0, 0, 0);
@@ -31,7 +32,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
  /**
   * 计算单个额度池的活动窗口：
   * - 周期到期或点击「重置」后，不会按固定钟表自动切入下一轮，而是等待该池首次实际调用才开始计时；
-@@ -134,18 +142,19 @@
+@@ -134,18 +142,19 @@ function getSessionPricedTurns(session) {
    const steps = readJsonlTail(session.file);
    const calls = readRecentCalls(session.rootDir, session.uuid);
    const { turns } = extractTurns(steps, calls);
@@ -42,7 +43,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
    sessionCache.set(session.id, { stamp, turns: priced });
    return priced;
  }
- 
+
 -function summarizeTurns(turns, extra = {}) {
 +function summarizeTurns(turns, extra = {}, aggregate = aggregatePriced) {
    const sessions = new Set();
@@ -52,21 +53,21 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
 -  return { ...extra, sessionCount: sessions.size, ...aggregatePriced(turns) };
 +  return { ...extra, sessionCount: sessions.size, ...aggregate(turns) };
  }
- 
+
  function buildPoolWindow(poolConfigs, turnsByPool, timesByPool, defaultCycleHours, now) {
-@@ -172,7 +181,7 @@
+@@ -172,7 +181,7 @@ function buildPoolWindow(poolConfigs, turnsByPool, timesByPool, defaultCycleHour
  }
- 
+
  /** 汇总所有本地会话（含子代理）在 5 小时、本周（7 天）与本月的用量及等价 API 费用。 */
 -export function summarizeAllWindows({ home = homedir(), windows = DEFAULT_WINDOWS, now = Date.now() } = {}) {
 +export function summarizeAllWindows({ home = LAB_DATA, windows = DEFAULT_WINDOWS, now = Date.now() } = {}) {
    const cfg = sanitizeWindows(windows, DEFAULT_WINDOWS);
    const monthBounds = resolveMonthWindow(cfg, now);
    const anchorTimes = [
-@@ -190,12 +199,14 @@
+@@ -190,12 +199,14 @@ export function summarizeAllWindows({ home = homedir(), windows = DEFAULT_WINDOW
      }
    }
- 
+
 +  const nativeTurns = allTurns.filter(t => !t.billing);
 +  const thirdPartyTurns = allTurns.filter(t => t.billing);
    const turnsByPool = new Map(QUOTA_POOLS.map(def => [def.id, []]));
@@ -82,14 +83,14 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
    }
    const timesByPool = new Map(QUOTA_POOLS.map(def => [
      def.id,
-@@ -204,14 +215,19 @@
- 
+@@ -204,14 +215,19 @@ export function summarizeAllWindows({ home = homedir(), windows = DEFAULT_WINDOW
+
    const fiveHour = buildPoolWindow(cfg.fiveHour, turnsByPool, timesByPool, 5, now);
    const week = buildPoolWindow(cfg.week, turnsByPool, timesByPool, 168, now);
 -  const monthTurns = allTurns.filter(t => t.when >= monthBounds.startMs && t.when <= monthBounds.endMs);
 +  const weekBounds = resolveCalendarWeekWindow(now);
 +  const since = (turns, bounds) => turns.filter(t => t.when >= bounds.startMs);
- 
+
    return {
      settings: cfg,
      hasFiveHour: cfg.plan !== 'free',
@@ -105,22 +106,22 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
 +    unpooledCount,
    };
  }
-diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/monitor/app.js
---- agy-context-speed/sidecars/monitor/app.js	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/app.js	2026-11-28 03:17:40
-@@ -1,9 +1,10 @@
+diff --git a/sidecars/monitor/app.js b/sidecars/monitor/app.js
+index f0dc83a..0f84370 100644
+--- a/sidecars/monitor/app.js
++++ b/sidecars/monitor/app.js
+@@ -1,8 +1,9 @@
  (() => {
  const $ = (id) => document.getElementById(id);
 +const { createTooltip, createModelSwitcher, setTip, syncRows } = window.__agyPanelControls;
- const RING_CIRC = 2 * Math.PI * 31; // 194.7787
- 
+
  let sessionId = '', loading = false, listSignature = '', breakdownSignature = '';
 -let selectedModelId = '', activeSessionId = '', lastSnapshot = null, modelBarSignature = '';
-+let lastSnapshot = null, metricKey = '';
++let lastSnapshot = null, metricSessionId, metricModelKey;
  // 宿主通过 URL 把当前打开的会话 ID 交给 preload，自动模式据此跟随。
  const conversationId = window.sidecar?.conversationId || '';
- 
-@@ -60,21 +61,14 @@
+
+@@ -59,14 +60,13 @@ const usd = (n) => {
  const setHealth = (state, label) => {
    const el = $('health');
    el.className = `status ${state}`;
@@ -128,49 +129,42 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 +  setTip(el, label);
    el.setAttribute('aria-label', label);
  };
- 
+
  const OTHER_SOURCES = { antigravity2: 'App 2', 'antigravity-ide': 'IDE', 'antigravity-cli': 'CLI' };
  const AUTO_LABELS = { conversation: '当前会话（自动）', recent: '最近活动会话（自动）' };
  const CEILING_TAGS = { configured: '预设', observed: '按用量升档' };
 -const ROLE_LABELS = { planner: '规划', executor: '执行' };
  const NO_WORKSPACE = '未关联工作区';
--const shortModelName = (name) => String(name || '')
--  .replace(/^Gemini\s+4\s+(?=[A-Za-z])/i, '')
--  .replace(/^Gemini\s+/i, '')
--  .replace(/^Claude\s+/i, '')
--  .replace(/^GPT-OSS\s+120B$/i, 'GPT-OSS')
--  .trim() || String(name || '');
- const sessionName = (s) => s.title || s.uuidShort;
- const optionLabel = (s) => [sessionName(s), OTHER_SOURCES[s.source], shortWhen(s.modified)].filter(Boolean).join(' · ');
- 
-@@ -103,7 +97,7 @@
+ const shortModelName = (name) => String(name || '')
+   .replace(/^Gemini\s+4\s+(?=[A-Za-z])/i, '')
+@@ -102,7 +102,7 @@ function updateSessions(items, auto, activeSnap) {
    if (!items.some(s => s.id === sessionId)) sessionId = '';
    el.replaceChildren(new Option(autoLabel, ''), ...buildGroups(items));
    el.value = sessionId;
 -  el.title = curTitle || autoLabel;
 +  setTip(el, curTitle || autoLabel);
  }
- 
+
  function filterPlotHistory(hist) {
-@@ -121,7 +115,7 @@
+@@ -120,7 +120,7 @@ function filterPlotHistory(hist) {
  function renderSpeedGauge(p) {
    const tps = p.tps;
    set('tpsVal', tps == null ? '—' : (tps >= 100 ? String(Math.round(tps)) : tps.toFixed(1)));
 -  set('tpsUnit', p.mode === 'effective' ? '估算' : 't/s');
 +  set('tpsUnit', p.mode === 'effective' && tps != null ? '估算' : 't/s');
- 
+
    const hist = filterPlotHistory(p.history || []);
    const maxScale = Math.max(160, (tps || 0) * 1.15, ...hist.map(h => h.tps * 1.15));
-@@ -139,7 +133,7 @@
+@@ -138,7 +138,7 @@ function renderSpeedGauge(p) {
    if (p.lastOutputTokens != null) {
      tips.push(`本次输出：${fmt(p.lastOutputTokens)} tok${p.durationSeconds != null ? ` · ${secs(p.durationSeconds)}` : ''}`);
    }
 -  $('speedGaugeWrap').title = tips.join('\n');
 +  setTip($('speedGaugeWrap'), tips);
- 
+
    const note = p.mode === 'effective'
      ? '未读到调用记录，按日志时间戳估算（含首字等待与思考，精度为秒）。'
-@@ -169,11 +163,13 @@
+@@ -153,18 +153,20 @@ function renderContextRingAndDetails(c) {
    set('contextPct', ringPct(c.percent));
    const avail = c.used == null ? null : Math.max(0, ceiling - c.used);
    const lockCap = c.ceilingSource === 'session';
@@ -185,19 +179,18 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -  $('contextCap').title = capHint;
 +  setTip($('ringBtn'), [`上限：${fmt(ceiling)}`, `可用：${fmt(avail)}`, capHint]);
 +  setTip($('contextCap'), capHint);
- 
+
    set('contextUsed', fmt(c.used));
    set('contextCap', fmt(ceiling));
-@@ -187,7 +183,7 @@
-   set('detailAvail', fmt(avail));
+   set('contextSource', CEILING_TAGS[c.ceilingSource] || '');
  }
- 
+
 -function renderOutput(p, t) {
 +function renderOutput(p, t, scope) {
    const el = $('detailOutput');
    const totalOut = t.output || 0;
    const lastOut = p.lastOutputTokens;
-@@ -211,8 +207,8 @@
+@@ -188,8 +190,8 @@ function renderOutput(p, t) {
    if (totalOut > 0) {
      const subOut = t.subagents?.output || 0;
      tips.push(subOut > 0
@@ -208,21 +201,21 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
    }
    if (lastOut != null) {
      const extra = [];
-@@ -220,10 +216,10 @@
+@@ -197,10 +199,10 @@ function renderOutput(p, t) {
      if (p.lastResponseTokens != null) extra.push(`正文 ${fmt(p.lastResponseTokens)}`);
      tips.push(`最近一次：${fmt(lastOut)} tok${extra.length ? `（${extra.join(' · ')}）` : ''}`);
    }
 -  $('rowOutput').title = tips.join('\n');
 +  setTip($('rowOutput'), tips);
  }
- 
+
 -function renderCacheHit(c, t) {
 +function renderCacheHit(c, t, scope) {
    const el = $('detailCacheHit');
    const sessionHit = t.cacheHitRate;
    const lastHit = c.cacheHitRate;
-@@ -248,15 +244,22 @@
- 
+@@ -225,15 +227,22 @@ function renderCacheHit(c, t) {
+
    const totalIn = (t.input || 0) + (t.cached || 0);
    const tips = [];
 -  if (sessionHit != null) tips.push(`整场会话：${pct(sessionHit)}（缓读 ${fmt(t.cached)} / 总输入 ${fmt(totalIn)}）`);
@@ -230,14 +223,14 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
    if (lastHit != null) tips.push(`最近一次：${pct(lastHit)}（缓读 ${fmt(c.cache)} / 上下文 ${fmt(c.used)}）`);
 -  $('rowCacheHit').title = tips.join('\n');
 +  setTip($('rowCacheHit'), tips);
- }
- 
++}
++
 +function clearChartHover() {
 +  $('chartCrosshair').setAttribute('visibility', 'hidden');
 +  $('chartDot').setAttribute('visibility', 'hidden');
 +  set('chartHover', '');
-+}
-+
+ }
+
  function renderSpeedChart(p) {
    const hist = filterPlotHistory(p.history || []);
    const avgLine = $('chartAvgLine');
@@ -246,25 +239,26 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
      $('chartArea').setAttribute('d', '');
      $('chartLine').setAttribute('d', '');
      avgLine.setAttribute('visibility', 'hidden');
-@@ -323,276 +326,153 @@
+@@ -300,277 +309,182 @@ function setupChartHover() {
      const p = nearest.pt;
      const parts = [`${p.tps.toFixed(1)} t/s`, `${fmt(p.outputTokens)} tok`];
      if (p.ttftSeconds != null) parts.push(`首字 ${p.ttftSeconds.toFixed(1)}s`);
 -    if (!selectedModelId && p.modelName && (lastSnapshot?.models?.length || 0) > 1) {
 -      parts.push(shortModelName(p.modelName));
--    }
++    if (!metricModelKey && p.modelName && (lastSnapshot?.models?.length || 0) > 1) {
++      parts.push(p.modelName);
+     }
      set('chartHover', parts.join(' · '));
    });
- 
+
 -  box.addEventListener('mouseleave', () => {
 -    crosshair.setAttribute('visibility', 'hidden');
 -    dot.setAttribute('visibility', 'hidden');
 -    set('chartHover', '');
 -  });
 +  box.addEventListener('mouseleave', clearChartHover);
- }
- 
--function makeKvRow(labelNode, valNodes, { sub = false, title = '', className = '' } = {}) {
++}
++
 +function updateBreakdownRow(row, { name, total, calls, sub, tip }) {
 +  const [label, value] = row.children;
 +  const [cost, count] = value.children;
@@ -275,8 +269,9 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 +  count.textContent = ` · ${calls} 次`;
 +  row.tabIndex = tip ? 0 : -1;
 +  setTip(row, tip);
-+}
-+
+ }
+
+-function makeKvRow(labelNode, valNodes, { sub = false, title = '', className = '' } = {}) {
 +function createBreakdownRow() {
    const row = document.createElement('div');
 -  row.className = [sub ? 'kv kv-sub' : 'kv', className].filter(Boolean).join(' ');
@@ -300,7 +295,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 +  row.append(label, value);
    return row;
  }
- 
+
 -function formatCostAndCalls(costText, calls, mutedCost = false, tps = null) {
 -  const nodes = [];
 -  if (tps != null) {
@@ -318,13 +313,15 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -  nodes.push(costSpan, tail);
 -  return nodes;
 +function modelBreakdown(m, group) {
-+  return { key: `${group}:${m.id}`, name: m.name, total: m.total, calls: m.calls, sub: true, tip: [
++  return { key: `${group}:${m.key ?? m.id}`, name: m.name, total: m.total, calls: m.calls, sub: true, tip: [
 +    `${m.name} · ${m.calls} 次调用`,
++    m.source && `来源：${m.source}`,
 +    `入 ${fmt(m.inputTokens)} · 缓 ${fmt(m.cachedTokens)} · 出 ${fmt(m.outputTokens)}`,
++    group === 'third-party' && !m.priced && '未收录费率，仅统计用量',
 +    m.rates && `最近费率：入 $${m.rates.input} / 缓 $${m.rates.cached} / 出 $${m.rates.output}（每 1M）`,
 +  ] };
  }
- 
+
 -function makeModelBreakdownRow(m, sub = true, modelView = null, clickable = false, selected = false) {
 -  const perf = modelView?.performance;
 -  const ctx = modelView?.context;
@@ -343,17 +340,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    ctx?.used != null ? `上下文 ${fmt(ctx.used)} / ${fmt(ctx.ceiling)}` : '',
 -    `入 ${fmt(m.inputTokens)} · 缓 ${fmt(m.cachedTokens)} · 出 ${fmt(m.outputTokens)}${rateLine}`,
 -  ].filter(Boolean).join('\n');
-+function subagentRows(sub) {
-+  if (!sub || (sub.count <= 0 && sub.modelCalls <= 0)) return [];
-+  const rows = [{ key: 'subagents', name: `子代理 (${sub.count} 个)`, total: sub.cost, calls: sub.modelCalls, tip: [
-+    `子代理 ${sub.count} 个 · 共 ${sub.modelCalls} 次调用`,
-+    `入 ${fmt(sub.input)} · 缓 ${fmt(sub.cached)} · 出 ${fmt(sub.output)}`,
-+  ] }];
-+  rows.push(...sub.models.map(m => modelBreakdown(m, 'subagent')));
-+  if (sub.unpricedCalls > 0) rows.push({ key: 'subagent-unpriced', name: '未计价调用', calls: sub.unpricedCalls, sub: true });
-+  return rows;
-+}
- 
+-
 -  const lblNodes = [document.createTextNode(m.name)];
 -  if (roleLabel) {
 -    const tag = document.createElement('span');
@@ -378,48 +365,21 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    });
 -  }
 -  return row;
-+function breakdownRows(k, sub) {
-+  if (!k?.totalCalls) return [];
-+  const totals = k.tokens;
-+  const totalTip = [
-+    `输入 ${fmt(totals.input)} (${usd(k.input)})`,
-+    `缓存 ${fmt(totals.cached)} (${usd(k.cached)})`,
-+    `输出 ${fmt(totals.output)} (${usd(k.output)})`,
-+    k.last != null && `本次原生调用：${usd(k.last)}`,
-+    k.cacheSaved > 0 && `缓存节省：${usd(k.cacheSaved)}`,
-+  ];
-+  const primary = k.primaryModels || k.models;
-+  const unpriced = Math.max(0, k.primaryCalls - primary.reduce((sum, m) => sum + m.calls, 0));
-+  const subRows = subagentRows(sub);
-+  const short = !subRows.length && primary.length <= 1 && unpriced === 0;
-+  const rows = [{ key: 'total', name: short ? primary[0]?.name || '原生会话' : '原生会话', total: k.total, calls: k.totalCalls, tip: totalTip }];
-+  if (short) return rows;
-+  rows.push(...primary.map(m => modelBreakdown(m, 'primary')));
-+  if (unpriced > 0) rows.push({ key: 'primary-unpriced', name: '未计价调用', calls: unpriced, sub: true });
-+  rows.push(...subRows);
++function subagentRows(sub) {
++  if (!sub || (sub.count <= 0 && sub.modelCalls <= 0)) return [];
++  const rows = [{ key: 'subagents', name: `子代理 (${sub.count} 个)`, total: sub.cost, calls: sub.modelCalls, tip: [
++    `子代理 ${sub.count} 个 · 共 ${sub.modelCalls} 次调用`,
++    `入 ${fmt(sub.input)} · 缓 ${fmt(sub.cached)} · 出 ${fmt(sub.output)}`,
++  ] }];
++  rows.push(...sub.models.map(m => modelBreakdown(m, 'subagent')));
++  if (sub.unpricedCalls > 0) rows.push({ key: 'subagent-unpriced', name: '未计价调用', calls: sub.unpricedCalls, sub: true });
 +  return rows;
  }
- 
+
 -function renderDetailsTail(p, t, k, modelViews = []) {
 -  set('detailTtft', p.ttftSeconds != null ? secs(p.ttftSeconds) : (p.ttftMedianSeconds != null ? `中位 ${secs(p.ttftMedianSeconds)}` : '—'));
 -  $('rowTtft').title = p.ttftMedianSeconds != null ? `近 20 次首字中位：${secs(p.ttftMedianSeconds)}` : '';
-+function modelRows(view, sub) {
-+  const cost = view.cost;
-+  const tokens = cost.tokens;
-+  const priced = cost.mode !== 'unavailable';
-+  return [{ key: 'model:' + view.key, name: view.name, total: priced ? cost.total : null, calls: view.calls, tip: [
-+    `${view.name} · ${view.calls} 次调用`,
-+    view.source && `来源：${view.source}`,
-+    `入 ${fmt(tokens.input)} · 缓 ${fmt(tokens.cached)} · 出 ${fmt(tokens.output)}`,
-+    priced && `输入 ${fmt(tokens.input)} (${usd(cost.input)})`,
-+    priced && `缓存 ${fmt(tokens.cached)} (${usd(cost.cached)})`,
-+    priced && `输出 ${fmt(tokens.output)} (${usd(cost.output)})`,
-+    priced && cost.last != null && `本次调用：${usd(cost.last)}`,
-+    priced && cost.cacheSaved > 0 && `缓存节省：${usd(cost.cacheSaved)}`,
-+    view.isExternal && '金额为等价 API 费用，不代表实际账单。',
-+  ] }, ...subagentRows(sub)];
-+}
- 
+-
 -  const primaryModels = k.primaryModels || k.models || [];
 -  const sub = t.subagents || { count: 0, modelCalls: 0, models: [] };
 -  const subModels = sub.models || [];
@@ -440,13 +400,8 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    subModels.map(m => [m.id, m.calls, m.total]),
 -    k.unrecognizedModels,
 -  ]);
-+function renderCost(view) {
-+  const subagents = lastSnapshot?.totals.subagents;
-+  const modelView = view?.key ? view : null;
-+  const rows = !lastSnapshot || !view ? [] : modelView ? modelRows(modelView, subagents) : breakdownRows(lastSnapshot.cost, subagents);
-+  const sig = JSON.stringify(rows);
-   if (sig !== breakdownSignature) {
-     breakdownSignature = sig;
+-  if (sig !== breakdownSignature) {
+-    breakdownSignature = sig;
 -    const totalTip = [
 -      `输入 ${fmt(t.input)} (${usd(k.input)})`,
 -      `缓存 ${fmt(t.cached)} (${usd(k.cached)})`,
@@ -486,9 +441,29 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -      }
 -    }
 -    $('sessionBreakdown').replaceChildren(...rows);
-+    syncRows($('sessionBreakdown'), rows, row => row.key, createBreakdownRow, updateBreakdownRow);
-   }
--
+-  }
++function breakdownRows(k, sub) {
++  if (!k?.totalCalls) return [];
++  const totals = k.tokens;
++  const totalTip = [
++    `输入 ${fmt(totals.input)} (${usd(k.input)})`,
++    `缓存 ${fmt(totals.cached)} (${usd(k.cached)})`,
++    `输出 ${fmt(totals.output)} (${usd(k.output)})`,
++    k.last != null && `本次原生调用：${usd(k.last)}`,
++    k.cacheSaved > 0 && `缓存节省：${usd(k.cacheSaved)}`,
++  ];
++  const primary = k.primaryModels || k.models;
++  const unpriced = Math.max(0, k.primaryCalls - primary.reduce((sum, m) => sum + m.calls, 0));
++  const subRows = subagentRows(sub);
++  const short = !subRows.length && primary.length <= 1 && unpriced === 0;
++  const rows = [{ key: 'total', name: short ? primary[0]?.name || '原生会话' : '原生会话', total: k.total, calls: k.totalCalls, tip: totalTip }];
++  if (short) return rows;
++  rows.push(...primary.map(m => modelBreakdown(m, 'primary')));
++  if (unpriced > 0) rows.push({ key: 'primary-unpriced', name: '未计价调用', calls: unpriced, sub: true });
++  rows.push(...subRows);
++  return rows;
++}
+
 -  let costNote = '';
 -  if (k.mode === 'unavailable' && t.modelCalls > 0) {
 -    costNote = k.unrecognizedModels?.length
@@ -498,32 +473,46 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    costNote = k.unrecognizedModels?.length
 -      ? `未收录部分模型费率（${k.unrecognizedModels.join('、')}），金额仅计入已识别的 ${k.pricedCalls}/${k.totalCalls} 次。`
 -      : `部分调用未能匹配模型记录，金额仅计入已识别的 ${k.pricedCalls}/${k.totalCalls} 次。`;
-+  const cost = modelView ? modelView.cost : lastSnapshot?.cost;
-+  let note = '';
-+  if (cost?.totalCalls && cost?.mode === 'unavailable') {
-+    note = cost.unrecognizedModels?.length
-+      ? `未收录模型费率：${cost.unrecognizedModels.join('、')}`
-+      : modelView ? `未收录 ${modelView.name} 的费率，仅统计调用次数。` : '未读到调用记录里的模型信息，无法计算价格。';
-+  } else if (cost?.mode === 'partial') {
-+    note = cost.unrecognizedModels?.length
-+      ? `未收录部分模型费率（${cost.unrecognizedModels.join('、')}），金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`
-+      : `部分调用未能匹配模型记录，金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`;
-   }
+-  }
 -  set('costNote', costNote);
 -  $('costNote').hidden = !costNote;
-+  $('nativeCostSection').hidden = !rows.length;
-+  set('costNote', note);
-+  $('costNote').hidden = !note;
++function thirdPartyRows(cost) {
++  if (!cost?.totalCalls) return [];
++  const subtotal = {
++    key: 'third-party', name: '第三方模型', total: cost.total, calls: cost.totalCalls,
++    tip: [
++      `总计 ${fmt(cost.tokens.total)} tok · ${cost.totalCalls} 次调用`,
++      cost.subagentCalls > 0 && `其中子代理 ${cost.subagentCalls} 次调用`,
++      '金额为等价 API 费用，不代表实际账单。',
++      cost.unpricedCalls > 0 && `${cost.unpricedCalls} 次未计价，仍计入用量。`,
++    ],
++  };
++  return [subtotal, ...cost.models.map(m => modelBreakdown(m, 'third-party'))];
  }
- 
+
 -function syncModelTabSelection() {
 -  for (const btn of $('modelTabs').children) {
 -    const active = btn.dataset.model === selectedModelId;
 -    btn.classList.toggle('active', active);
 -    btn.setAttribute('aria-selected', String(active));
 -  }
--}
--
++function modelRows(view, sub) {
++  const cost = view.cost;
++  const tokens = cost.tokens;
++  const priced = cost.mode !== 'unavailable';
++  return [{ key: 'model:' + view.key, name: view.name, total: priced ? cost.total : null, calls: view.calls, tip: [
++    `${view.name} · ${view.calls} 次调用`,
++    view.source && `来源：${view.source}`,
++    `入 ${fmt(tokens.input)} · 缓 ${fmt(tokens.cached)} · 出 ${fmt(tokens.output)}`,
++    priced && `输入 ${fmt(tokens.input)} (${usd(cost.input)})`,
++    priced && `缓存 ${fmt(tokens.cached)} (${usd(cost.cached)})`,
++    priced && `输出 ${fmt(tokens.output)} (${usd(cost.output)})`,
++    priced && cost.last != null && `本次调用：${usd(cost.last)}`,
++    priced && cost.cacheSaved > 0 && `缓存节省：${usd(cost.cacheSaved)}`,
++    view.isExternal && '金额为等价 API 费用，不代表实际账单。',
++  ] }, ...subagentRows(sub)];
+ }
+
 -function makeModelTab(id, label, tip, isActiveModel = false) {
 -  const btn = document.createElement('button');
 -  btn.type = 'button';
@@ -535,7 +524,17 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    const dot = document.createElement('i');
 -    dot.className = 'live-dot';
 -    btn.append(dot);
--  }
++function renderCost(view) {
++  const modelView = view?.key ? view : null;
++  const subagents = lastSnapshot?.totals.subagents;
++  let rows = [];
++  if (modelView) rows = modelRows(modelView, subagents);
++  else if (view) rows = [...breakdownRows(lastSnapshot.cost, subagents), ...thirdPartyRows(lastSnapshot.thirdParty)];
++  const sig = JSON.stringify(rows);
++  if (sig !== breakdownSignature) {
++    breakdownSignature = sig;
++    syncRows($('sessionBreakdown'), rows, row => row.key, createBreakdownRow, updateBreakdownRow);
+   }
 -  btn.append(document.createTextNode(label));
 -  btn.addEventListener('click', () => {
 -    if (selectedModelId === id) return;
@@ -544,8 +543,25 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    if (lastSnapshot) renderActiveView(lastSnapshot);
 -  });
 -  return btn;
--}
--
++  const cost = modelView ? modelView.cost : lastSnapshot?.cost;
++  let note = '';
++  if (cost?.totalCalls && cost?.mode === 'unavailable') {
++    note = cost.unrecognizedModels?.length
++      ? `未收录模型费率：${cost.unrecognizedModels.join('、')}`
++      : modelView ? `未收录 ${modelView.name} 的费率，仅统计调用次数。` : '未读到调用记录里的模型信息，无法计算价格。';
++  } else if (cost?.mode === 'partial') {
++    note = cost.unrecognizedModels?.length
++      ? `未收录部分模型费率（${cost.unrecognizedModels.join('、')}），金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`
++      : `部分调用未能匹配模型记录，金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`;
++  }
++  if (!note && !modelView && lastSnapshot?.thirdParty?.unpricedCalls > 0) {
++    note = `外部模型有 ${lastSnapshot.thirdParty.unpricedCalls} 次未收录费率，仍计入用量。`;
++  }
++  $('sessionCostSection').hidden = !rows.length;
++  set('costNote', note);
++  $('costNote').hidden = !note;
+ }
+
 -function renderModelBar(models) {
 -  const bar = $('modelBar');
 -  if (!models || models.length <= 1) {
@@ -579,22 +595,15 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -      tabs.push(makeModelTab(m.id, label, tip, m.isActive));
 -    }
 -    $('modelTabs').replaceChildren(...tabs);
--  }
--  syncModelTabSelection();
 +  const { context: c, performance: p, totals: t } = view;
-+  const nextKey = JSON.stringify([lastSnapshot.session.id, view.key]);
-+  if (metricKey !== nextKey) { clearChartHover(); metricKey = nextKey; }
-+  const scope = view.key ? '本模型' : '整场会话';
-+  renderSpeedGauge(p);
-+  renderContextRingAndDetails(c);
-+  renderOutput(p, t, scope);
-+  renderCacheHit(c, t, scope);
-+  renderSpeedChart(p);
-+  set('detailTtft', p.ttftSeconds != null ? secs(p.ttftSeconds) : (p.ttftMedianSeconds != null ? `中位 ${secs(p.ttftMedianSeconds)}` : '—'));
-+  setTip($('rowTtft'), p.ttftMedianSeconds != null ? `近 20 次首字中位：${secs(p.ttftMedianSeconds)}` : '');
-+  renderCost(view);
- }
- 
++  if (metricSessionId !== lastSnapshot.session.id || metricModelKey !== view.key) {
++    metricSessionId = lastSnapshot.session.id;
++    metricModelKey = view.key;
++    clearChartHover();
+   }
+-  syncModelTabSelection();
+-}
+-
 -function renderActiveView(s) {
 -  const view = selectedModelId ? s.models?.find(m => m.id === selectedModelId) : null;
 -  const target = view || s;
@@ -604,9 +613,21 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -  renderOutput(target.performance, target.totals);
 -  renderCacheHit(target.context, target.totals);
 -  renderSpeedChart(target.performance);
+-  contextPanel.renderCalls(s.calls, { modelId: selectedModelId, multiModel: (s.models?.length || 0) > 1 });
 -  renderDetailsTail(target.performance, s.totals, s.cost || {}, s.models || []);
--}
--
++  const scope = view.key ? '本模型' : '整场会话';
++  renderSpeedGauge(p);
++  if (p.mode === 'effective') set('speedNote', '按端到端耗时估算，含首字等待与缓冲。');
++  renderContextRingAndDetails(c);
++  renderOutput(p, t, scope);
++  renderCacheHit(c, t, scope);
++  renderSpeedChart(p);
++  contextPanel.renderCalls(lastSnapshot.calls, { modelId: view.key || '', multiModel: (lastSnapshot.models?.length || 0) > 1 });
++  set('detailTtft', p.ttftSeconds != null ? secs(p.ttftSeconds) : (p.ttftMedianSeconds != null ? `中位 ${secs(p.ttftMedianSeconds)}` : '—'));
++  setTip($('rowTtft'), p.ttftMedianSeconds != null ? `近 20 次首字中位：${secs(p.ttftMedianSeconds)}` : '');
++  renderCost(view);
+ }
+
  function render(json) {
 -  if (json.status !== 'ok' || !json.snapshot) {
 +  lastSnapshot = json.status === 'ok' ? json.snapshot : null;
@@ -620,7 +641,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    $('modelBar').hidden = true;
 -    lastSnapshot = null;
 -    return;
-   }
+-  }
 -  $('emptyBanner').hidden = true;
 -  setHealth('ready', '本地连接');
 -  const s = json.snapshot;
@@ -628,7 +649,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -  if (sid !== activeSessionId) {
 -    activeSessionId = sid;
 -    selectedModelId = '';
--  }
+   }
 -  const models = s.models || [];
 -  if (models.length <= 1 || (selectedModelId && !models.some(m => m.id === selectedModelId))) {
 -    selectedModelId = '';
@@ -639,23 +660,24 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 +  set('freshness', lastSnapshot ? `更新 ${when(lastSnapshot.context.updatedAt)}` : '');
 +  renderModelMetrics();
  }
- 
+
  async function saveWindows(patch) {
-@@ -606,6 +486,8 @@
+@@ -584,8 +498,9 @@ async function saveWindows(patch) {
    } catch (e) { set('error', `保存时间设置失败：${String(e?.message || e).slice(0, 80)}`); }
  }
- 
+
+-const contextPanel = window.__agyContextUI({ $, set, fmt, pct, shortModelName });
+-
 +const tooltip = createTooltip();
++const contextPanel = window.__agyContextUI({ $, set, fmt, pct, shortModelName, setTip });
 +const modelSwitcher = createModelSwitcher({ fmt, pct, secs, onChange: () => { renderModelMetrics(); tooltip.render(); } });
  const windowsPanel = window.__agyWindowsUI({
    $, set, fmt, usd, shortStart, fullWhen, toDatetimeInput, fmtSpan, saveWindows,
  });
-@@ -622,17 +504,20 @@
-     const result = await r.json();
+@@ -603,16 +518,19 @@ async function refresh() {
      updateSessions(result.sessions || [], result.auto, result.snapshot?.session);
      render(result);
--    windowsPanel.render(result.windows);
-+    windowsPanel.render(result.windows, lastSnapshot?.thirdParty);
+     windowsPanel.render(result.windows);
 +    tooltip.render();
      set('error', '');
    } catch (e) {
@@ -666,24 +688,90 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
      loading = false;
    }
  }
- 
+
 -const cycleLimit = async () => {
 +const cycleLimit = async (e) => {
 +  if (e.currentTarget.getAttribute('aria-disabled') === 'true') return;
    try {
      const r = await fetch('/api/context-limit/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sidecars/monitor/index.html
---- agy-context-speed/sidecars/monitor/index.html	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/index.html	2026-11-28 03:13:22
-@@ -7,13 +7,14 @@
+@@ -621,7 +539,7 @@ const cycleLimit = async () => {
+ };
+
+ setupChartHover();
+-contextPanel.bindEvents(() => { if (lastSnapshot) renderActiveView(lastSnapshot); });
++contextPanel.bindEvents(() => { if (lastSnapshot) renderModelMetrics(); });
+ $('sessions').addEventListener('change', () => { sessionId = $('sessions').value; $('sessions').blur(); refresh(); });
+ $('refresh').addEventListener('click', refresh);
+ $('contextCap').addEventListener('click', cycleLimit);
+diff --git a/sidecars/monitor/context-ui.js b/sidecars/monitor/context-ui.js
+index 57dda3c..d16e8ad 100644
+--- a/sidecars/monitor/context-ui.js
++++ b/sidecars/monitor/context-ui.js
+@@ -15,7 +15,7 @@ const PARTS = [
+ ];
+ const COMPOSITION_TIP = '按相邻两次调用的真实上下文增量，以其间日志文字长度分摊估算';
+
+-function createContextPanel({ $, set, fmt, pct, shortModelName }) {
++function createContextPanel({ $, set, fmt, pct, shortModelName, setTip }) {
+   let compositionSignature = '', callsSignature = '';
+
+   const share = (n, ceiling) => Math.max(0, Math.min(1, (n || 0) / ceiling));
+@@ -55,7 +55,7 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+       el.className = 'seg';
+       el.style.width = `${(share(seg.tokens, ceiling) * 100).toFixed(2)}%`;
+       el.style.background = bad ? 'var(--cs-red)' : seg.color;
+-      el.title = `${seg.label} ${fmt(seg.tokens)}`;
++      setTip(el, `${seg.label} ${fmt(seg.tokens)}`);
+       return el;
+     }));
+   }
+@@ -63,7 +63,7 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+   function legendRow(seg, ceiling) {
+     const row = document.createElement('div');
+     row.className = 'kv';
+-    if (seg.tip) row.title = seg.tip;
++    setTip(row, seg.tip);
+     const label = document.createElement('span');
+     label.className = 'kv-label';
+     const dot = document.createElement('i');
+@@ -90,7 +90,7 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+     renderRing(segments, ceiling, bad);
+     renderBar(segments, ceiling, bad);
+     $('composition').replaceChildren(...segments.map(seg => legendRow(seg, ceiling)));
+-    $('composition').title = c.composition ? COMPOSITION_TIP : '';
++    setTip($('composition'), c.composition ? COMPOSITION_TIP : '');
+     const avail = c.used == null ? null : Math.max(0, ceiling - c.used);
+     set('detailAvail', fmt(avail));
+     set('detailAvailPct', avail == null ? '' : partPct(avail, ceiling));
+@@ -100,12 +100,12 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+     const row = document.createElement('div');
+     row.className = 'call-row';
+     const used = (call.input || 0) + (call.cached || 0);
+-    row.title = [
++    setTip(row, [
+       new Date(call.when).toLocaleString('zh-CN'),
+       call.modelName,
+       `缓存读 ${fmt(call.cached)} · 新输入 ${fmt(call.input)} · 输出 ${fmt(call.output)}`,
+       call.cacheWrite ? `缓存写入 ${fmt(call.cacheWrite)}` : '',
+-    ].filter(Boolean).join('\n');
++    ]);
+
+     const time = document.createElement('span');
+     time.className = 'call-time';
+diff --git a/sidecars/monitor/index.html b/sidecars/monitor/index.html
+index 2253ffe..68f67ea 100644
+--- a/sidecars/monitor/index.html
++++ b/sidecars/monitor/index.html
+@@ -7,6 +7,7 @@
    <title>Context & Speed</title>
    <link rel="stylesheet" href="/styles.css">
    <script src="/preload.js"></script>
 +  <script src="/panel-controls.js" defer></script>
+   <script src="/context-ui.js" defer></script>
    <script src="/windows-ui.js" defer></script>
    <script src="/app.js" defer></script>
- </head>
+@@ -14,7 +15,7 @@
  <body>
  <main>
    <header class="topbar">
@@ -692,17 +780,17 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
      <select id="sessions" aria-label="选择会话"><option value="">最近活动会话</option></select>
      <button id="refresh" class="top-btn" data-tip="立即刷新" aria-label="立即刷新" type="button">
        <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-@@ -25,91 +26,96 @@
- 
+@@ -26,79 +27,84 @@
+
    <div id="emptyBanner" class="empty-banner" hidden>正在读取本地会话…</div>
- 
+
 -  <div id="modelBar" class="model-bar" hidden>
 -    <div id="modelTabs" class="segmented seg-models" role="tablist" aria-label="模型视角"></div>
 +  <div id="modelSwitcher" class="model-switcher" role="tablist" aria-label="会话模型" hidden>
-+    <button id="followActiveModel" class="seg-tab model-tab active" role="tab" aria-controls="modelMetrics" aria-selected="true" type="button">自动</button>
++    <button id="allModels" class="seg-tab model-tab active" role="tab" aria-controls="modelMetrics" aria-selected="true" type="button">全部</button>
 +    <div id="modelTabs" class="model-tabs" role="presentation"></div>
    </div>
- 
+
 -  <section class="gauges" aria-label="核心仪表">
 -    <div class="gauge-item" id="speedGaugeWrap" title="">
 -      <svg class="speed-svg" viewBox="0 0 86 54" aria-hidden="true">
@@ -715,7 +803,10 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 -          <line x1="43" y1="46" x2="43" y2="15" stroke="var(--cs-needle)" stroke-width="2.6" stroke-linecap="round"/>
 -          <circle cx="43" cy="46" r="3.6" fill="var(--cs-needle)"/>
 -        </g>
-+  <div id="modelMetrics" role="tabpanel" aria-labelledby="followActiveModel" hidden>
+-      </svg>
+-      <div class="gauge-readout"><strong id="tpsVal">—</strong><span id="tpsUnit">t/s</span></div>
+-    </div>
++  <div id="modelMetrics" role="tabpanel" aria-labelledby="allModels" hidden>
 +    <section class="gauges" aria-label="核心仪表">
 +      <div class="gauge-item" id="speedGaugeWrap" tabindex="0">
 +        <svg class="speed-svg" viewBox="0 0 86 54" aria-hidden="true">
@@ -731,14 +822,15 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +        </svg>
 +        <div class="gauge-readout"><strong id="tpsVal">—</strong><span id="tpsUnit">t/s</span></div>
 +      </div>
-+
+
+-    <button class="gauge-item gauge-btn" id="ringBtn" type="button" title="切换预设上限" disabled>
+-      <svg class="ring-svg" viewBox="0 0 76 76" aria-hidden="true">
+-        <circle cx="38" cy="38" r="31" fill="none" stroke="var(--cs-track)" stroke-width="7"/>
+-        <g id="ringSegs" transform="rotate(-90 38 38)"></g>
 +      <button class="gauge-item gauge-btn" id="ringBtn" type="button" aria-disabled="true">
 +        <svg class="ring-svg" viewBox="0 0 76 76" aria-hidden="true">
 +          <circle cx="38" cy="38" r="31" fill="none" stroke="var(--cs-track)" stroke-width="7"/>
-+          <circle id="ringCache" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-blue)" stroke-width="7"
-+            stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
-+          <circle id="ringInput" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-orange)" stroke-width="7"
-+            stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
++          <g id="ringSegs" transform="rotate(-90 38 38)"></g>
 +        </svg>
 +        <span class="ring-center" id="contextPct">—</span>
 +      </button>
@@ -760,22 +852,12 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +        <line id="chartCrosshair" x1="0" y1="0" x2="0" y2="56" stroke="var(--cs-muted)" stroke-width="0.8" stroke-dasharray="2 2" visibility="hidden"/>
 +        <circle id="chartDot" cx="0" cy="0" r="3" fill="#0a84ff" stroke="var(--cs-bg)" stroke-width="1.5" visibility="hidden"/>
        </svg>
--      <div class="gauge-readout"><strong id="tpsVal">—</strong><span id="tpsUnit">t/s</span></div>
-     </div>
-+    <div class="note" id="speedNote" hidden></div>
- 
--    <button class="gauge-item gauge-btn" id="ringBtn" type="button" title="切换预设上限" disabled>
--      <svg class="ring-svg" viewBox="0 0 76 76" aria-hidden="true">
--        <circle cx="38" cy="38" r="31" fill="none" stroke="var(--cs-track)" stroke-width="7"/>
--        <circle id="ringCache" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-blue)" stroke-width="7"
--          stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
--        <circle id="ringInput" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-orange)" stroke-width="7"
--          stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
--      </svg>
 -      <span class="ring-center" id="contextPct">—</span>
 -    </button>
 -  </section>
--
++    </div>
++    <div class="note" id="speedNote" hidden></div>
+
 -  <div class="divider"><span>速度历史</span></div>
 -  <div class="chart-box" id="chartBox">
 -    <div class="chart-meta"><span id="chartCaption">—</span><span id="chartHover"></span></div>
@@ -798,30 +880,21 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +        <span class="kv-label">已用</span>
 +        <span class="kv-val"><b id="contextUsed">—</b><span class="sep">/</span><button id="contextCap" class="cap" type="button" aria-disabled="true">—</button><span id="contextSource" class="tag"></span></span>
 +      </div>
-+      <div class="segbar" id="segbar">
-+        <div id="barCache" class="seg-cache"></div>
-+        <div id="barInput" class="seg-input"></div>
-+      </div>
-+      <div class="kv" id="rowCache">
-+        <span class="kv-label"><i class="dot dot-blue"></i>缓存读</span>
-+        <span class="kv-val" id="detailCache">—</span>
-+      </div>
-+      <div class="kv" id="rowInput">
-+        <span class="kv-label"><i class="dot dot-orange"></i>新输入</span>
-+        <span class="kv-val" id="detailInput">—</span>
-+      </div>
++      <div class="segbar" id="segbar"></div>
++      <div id="composition" class="breakdown"></div>
 +      <div class="kv">
 +        <span class="kv-label"><i class="dot dot-gray"></i>可用</span>
-+        <span class="kv-val" id="detailAvail">—</span>
++        <span class="kv-val"><span id="detailAvail">—</span><span id="detailAvailPct" class="pct-col"></span></span>
 +      </div>
 +      <div class="kv" id="rowOutput" tabindex="0">
 +        <span class="kv-label">输出</span>
 +        <span class="kv-val" id="detailOutput">—</span>
 +      </div>
-+      <div class="kv" id="rowCacheHit" tabindex="0">
-+        <span class="kv-label">缓存命中</span>
++      <button class="kv kv-toggle" id="rowCacheHit" type="button" aria-expanded="false" aria-controls="cacheCalls">
++        <span class="kv-label"><i class="chevron" aria-hidden="true"></i>缓存命中</span>
 +        <span class="kv-val" id="detailCacheHit">—</span>
-+      </div>
++      </button>
++      <div id="cacheCalls" class="call-list" hidden></div>
 +      <div class="kv" id="rowTtft" tabindex="0">
 +        <span class="kv-label">首字延迟</span>
 +        <span class="kv-val" id="detailTtft">—</span>
@@ -836,39 +909,30 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 -      <span class="kv-label">已用</span>
 -      <span class="kv-val"><b id="contextUsed">—</b><span class="sep">/</span><button id="contextCap" class="cap" type="button" title="切换预设上限" disabled>—</button><span id="contextSource" class="tag"></span></span>
 -    </div>
--    <div class="segbar" id="segbar">
--      <div id="barCache" class="seg-cache"></div>
--      <div id="barInput" class="seg-input"></div>
--    </div>
--    <div class="kv" id="rowCache">
--      <span class="kv-label"><i class="dot dot-blue"></i>缓存读</span>
--      <span class="kv-val" id="detailCache">—</span>
--    </div>
--    <div class="kv" id="rowInput">
--      <span class="kv-label"><i class="dot dot-orange"></i>新输入</span>
--      <span class="kv-val" id="detailInput">—</span>
--    </div>
+-    <div class="segbar" id="segbar"></div>
+-    <div id="composition" class="breakdown"></div>
 -    <div class="kv">
 -      <span class="kv-label"><i class="dot dot-gray"></i>可用</span>
--      <span class="kv-val" id="detailAvail">—</span>
+-      <span class="kv-val"><span id="detailAvail">—</span><span id="detailAvailPct" class="pct-col"></span></span>
 -    </div>
 -    <div class="kv" id="rowOutput">
 -      <span class="kv-label">输出</span>
 -      <span class="kv-val" id="detailOutput">—</span>
 -    </div>
--    <div class="kv" id="rowCacheHit">
--      <span class="kv-label">缓存命中</span>
+-    <button class="kv kv-toggle" id="rowCacheHit" type="button" aria-expanded="false" aria-controls="cacheCalls">
+-      <span class="kv-label"><i class="chevron" aria-hidden="true"></i>缓存命中</span>
 -      <span class="kv-val" id="detailCacheHit">—</span>
--    </div>
+-    </button>
+-    <div id="cacheCalls" class="call-list" hidden></div>
 -    <div class="kv" id="rowTtft">
 -      <span class="kv-label">首字延迟</span>
 -      <span class="kv-val" id="detailTtft">—</span>
 -    </div>
-+  <section class="details native-cost" id="nativeCostSection" aria-label="会话费用" hidden>
++  <section class="details native-cost" id="sessionCostSection" aria-label="会话费用" hidden>
      <div id="sessionBreakdown" class="breakdown"></div>
      <div class="note" id="costNote" hidden></div>
    </section>
-@@ -124,7 +130,7 @@
+@@ -113,7 +119,7 @@
        </div>
        <div class="sum-right">
          <span id="winMeta" class="sum-meta"></span>
@@ -877,21 +941,20 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
          <button id="toggleWinSettings" class="settings-btn" type="button" data-tip="订阅与周期校准" aria-label="订阅与周期校准" aria-expanded="false">
            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
              <circle cx="8" cy="8" r="2.2"/>
-@@ -162,7 +168,24 @@
+@@ -151,7 +157,23 @@
      <div class="note" id="winNote" hidden></div>
    </section>
- 
+
 +  <div class="divider"><span id="thirdPartyHeading">第三方模型</span></div>
 +  <section class="summary" aria-labelledby="thirdPartyHeading">
 +    <div class="sum-bar">
 +      <div id="thirdPartyTabs" class="segmented" role="tablist" aria-label="第三方模型统计周期">
-+        <button id="thirdPartySessionTab" class="seg-tab active" data-third="session" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="true">本会话</button>
-+        <button id="thirdPartyWeekTab" class="seg-tab" data-third="week" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="false" tabindex="-1">本周</button>
++        <button id="thirdPartyWeekTab" class="seg-tab active" data-third="week" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="true">本周</button>
 +        <button id="thirdPartyMonthTab" class="seg-tab" data-third="month" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="false" tabindex="-1">本月</button>
 +      </div>
 +      <b tabindex="0" id="thirdPartyCost" class="sum-cost">—</b>
 +    </div>
-+    <div id="thirdPartyPanel" role="tabpanel" aria-labelledby="thirdPartySessionTab">
++    <div id="thirdPartyPanel" role="tabpanel" aria-labelledby="thirdPartyWeekTab">
 +      <div id="thirdPartyModels" class="rank-list"></div>
 +      <div id="thirdPartyNote" class="note" hidden></div>
 +    </div>
@@ -902,26 +965,29 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +<div id="csTooltip" role="tooltip" hidden></div>
  </body>
  </html>
-diff -ruN agy-context-speed/sidecars/monitor/main.mjs agy-context-speed/sidecars/monitor/main.mjs
---- agy-context-speed/sidecars/monitor/main.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/main.mjs	2026-11-28 03:08:08
-@@ -7,11 +7,13 @@
- const app = new SidecarApp();
+diff --git a/sidecars/monitor/main.mjs b/sidecars/monitor/main.mjs
+index 16c0a2d..e08d1ff 100644
+--- a/sidecars/monitor/main.mjs
++++ b/sidecars/monitor/main.mjs
+@@ -8,12 +8,14 @@ const app = new SidecarApp();
  const html = () => readFileSync(new URL('./index.html', import.meta.url), 'utf8');
  const js = () => readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+ const ctxJs = () => readFileSync(new URL('./context-ui.js', import.meta.url), 'utf8');
 +const controlsJs = () => readFileSync(new URL('./panel-controls.js', import.meta.url), 'utf8');
  const winJs = () => readFileSync(new URL('./windows-ui.js', import.meta.url), 'utf8');
  const css = () => readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
- 
+
  app.page('/', html);
  app.page('/app.js', () => new Response(js(), { contentType: 'text/javascript; charset=utf-8' }));
+ app.page('/context-ui.js', () => new Response(ctxJs(), { contentType: 'text/javascript; charset=utf-8' }));
 +app.page('/panel-controls.js', () => new Response(controlsJs(), { contentType: 'text/javascript; charset=utf-8' }));
  app.page('/windows-ui.js', () => new Response(winJs(), { contentType: 'text/javascript; charset=utf-8' }));
  app.page('/styles.css', () => new Response(css(), { contentType: 'text/css; charset=utf-8' }));
  app.api('/api/telemetry', (data) => {
-diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidecars/monitor/metrics.mjs
---- agy-context-speed/sidecars/monitor/metrics.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/metrics.mjs	2026-11-28 03:33:40
+diff --git a/sidecars/monitor/metrics.mjs b/sidecars/monitor/metrics.mjs
+index 808d114..ed171b7 100644
+--- a/sidecars/monitor/metrics.mjs
++++ b/sidecars/monitor/metrics.mjs
 @@ -1,13 +1,14 @@
  /** Read-only Antigravity JSONL telemetry. No network calls or application bundle access. */
  import { openSync, closeSync, readSync, readdirSync, statSync, existsSync, readFileSync } from 'node:fs';
@@ -934,17 +1000,17 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 -import { analyzeSpeed, buildContextSnapshot, buildModelViews, cacheHitRate, getWhen, isUserStep } from './models.mjs';
 +import { aggregatePriced, aggregateThirdParty, conflictingModelInfo, parseExternalModel, priceTurns } from './pricing.mjs';
 +import {
-+  MIN_STREAM_SECONDS, analyzeSpeed, buildContextSnapshot, cacheHitRate, detectModelRoles, getWhen, isUserStep, roleRank,
++  analyzeSpeed, buildContextSnapshot, cacheHitRate, detectModelRoles, getWhen, isUserStep, roleRank,
 +} from './models.mjs';
- 
+
 -const ROOT_SUFFIXES = ['antigravity', 'antigravity2', 'antigravity-ide', 'antigravity-cli'];
  const MAX_SESSIONS = 60;
  const READ_TAIL = 8 * 1024 * 1024;
  const MAX_LINES = 8000;
-@@ -15,8 +16,13 @@
- export const LIMIT_TIERS = [256_000, 512_000, 1_000_000];
+@@ -16,8 +17,13 @@ export const LIMIT_TIERS = [256_000, 512_000, 1_000_000];
  const ALIGN_SLACK = 4;
- 
+ const RECENT_CALLS = 50;
+
 -export function appRoots(home = homedir()) {
 -  return ROOT_SUFFIXES.map(name => ({ name, dir: join(home, '.gemini', name) }));
 +// Resolve the Lab Gemini directory from this plugin's install path (Linux default:
@@ -955,34 +1021,34 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 +export function appRoots(home = LAB_DATA) {
 +  return [{ name: 'agy-lab', dir: join(home, 'agy-lab') }];
  }
- 
+
  function safeStat(file) { try { return statSync(file); } catch { return null; } }
-@@ -46,7 +52,7 @@
+@@ -47,7 +53,7 @@ function locateTranscript(rootDir, uuid) {
  }
- 
+
  /** Discover local sessions; excludes subagents by default unless `includeSubagents` is true. */
 -export function discoverSessions(home = homedir(), { includeSubagents = false } = {}) {
 +export function discoverSessions(home = LAB_DATA, { includeSubagents = false } = {}) {
    const found = [];
    for (const root of appRoots(home)) {
      const brain = join(root.dir, 'brain');
-@@ -74,7 +80,7 @@
+@@ -75,7 +81,7 @@ export function discoverSessions(home = homedir(), { includeSubagents = false }
    return found.sort((a, b) => b.modified - a.modified);
  }
- 
+
 -export function listSessions(home = homedir(), limit = MAX_SESSIONS) {
 +export function listSessions(home = LAB_DATA, limit = MAX_SESSIONS) {
    return discoverSessions(home).slice(0, Math.max(1, Math.min(200, Number(limit) || MAX_SESSIONS)));
  }
- 
-@@ -170,18 +176,21 @@
+
+@@ -171,18 +177,21 @@ function contextCeiling(step) {
  }
 
  const sameCall = (turn, call) => (turn.input ?? 0) === (call.input ?? 0)
 -  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0);
 +  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0)
 +  && !conflictingModelInfo(turn.modelInfo, call);
- 
+
  function applyCall(turn, call) {
 -  turn.timing = { stream: call.stream, ttft: call.ttft };
 -  turn.maxContext = call.maxContextTokens;
@@ -1004,7 +1070,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
      };
    }
  }
-@@ -237,7 +246,7 @@
+@@ -238,7 +247,7 @@ export function extractTurns(steps, calls = []) {
      sessionOutput += u.output || 0;
      turns.push({
        stepIndex: s.step_index ?? i, when: getWhen(s), ...u,
@@ -1013,7 +1079,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
      });
    }
    if (!last && turns.length) {
-@@ -284,54 +293,93 @@
+@@ -285,62 +294,101 @@ function readSubagentUsage(rootDir, { uuid, log }, now) {
    const stamp = `${log.file}:${log.size}:${log.modified}:${dbStamp(rootDir, uuid)}`;
    const hit = subCache.get(`${rootDir}:${uuid}`);
    if (hit?.stamp === stamp) return hit.data;
@@ -1026,9 +1092,25 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    subCache.set(`${rootDir}:${uuid}`, { stamp, data });
    return data;
  }
- 
-+function buildTelemetryView(steps, turns, { fallbackLimit, endedAt, limit = null }) {
-+  const lastTurn = turns.at(-1);
+
+-/** 最近的调用明细（新→旧），供面板逐次查看缓存命中。 */
++/** 最近的调用明细（新→旧），供面板逐次查看缓存命中；modelId 与模型视角的 key 一致。 */
+ function listRecentCalls(turns) {
+   return turns.filter(t => t.input != null || t.cached != null).slice(-RECENT_CALLS).reverse().map(t => ({
+-    when: t.when, modelId: t.modelId, modelName: t.modelName,
++    when: t.when, modelId: t.modelKey ?? null, modelName: t.modelName ?? '',
+     input: t.input, cached: t.cached, cacheWrite: t.cacheWrite ?? null, output: t.output,
+     cacheHitRate: cacheHitRate(t.input, t.cached),
+   }));
+ }
+
++function telemetryContext(steps, turns, { fallbackLimit, limit = null, systemTokens = null }) {
++  return buildContextSnapshot(turns, {
++    limit: turns.findLast(t => t.maxContext > 0)?.maxContext || limit, fallbackLimit, limitTiers: LIMIT_TIERS, steps, systemTokens,
++  });
++}
++
++function buildTelemetryView(steps, turns, options, context = telemetryContext(steps, turns, options)) {
 +  let input = 0, cached = 0, output = 0;
 +  for (const turn of turns) {
 +    input += turn.input || 0;
@@ -1036,15 +1118,8 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 +    output += turn.output || 0;
 +  }
 +  return {
-+    context: buildContextSnapshot(turns, {
-+      limit: turns.findLast(t => t.maxContext > 0)?.maxContext || limit, fallbackLimit, limitTiers: LIMIT_TIERS,
-+    }),
-+    performance: {
-+      ...analyzeSpeed(steps, turns, endedAt),
-+      lastOutputTokens: lastTurn?.output ?? null,
-+      lastThinkingTokens: lastTurn?.thinking ?? null,
-+      lastResponseTokens: lastTurn?.response ?? null,
-+    },
++    context,
++    performance: analyzeSpeed(steps, turns, options.endedAt),
 +    totals: { input, cached, output, modelCalls: turns.length, cacheHitRate: cacheHitRate(input, cached) },
 +  };
 +}
@@ -1065,6 +1140,9 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 +    groups.get(key).turns.push(turns[i]);
 +    groups.get(key).priced.push(entry);
 +    turnModels[i] = { id: key };
++    turns[i].modelKey = key;
++    turns[i].modelId = modelId;
++    turns[i].modelName = name;
 +    activeModelKey = key;
 +  }
 +  const roles = detectModelRoles(steps, turns, turnModels);
@@ -1098,21 +1176,23 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 -    turns[i].modelId = priced[i]?.modelId ?? null;
 -    turns[i].modelName = priced[i]?.rates?.name || priced[i]?.unrecognizedLabel || '';
 -  }
+-  const context = buildContextSnapshot(turns, { limit, fallbackLimit, limitTiers: LIMIT_TIERS, steps });
 -  const cost = aggregatePriced(priced);
 -  cost.primaryModels = cost.models;
 -  cost.primaryCalls = recorded;
 -  cost.subagentTotal = 0;
 +  const viewOptions = { fallbackLimit, endedAt: options.endedAt };
-+  const { models, activeModelKey } = buildModelViews(steps, turns, priced, viewOptions);
-+  const totalView = buildTelemetryView(steps, turns, { ...viewOptions, limit });
-+  const active = models.length > 1 ? models.find(m => m.active) : totalView;
++  const context = telemetryContext(steps, turns, { ...viewOptions, limit });
++  const systemTokens = context.composition?.system ?? null;
++  const { models, activeModelKey } = buildModelViews(steps, turns, priced, { ...viewOptions, systemTokens });
++  const totalView = buildTelemetryView(steps, turns, viewOptions, context);
 +  const nativePriced = priced.filter(t => !t.billing);
 +  const cost = aggregatePriced(nativePriced);
 +  const thirdParty = aggregateThirdParty(priced);
    return {
      priced,
      snapshot: {
--      context: buildContextSnapshot(turns, { limit, fallbackLimit, limitTiers: LIMIT_TIERS }),
+-      context,
 -      performance: {
 -        ...analyzeSpeed(steps, turns, options.endedAt),
 -        lastOutputTokens: lastTurn?.output ?? null,
@@ -1130,23 +1210,20 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 -      cost,
 -      models: buildModelViews(steps, turns, priced, {
 -        fallbackLimit, limitTiers: LIMIT_TIERS, sessionLimit: limit, endedAt: options.endedAt,
+-        systemTokens: context.composition?.system ?? null,
 -      }),
-+      context: active.context, performance: active.performance,
++      context: totalView.context, performance: totalView.performance,
 +      totals: { ...totalView.totals, userTurns, subagents: summarizeNativeSubagents([], 0) },
 +      cost: { ...cost, primaryModels: cost.models, primaryCalls: cost.totalCalls, subagentTotal: 0 },
 +      thirdParty: { ...thirdParty, primaryCalls: thirdParty.totalCalls, subagentCalls: 0 },
 +      models, activeModelKey,
-       recent: turns.slice(-12).reverse().map(t => ({
-         when: t.when, output: t.output, input: t.input, cache: t.cached,
--        tps: t.timing.stream ? Math.round(10 * (t.output || 0) / t.timing.stream) / 10 : null,
-+        tps: t.timing.stream >= MIN_STREAM_SECONDS ? Math.round(10 * (t.output || 0) / t.timing.stream) / 10 : null,
-       })),
+       calls: listRecentCalls(turns),
        lastStepIndex: lastIdx,
      },
-@@ -342,43 +390,46 @@
+@@ -351,43 +399,46 @@ export function analyzeSteps(steps, options = {}) {
    return analyzeStepsWithPriced(steps, options).snapshot;
  }
- 
+
 +function mergeSubagentUsage(snapshot, mainPriced, session, subagents, now) {
 +  const allSubPriced = [], subNativePriced = [];
 +  let subNativeCount = 0;
@@ -1221,7 +1298,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    return {
      session: {
        id: session.id, title: session.title || '', workspace: session.workspace, source: session.source,
-@@ -393,7 +444,7 @@
+@@ -402,7 +453,7 @@ export function analyzeSession(session, options = {}) {
   * Safe entrypoint: both IDs are only ever matched against discovered sessions.
   * Priority: manually selected `id` → the host's open `conversationId` → most recently active.
   */
@@ -1230,64 +1307,1332 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    const all = discoverSessions(home);
    if (!all.length) return { status: 'empty', sessions: [], snapshot: null, message: '未找到 Antigravity 本地会话日志' };
    const opened = all.find(s => s.uuid === conversationId);
-diff -ruN agy-context-speed/sidecars/monitor/models.mjs agy-context-speed/sidecars/monitor/models.mjs
---- agy-context-speed/sidecars/monitor/models.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/models.mjs	2026-11-28 03:08:08
-@@ -5,6 +5,8 @@
+diff --git a/sidecars/monitor/models.mjs b/sidecars/monitor/models.mjs
+index 436d343..189ca63 100644
+--- a/sidecars/monitor/models.mjs
++++ b/sidecars/monitor/models.mjs
+@@ -4,8 +4,10 @@
+  */
  import { aggregatePriced } from './pricing.mjs';
- 
- const SPEED_SAMPLE = 20;
-+export const MIN_STREAM_SECONDS = 0.5;
-+const MIN_SHORT_STREAM_SECONDS = 0.1;
+ import { estimateComposition } from './context.mjs';
++import { MIN_STREAM_MS, MIN_STREAM_OUTPUT, SPEED_SAMPLE, analyzePureStreamSpeed, isBufferedTailFlush } from './lab-speed-core.mjs';
++export const MIN_STREAM_SECONDS = MIN_STREAM_MS / 1000;
++export { MIN_STREAM_OUTPUT, isBufferedTailFlush };
+
+-const SPEED_SAMPLE = 20;
  const MIN_ESTIMATE_SECONDS = 2;
  const MAX_ESTIMATE_SECONDS = 600;
- 
-@@ -49,11 +51,16 @@
-   const calls = turns.filter(t => t.output > 0)
-     .map(t => ({ turn: t, seconds: callSeconds(steps, t, endedAt) }));
-   const timed = calls.filter(c => c.seconds);
+
+@@ -47,16 +49,19 @@ export function callSeconds(steps, turn, endedAt) {
+  * total streaming time; with only estimated durations it is the median.
+  */
+ export function analyzeSpeed(steps, turns, endedAt) {
+-  const calls = turns.filter(t => t.output > 0)
+-    .map(t => ({ turn: t, seconds: callSeconds(steps, t, endedAt) }));
+-  const timed = calls.filter(c => c.seconds);
 -  const streamed = timed.filter(c => c.turn.timing.stream).slice(-SPEED_SAMPLE);
 -  const sample = streamed.length ? streamed : timed.slice(-SPEED_SAMPLE);
-+  const streamed = timed.filter(c => c.turn.timing.stream);
-+  // Tool calls can arrive all at once; dividing by the sub-millisecond burst is not throughput.
-+  const sustained = streamed.filter(c => c.seconds >= MIN_STREAM_SECONDS);
-+  const measured = sustained.length ? sustained : streamed.filter(c => c.seconds >= MIN_SHORT_STREAM_SECONDS);
-+  const sample = (streamed.length ? measured : timed).slice(-SPEED_SAMPLE);
-+  const mode = !sample.length ? 'unavailable' : streamed.length ? 'streaming' : 'effective';
-   const sum = (pick) => sample.reduce((total, c) => total + pick(c), 0);
+-  const sum = (pick) => sample.reduce((total, c) => total + pick(c), 0);
 -  const tps = streamed.length ? sum(c => c.turn.output) / sum(c => c.seconds)
 -    : sample.length ? median(sample.map(c => c.turn.output / c.seconds)) : null;
-+  let tps = null;
-+  if (mode === 'streaming') tps = sum(c => c.turn.output) / sum(c => c.seconds);
-+  if (mode === 'effective') tps = median(sample.map(c => c.turn.output / c.seconds));
-   const firstTokens = turns.map(t => t.timing.ttft).filter(v => v != null).slice(-SPEED_SAMPLE);
-   const last = calls.at(-1);
+-  const firstTokens = turns.map(t => t.timing.ttft).filter(v => v != null).slice(-SPEED_SAMPLE);
+-  const last = calls.at(-1);
++  const toMs = value => value > 0 ? value * 1000 : null;
++  const speed = analyzePureStreamSpeed(turns.map(turn => {
++    const { stream, ttft } = turn.timing;
++    // The upstream fallback reads stream first; omit it to recover the elapsed estimate.
++    const estimated = stream > 0 && ttft > 0 ? null
++      : callSeconds(steps, { ...turn, timing: { ...turn.timing, stream: null } }, endedAt);
++    return {
++      source: turn, outputTokens: turn.output, thinkingTokens: turn.thinking, responseTokens: turn.response,
++      streamingMs: toMs(stream), ttftMs: toMs(ttft), durationMs: toMs(estimated),
++    };
++  }));
++  const sample = speed.sample.map(c => ({ turn: c.source, seconds: c.usedDurationMs / 1000 }));
++  const firstTokens = speed.ttftMedianMs == null ? [] : [speed.ttftMedianMs / 1000];
    const history = sample.map(c => ({
-@@ -67,9 +74,10 @@
+     tps: round1(c.turn.output / c.seconds),
+     outputTokens: c.turn.output,
+@@ -67,12 +72,16 @@ export function analyzeSpeed(steps, turns, endedAt) {
+     modelName: c.turn.modelName ?? '',
    }));
    return {
-     tps: tps === null ? null : round1(tps),
+-    tps: tps === null ? null : round1(tps),
 -    mode: streamed.length ? 'streaming' : sample.length ? 'effective' : 'unavailable',
-+    mode,
-     sampleCount: sample.length,
+-    sampleCount: sample.length,
 -    lastTps: last?.seconds ? round1(last.turn.output / last.seconds) : null,
-+    lastTps: last?.seconds && (last.seconds >= MIN_STREAM_SECONDS || mode === 'effective')
-+      ? round1(last.turn.output / last.seconds) : null,
-     durationSeconds: last?.seconds ?? null,
-     ttftSeconds: last?.turn.timing.ttft ?? null,
+-    durationSeconds: last?.seconds ?? null,
+-    ttftSeconds: last?.turn.timing.ttft ?? null,
++    tps: speed.tps,
++    mode: speed.mode,
++    sampleCount: speed.sampleCount,
++    peakTps: speed.peakTps,
++    lastTps: speed.lastTps,
++    durationSeconds: speed.lastDurationMs == null ? null : speed.lastDurationMs / 1000,
++    ttftSeconds: speed.ttftMs == null ? null : speed.ttftMs / 1000,
++    lastOutputTokens: speed.lastOutputTokens,
++    lastThinkingTokens: speed.lastThinkingTokens,
++    lastResponseTokens: speed.lastResponseTokens,
      ttftMedianSeconds: firstTokens.length ? median(firstTokens) : null,
-@@ -139,7 +147,7 @@
+     history,
+   };
+@@ -143,7 +152,7 @@ export function detectModelRoles(steps, turns, turnModels) {
    return roles;
  }
- 
+
 -const roleRank = (role) => (role === 'planner' ? 0 : role === 'executor' ? 1 : 2);
 +export const roleRank = (role) => (role === 'planner' ? 0 : role === 'executor' ? 1 : 2);
- 
+
  /** Build per-model telemetry views ordered as planner → executor → other models. */
  export function buildModelViews(steps, turns, priced, {
-diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed/sidecars/monitor/panel-controls.js
---- agy-context-speed/sidecars/monitor/panel-controls.js	1969-12-31 19:00:00
-+++ agy-context-speed/sidecars/monitor/panel-controls.js	2026-11-28 03:08:08
+diff --git a/sidecars/monitor/pricing.mjs b/sidecars/monitor/pricing.mjs
+index 628f12b..19c599c 100644
+--- a/sidecars/monitor/pricing.mjs
++++ b/sidecars/monitor/pricing.mjs
+@@ -6,6 +6,55 @@
+ const ARGON_INTRO_END = Date.UTC(2026, 11, 1); // 2026-12-01 00:00:00 UTC
+ const FLASH3_INTRO_END = Date.UTC(2027, 0, 1); // 2027-01-01 00:00:00 UTC
+
++// OpenAI Standard rates, developers.openai.com/api/docs/pricing (checked 2026-11-26): API prompts
++// above 272K input tokens use the long-context rates for the whole request; ChatGPT subscription
++// usage stays at the short-context rates. Cache writes use the 30-minute rate.
++// [id, name, short {input, cached, cacheWrite, output}, long {...}]
++const OPENAI_RATES = [
++  ['gpt-6.2-astra', 'GPT-6.2 Astra', [8, 0.4, 10, 40], [16, 0.8, 20, 60]],
++  ['gpt-6.2-sol', 'GPT-6.2 Sol', [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]],
++  ['gpt-6.1-sol', 'GPT-6.1 Sol', [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]],
++  ['gpt-6.1-terra', 'GPT-6.1 Terra', [1, 0.05, 1.25, 5], [2, 0.1, 2.5, 7.5]],
++  ['gpt-6-astra', 'GPT-6 Astra', [10, 1, 12.5, 50], [20, 2, 25, 75]],
++  ['gpt-6-sol', 'GPT-6 Sol', [2, 0.2, 2.5, 10], [4, 0.4, 5, 15]],
++  ['gpt-6-luna', 'GPT-6 Luna', [0.1, 0.01, 0.125, 0.5], [0.2, 0.02, 0.25, 0.75]],
++  ['gpt-5.6-sol', 'GPT-5.6 Sol', [4, 0.4, 5, 20], [8, 0.8, 10, 30]],
++  ['gpt-5.6-terra', 'GPT-5.6 Terra', [2, 0.2, 2.5, 12], [4, 0.4, 5, 18]],
++  ['gpt-5.6-luna', 'GPT-5.6 Luna', [0.2, 0.02, 0.25, 1.2], [0.4, 0.04, 0.5, 1.8]],
++];
++const openAiTier = (upTo, [input, cached, cacheWrite, output]) => ({ upTo, input, cached, cacheWrite, output });
++const OPENAI_CATALOG = Object.fromEntries(OPENAI_RATES.map(([id, name, short, long]) =>
++  [id, { name, tiers: [openAiTier(272_000, short), openAiTier(Infinity, long)] }]));
++
++// Subscription speed variants keep the same model and source for equivalent API estimates.
++const EXTERNAL_LABEL = /^(.+?) · (.+?)(?: \([^)]*\))?$/;
++const EXTERNAL_ROUTE = /^agy-ext-[a-z0-9-]+$/i;
++const SUBSCRIPTION_SOURCE = 'ChatGPT 订阅';
++const OPENAI_SOURCES = new Set([SUBSCRIPTION_SOURCE, 'api.openai.com']);
++
++export function parseExternalModel(info) {
++  const label = typeof info === 'string' ? info : info?.modelDisplayName;
++  const matched = String(label || '').trim().match(EXTERNAL_LABEL);
++  if (matched) {
++    const [, model, labelSource] = matched;
++    const source = ['Fast', 'Ultra Fast'].some(speed => labelSource === `${SUBSCRIPTION_SOURCE} ${speed}`) ? SUBSCRIPTION_SOURCE : labelSource;
++    return { model, source, billing: source === SUBSCRIPTION_SOURCE ? 'chatgpt' : 'key' };
++  }
++  const route = [label, info?.responseModelFull, info?.responseModel].map(stripModelPath)
++    .find(id => EXTERNAL_ROUTE.test(id));
++  // The Lab route identifies an external call even when the host omitted the provider label.
++  return route ? { model: route, source: '', billing: 'unknown' } : null;
++}
++
++export function externalBilling(info) {
++  return parseExternalModel(info)?.billing ?? null;
++}
++
++function openAiModelId(external) {
++  const id = external.model.toLowerCase();
++  return Object.hasOwn(OPENAI_CATALOG, id) && OPENAI_SOURCES.has(external.source) ? id : null;
++}
++
+ export const MODEL_CATALOG = {
+   'gemini-4-hydrogen': { name: 'Gemini 4 Hydrogen', input: 1.5, cached: 0.075, output: 7.5 },
+   'gemini-4-argon': {
+@@ -82,6 +131,7 @@ export const MODEL_CATALOG = {
+   'claude-opus-4': { name: 'Claude Opus 4', input: 15.0, cached: 1.5, cacheWrite: 18.75, output: 75.0 },
+   'claude-sonnet-4': { name: 'Claude Sonnet 4', input: 3.0, cached: 0.3, cacheWrite: 3.75, output: 15.0 },
+   'gpt-oss-120b': { name: 'GPT-OSS 120B', input: 0.15, cached: 0.075, output: 0.6 },
++  ...OPENAI_CATALOG,
+ };
+
+ const NAME_PATTERNS = [
+@@ -170,6 +220,8 @@ const stripModelPath = (raw) => String(raw || '')
+   .replace(/^(?:publishers\/[^/]+\/)?models\//i, '');
+
+ export function matchModelName(raw) {
++  const external = parseExternalModel(raw);
++  if (external) return openAiModelId(external);
+   const cleaned = stripModelPath(raw);
+   if (!cleaned) return null;
+   for (const [pattern, id] of NAME_PATTERNS) {
+@@ -186,6 +238,9 @@ export function resolveModelId(info) {
+     return matchModelName(cleaned) || ROUTE_ALIASES[cleaned.toLowerCase()] || null;
+   }
+   if (typeof info === 'number') return ENUM_TO_ID[info] || null;
++  // The provider label takes precedence over the host's placeholder enum and response aliases.
++  const external = parseExternalModel(info);
++  if (external) return openAiModelId(external);
+   const resp = stripModelPath(info.responseModel);
+   const full = stripModelPath(info.responseModelFull);
+   return matchModelName(full)
+@@ -196,6 +251,24 @@ export function resolveModelId(info) {
+     || null;
+ }
+
++export function conflictingModelInfo(step, call) {
++  if (!step || !call) return false;
++  const firstExternal = parseExternalModel(step);
++  const secondExternal = parseExternalModel(call);
++  if (firstExternal && secondExternal) {
++    return Boolean(firstExternal.source && secondExternal.source &&
++      (firstExternal.model !== secondExternal.model || firstExternal.source !== secondExternal.source));
++  }
++  // Aliases and placeholder enums may identify the host's transport instead of the provider.
++  const namedNative = info => matchModelName(info.modelDisplayName)
++    || matchModelName(info.responseModelFull) || matchModelName(info.responseModel);
++  if (firstExternal) return Boolean(namedNative(call));
++  if (secondExternal) return Boolean(namedNative(step));
++  const firstNative = namedNative(step);
++  const secondNative = namedNative(call);
++  return Boolean(firstNative && secondNative && firstNative !== secondNative);
++}
++
+ /** 根据模型 ID、上下文总长度和调用时间确定当前生效的百万 token 费率。 */
+ export function activeRates(modelId, promptTokens = 0, whenMs = Date.now()) {
+   const spec = MODEL_CATALOG[modelId];
+@@ -223,7 +296,9 @@ export function priceCall(turn, modelId, fallbackTime) {
+   const cached = turn.cached || 0;
+   const cacheWrite = turn.cacheWrite || 0;
+   const output = turn.output || 0;
+-  const rates = activeRates(modelId, input + cached + cacheWrite, turn.when ?? fallbackTime);
++  // ChatGPT subscription usage has no long-context surcharge; API calls above 272K input do.
++  const prompt = turn.billing === 'chatgpt' ? 0 : input + cached + cacheWrite;
++  const rates = activeRates(modelId, prompt, turn.when ?? fallbackTime);
+   if (!rates) return null;
+   const inputCost = (input / 1e6) * rates.input;
+   const cacheCost = (cached / 1e6) * rates.cached + (cacheWrite / 1e6) * rates.cacheWrite;
+@@ -249,25 +324,34 @@ function unknownLabel(info) {
+   return disp || id || (info.model ? `#${info.model}` : '');
+ }
+
+-/**
+- * 仅在相邻已知调用指明同一模型（或整场仅出现单一已知模型）时，为孤立未配对的调用补全模型归属，
+- * 避免跨模型切换时把一次调用误算成另一种价格。
+- */
++const modelIdentity = ({ id, external }) => [id, external?.model, external?.source].join('\0');
++
++/** 仅在明确只有一种模型来源或缺口两侧来源一致时补齐缺失的记录。 */
+ function resolveTurnModels(turns) {
+-  const direct = turns.map(t => resolveModelId(t.modelInfo));
+-  const uniqueKnown = [...new Set(direct.filter(Boolean))];
+-  return direct.map((id, i) => {
+-    if (id) return { id, inferred: false };
+-    if (!turns[i].modelInfo && uniqueKnown.length === 1) {
+-      return { id: uniqueKnown[0], inferred: true };
++  const direct = turns.map(({ modelInfo }) => ({
++    id: resolveModelId(modelInfo), external: parseExternalModel(modelInfo),
++  }));
++  const candidates = new Set(direct.filter(m => m.id || m.external).map(modelIdentity));
++  const only = candidates.size === 1 && direct.find(m => m.id || m.external);
++  const safeDefault = only && !turns.some((t, i) => t.modelInfo && !direct[i].id && !direct[i].external)
++    ? only : null;
++  let next = 0;
++  let previous;
++  return direct.map((model, i) => {
++    if (turns[i].modelInfo) {
++      previous = model;
++      return model;
++    }
++    if (safeDefault) return { ...safeDefault, inferred: true };
++    if (next <= i) {
++      next = i + 1;
++      while (next < turns.length && !turns[next].modelInfo) next++;
+     }
+-    if (!turns[i].modelInfo && uniqueKnown.length > 1) {
+-      let prev = null, next = null;
+-      for (let j = i - 1; j >= 0; j--) { if (direct[j]) { prev = direct[j]; break; } }
+-      for (let j = i + 1; j < direct.length; j++) { if (direct[j]) { next = direct[j]; break; } }
+-      if (prev && prev === next) return { id: prev, inferred: true };
++    if ((previous?.id || previous?.external) && next < turns.length &&
++        modelIdentity(previous) === modelIdentity(direct[next])) {
++      return { ...previous, inferred: true };
+     }
+-    return { id: null, inferred: false };
++    return model;
+   });
+ }
+
+@@ -277,25 +361,17 @@ export function priceTurns(turns, options = {}) {
+   const fallbackWhen = options.fallbackWhen ?? null;
+   const resolved = resolveTurnModels(turns);
+   return turns.map((turn, i) => {
+-    const { id, inferred } = resolved[i];
+-    const input = turn.input || 0;
+-    const cached = turn.cached || 0;
+-    const output = turn.output || 0;
+-    const when = turn.when ?? fallbackWhen;
+-    if (!id) {
+-      return {
+-        when, input, cached, output, modelId: null, rates: null,
+-        inputCost: 0, cacheCost: 0, outputCost: 0, totalCost: 0, cacheSaved: 0,
+-        inferred: false, unrecognizedLabel: unknownLabel(turn.modelInfo),
+-      };
+-    }
+-    const priced = priceCall(turn, id, fallbackTime);
++    const { id, inferred = false, external } = resolved[i];
++    const billing = external?.billing ?? null;
++    const priced = id ? priceCall({ ...turn, billing }, id, fallbackTime) : null;
+     return {
+-      when, input, cached, output, modelId: priced ? id : null, rates: priced?.rates ?? null,
++      when: turn.when ?? fallbackWhen, input: turn.input || 0, cached: turn.cached || 0, output: turn.output || 0,
++      modelId: priced ? id : null, rates: priced?.rates ?? null, billing,
++      source: external?.source || '', externalModel: external?.model || '',
+       inputCost: priced?.input ?? 0, cacheCost: priced?.cached ?? 0,
+       outputCost: priced?.output ?? 0, totalCost: priced?.total ?? 0,
+       cacheSaved: priced?.cacheSaved ?? 0,
+-      inferred, unrecognizedLabel: priced ? '' : unknownLabel(turn.modelInfo),
++      inferred, unrecognizedLabel: priced ? '' : external?.model || unknownLabel(turn.modelInfo),
+     };
+   });
+ }
+@@ -373,6 +449,32 @@ export function aggregatePriced(entries) {
+   };
+ }
+
++export function aggregateThirdParty(entries) {
++  const groups = new Map();
++  const external = entries.filter(e => e.billing);
++  for (const entry of external) {
++    const id = entry.modelId || entry.externalModel || entry.unrecognizedLabel;
++    const key = `${id}::${entry.source}`;
++    if (!groups.has(key)) groups.set(key, []);
++    groups.get(key).push(entry);
++  }
++  const models = Array.from(groups, ([key, group]) => {
++    const first = group[0];
++    const summary = aggregatePriced(group);
++    return {
++      id: first.modelId || first.externalModel || first.unrecognizedLabel, key,
++      name: first.rates?.name || first.externalModel || first.unrecognizedLabel || '第三方模型',
++      source: first.source, billing: first.billing, priced: summary.pricedCalls > 0,
++      calls: summary.totalCalls, total: summary.total, inputTokens: summary.tokens.input,
++      cachedTokens: summary.tokens.cached, outputTokens: summary.tokens.output, totalTokens: summary.tokens.total,
++      inputCost: summary.input, cacheCost: summary.cached, outputCost: summary.output,
++      cacheSaved: summary.cacheSaved, rates: summary.lastModel,
++    };
++  });
++  models.sort((a, b) => (b.total ?? -1) - (a.total ?? -1) || b.totalTokens - a.totalTokens);
++  return { ...aggregatePriced(external), models };
++}
++
+ /** 汇总整场会话的等价 API 价格、单模型明细与覆盖情况。 */
+ export function summarizeCosts(turns, options = {}) {
+   return aggregatePriced(priceTurns(turns, options));
+@@ -391,8 +493,8 @@ export const QUOTA_POOLS = Object.freeze([
+   { id: 'claude', name: 'Claude / GPT', hint: 'Claude · GPT-OSS' },
+ ]);
+
+-/** 返回规范模型所属的额度池 ID；未识别模型返回 null。 */
+-export function modelPool(modelId) {
+-  if (!modelId || !(modelId in MODEL_CATALOG)) return null;
++/** 第三方及未识别调用不属于原生订阅额度池。 */
++export function modelPool(modelId, billing = null) {
++  if (billing || !modelId || !(modelId in MODEL_CATALOG)) return null;
+   return CLAUDE_POOL.has(modelId) ? 'claude' : 'gemini';
+ }
+diff --git a/sidecars/monitor/settings.mjs b/sidecars/monitor/settings.mjs
+index 3cd5dc1..e1eba30 100644
+--- a/sidecars/monitor/settings.mjs
++++ b/sidecars/monitor/settings.mjs
+@@ -3,11 +3,10 @@
+  * 面板页面每次启动端口都会变，localStorage 无法跨重启保留，所以由后端持久化。
+  */
+ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+-import { homedir } from 'node:os';
+ import { dirname, join } from 'node:path';
+-import { LIMIT_TIERS } from './metrics.mjs';
++import { LAB_DATA, LIMIT_TIERS } from './metrics.mjs';
+
+-const FILE = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-context-speed', 'settings.json');
++const FILE = join(LAB_DATA, 'agy-lab', 'plugin_data', 'agy-context-speed', 'settings.json');
+ const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+ export const PLANS = Object.freeze(['pro', 'ultra', 'free']);
+ const POOL_IDS = ['gemini', 'claude'];
+diff --git a/sidecars/monitor/styles.css b/sidecars/monitor/styles.css
+index 900de6a..c2877ac 100644
+--- a/sidecars/monitor/styles.css
++++ b/sidecars/monitor/styles.css
+@@ -145,38 +145,56 @@ main {
+   text-align: center;
+ }
+
+-.model-bar {
++.model-switcher,
++.model-tabs {
+   display: flex;
+-  justify-content: center;
+-  margin: 2px 0 4px;
++  gap: 3px;
+ }
+
+-.seg-models {
+-  max-width: 100%;
++.model-switcher {
++  align-items: center;
+   overflow-x: auto;
+-  scrollbar-width: none;
++  padding: 3px;
++  background: var(--cs-pill-bg);
++  border-radius: 6px;
+ }
+
+-.seg-models::-webkit-scrollbar {
+-  display: none;
++.model-tabs {
++  flex: 1;
++  min-width: 0;
+ }
+
+-.seg-models .seg-tab {
++.model-tab {
+   display: inline-flex;
++  flex: none;
+   align-items: center;
+   gap: 4px;
+   white-space: nowrap;
+ }
+
+-.live-dot {
+-  display: inline-block;
+-  flex: none;
++.model-tabs .model-tab {
++  flex: 0 1 auto;
++  min-width: 0;
++}
++
++.model-tab-name,
++.rank-name > span {
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++
++.model-tab-name { min-width: 3em; max-width: 11em; }
++.model-tab-context { font-variant-numeric: tabular-nums; }
++
++.model-active-dot {
+   width: 5px;
+   height: 5px;
+   border-radius: 50%;
+-  background: var(--cs-green);
++  background: var(--cs-muted);
+ }
+
++.model-tab[data-current="true"] .model-active-dot { background: var(--cs-green); }
++
+ /* 顶部双仪表（等宽两列、严格等高对称） */
+ .gauges {
+   display: grid;
+@@ -203,7 +221,7 @@ main {
+   cursor: pointer;
+ }
+
+-.gauge-btn:disabled {
++.gauge-btn[aria-disabled="true"] {
+   cursor: default;
+ }
+
+@@ -374,11 +392,11 @@ main {
+   cursor: pointer;
+ }
+
+-.cap:hover:not(:disabled) {
++.cap:hover:not([aria-disabled="true"]) {
+   color: var(--cs-text);
+ }
+
+-.cap:disabled {
++.cap[aria-disabled="true"] {
+   text-decoration: none;
+   cursor: default;
+ }
+@@ -513,6 +531,8 @@ main {
+ .dot-purple { background: var(--cs-purple); }
+ .dot-teal { background: var(--cs-teal); }
+
++.native-cost { margin-top: 4px; }
++
+ .breakdown {
+   display: flex;
+   flex-direction: column;
+@@ -546,20 +566,8 @@ main {
+   color: var(--cs-muted);
+ }
+
+-.kv-click {
+-  cursor: pointer;
+-  border-radius: 4px;
+-  padding: 1px 4px 1px 10px;
+-  margin: 0 -4px;
+-  transition: background 0.12s ease;
+-}
+-
+-.kv-click:hover {
+-  background: var(--cs-pill-bg);
+-}
+-
+-.kv-click.kv-selected {
+-  background: color-mix(in srgb, var(--cs-blue) 12%, transparent);
++.role-tag:empty {
++  display: none;
+ }
+
+ /* 全会话汇总 */
+@@ -670,52 +678,25 @@ main {
+   color: var(--cs-red);
+ }
+
+-/* 轻量即显提示（避免 Electron WebView 原生 title 延迟或不弹出） */
+-[data-tip] {
+-  position: relative;
+-}
+-
+-[data-tip]::after {
+-  content: attr(data-tip);
+-  position: absolute;
+-  right: 0;
+-  bottom: calc(100% + 6px);
++/* Shared viewport-anchored tip; never clipped by the row or tab scroller. */
++#csTooltip {
++  position: fixed;
+   z-index: 20;
+   width: max-content;
+-  max-width: 210px;
+-  padding: 4px 7px;
++  max-width: min(270px, calc(100vw - 12px));
++  max-height: calc(100vh - 12px);
++  overflow: hidden;
++  overflow-wrap: anywhere;
++  padding: 5px 8px;
+   border-radius: 5px;
+   background: var(--cs-text);
+   color: var(--cs-bg);
+-  font-size: 10.5px;
+-  font-weight: 500;
+-  line-height: 1.35;
+-  white-space: normal;
+-  text-align: left;
++  font: 500 11px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
++  white-space: pre-line;
+   pointer-events: none;
+-  opacity: 0;
+-  transform: translateY(2px);
+-  transition: opacity 0.12s ease 0.08s, transform 0.12s ease 0.08s;
+   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+ }
+
+-[data-tip]:hover::after,
+-[data-tip]:focus-visible::after {
+-  opacity: 1;
+-  transform: translateY(0);
+-}
+-
+-.topbar [data-tip]::after {
+-  bottom: auto;
+-  top: calc(100% + 5px);
+-  transform: translateY(-2px);
+-}
+-
+-.topbar [data-tip]:hover::after,
+-.topbar [data-tip]:focus-visible::after {
+-  transform: translateY(0);
+-}
+-
+ /* 额度池与周期校准设置抽屉 */
+ .win-settings {
+   display: flex;
+@@ -906,11 +887,14 @@ main {
+   font-variant-numeric: tabular-nums;
+ }
+
+-.rank-tok {
++.rank-tok,
++.rank-call-count {
+   color: var(--cs-muted);
+   font-size: 10.5px;
+ }
+
++.rank-source { color: var(--cs-muted); font-size: 10.5px; flex: 0 1 auto; }
++
+ .rank-cost {
+   min-width: 44px;
+   text-align: right;
+@@ -930,6 +914,12 @@ main {
+   text-align: center;
+ }
+
++[data-tip]:focus-visible,
++.seg-tab:focus-visible {
++  outline: 1px solid var(--cs-blue);
++  outline-offset: 1px;
++}
++
+ .note {
+   margin-top: 4px;
+   color: var(--cs-muted);
+diff --git a/sidecars/monitor/windows-ui.js b/sidecars/monitor/windows-ui.js
+index 2f9d8ab..2466f1d 100644
+--- a/sidecars/monitor/windows-ui.js
++++ b/sidecars/monitor/windows-ui.js
+@@ -3,6 +3,7 @@
+  * 采用经典脚本挂载（而非 ES Module），兼容 Sidecar WebView 对 module 脚本的限制。
+  */
+ (() => {
++const { bindTabKeys, setTip, syncRows } = window.__agyPanelControls;
+ const MODEL_DOTS = ['dot-blue', 'dot-orange', 'dot-green', 'dot-purple', 'dot-teal'];
+ const POOL_DOTS = { gemini: 'dot-blue', claude: 'dot-orange' };
+
+@@ -34,7 +35,7 @@ function createWindowsPanel({
+   let userPickedTab = false;
+   let calScope = 'week';
+   let lastWindows = null;
+-  let modelsSignature = '';
++  let thirdScope = 'week';
+   let poolCfgSignature = '';
+
+   const poolCostText = (p) => (p.total != null ? usd(p.total) : (p.tokens?.total > 0 ? '—' : '$0.00'));
+@@ -99,7 +100,7 @@ function createWindowsPanel({
+     head.className = 'pool-cfg-head';
+     const title = document.createElement('span');
+     title.textContent = p.name;
+-    title.title = p.hint || '';
++    setTip(title, p.hint);
+     const actions = document.createElement('div');
+     actions.className = 'pool-cfg-actions';
+
+@@ -110,9 +111,9 @@ function createWindowsPanel({
+     resetBtn.type = 'button';
+     resetBtn.className = 'mini-btn';
+     resetBtn.textContent = '重置';
+-    resetBtn.title = scope === 'week'
++    setTip(resetBtn, scope === 'week'
+       ? '清零周限额与 5 时窗口，等待下一次调用重新计时'
+-      : '清零 5 时窗口，等待下一次调用重新计时';
++      : '清零 5 时窗口，等待下一次调用重新计时');
+     actions.append(cycle, resetBtn);
+     head.append(title, actions);
+
+@@ -215,93 +216,145 @@ function createWindowsPanel({
+     }
+   }
+
+-  function buildRankRow(m, idx, showDot = true) {
++  function createRankRow() {
+     const row = document.createElement('div');
+     row.className = 'rank-row';
++    row.tabIndex = 0;
+     const left = document.createElement('span');
+     left.className = 'rank-name';
+-    if (showDot) {
+-      const dot = document.createElement('i');
+-      dot.className = `dot ${MODEL_DOTS[idx % MODEL_DOTS.length]}`;
+-      left.append(dot);
+-    }
+-    const name = document.createElement('span');
+-    name.textContent = m.name;
+-    left.append(name);
+-
+     const right = document.createElement('span');
+     right.className = 'rank-right';
+-    const tok = document.createElement('span');
+-    tok.className = 'rank-tok';
+-    tok.textContent = fmt(m.totalTokens);
+-    const cost = document.createElement('span');
+-    cost.className = 'rank-cost';
+-    cost.textContent = usd(m.total);
+-    right.append(tok, cost);
+-
+-    row.title = `${m.name} · ${m.calls} 次调用\n入 ${fmt(m.inputTokens)} · 缓 ${fmt(m.cachedTokens)} · 出 ${fmt(m.outputTokens)}`;
++    for (const name of ['dot', '', 'rank-source']) {
++      const node = document.createElement('span');
++      node.className = name;
++      left.append(node);
++    }
++    for (const name of ['rank-call-count', 'rank-tok', 'rank-cost']) {
++      const node = document.createElement('span');
++      node.className = name;
++      right.append(node);
++    }
+     row.append(left, right);
+     return row;
+   }
+
+-  function buildPoolBlock(p, scope, companion, hasFiveHour) {
++  function updateRankRow(row, m, idx, showDot, thirdParty = false) {
++    const [left, right] = row.children;
++    const [dot, name, source] = left.children;
++    const [calls, tokens, cost] = right.children;
++    dot.className = `dot ${MODEL_DOTS[idx % MODEL_DOTS.length]}`;
++    dot.hidden = !showDot;
++    name.textContent = m.name;
++    source.textContent = m.source || '';
++    source.hidden = !thirdParty || !m.source;
++    calls.textContent = `${m.calls} 次`;
++    calls.hidden = !thirdParty;
++    tokens.textContent = fmt(m.totalTokens);
++    cost.textContent = usd(m.total);
++    setTip(row, [
++      `${m.name} · ${m.calls} 次调用`,
++      thirdParty && m.source && `来源：${m.source}`,
++      `入 ${fmt(m.inputTokens)} · 缓 ${fmt(m.cachedTokens)} · 出 ${fmt(m.outputTokens)} tok`,
++      m.rates && `最近费率（美元 / 1M tok）：入 ${m.rates.input} · 缓 ${m.rates.cached} · 出 ${m.rates.output}`,
++      thirdParty && !m.rates && '未收录费率，仅统计用量',
++    ]);
++  }
++
++  function createPoolBlock(poolId, scope) {
+     const block = document.createElement('div');
+     block.className = 'pool-block';
+-
+     const head = document.createElement('div');
+     head.className = 'pool-head';
+     const title = document.createElement('div');
+     title.className = 'pool-title';
+     const dot = document.createElement('i');
+-    dot.className = `dot ${POOL_DOTS[p.id] || 'dot-blue'}`;
++    dot.className = `dot ${POOL_DOTS[poolId] || 'dot-blue'}`;
+     const name = document.createElement('span');
+-    name.textContent = p.name;
+-    name.title = p.hint || '';
+-
+     const status = document.createElement('button');
+     status.type = 'button';
+     status.className = 'pool-status';
+-    status.textContent = poolStatusLabel(p);
+-    const tips = [];
+-    if (p.startMs) {
+-      tips.push(`起算：${fullWhen(p.startMs)}`);
+-      if (p.nextMs) tips.push(`预计重置：${fullWhen(p.nextMs)}`);
+-      tips.push(`${p.sessionCount || 0} 会话 · ${p.totalCalls || 0} 次`);
+-    }
+-    if (companion && hasFiveHour) {
+-      const otherLabel = scope === 'fiveHour' ? '本周' : '5时';
+-      tips.push(`${otherLabel}：${poolStatusLabel(companion)} · ${poolCostText(companion)}`);
+-    }
+-    tips.push('点击校准时间');
+-    status.title = tips.join('\n');
+     status.addEventListener('click', () => openWindowSettings(scope));
+     title.append(dot, name, status);
+-
+     const right = document.createElement('div');
+     right.className = 'pool-right';
+     const cost = document.createElement('b');
+-    cost.textContent = poolCostText(p);
+     const reset = document.createElement('button');
+     reset.type = 'button';
+     reset.className = 'pool-reset-btn';
+     reset.textContent = '重置';
++    reset.addEventListener('click', () => resetPool(scope, poolId));
++    right.append(cost, reset);
++    head.append(title, right);
++    const list = document.createElement('div');
++    list.className = 'pool-models';
++    block.append(head, list);
++    block._refs = { name, status, cost, reset, list };
++    return block;
++  }
++
++  function updatePoolBlock(block, p, scope, companion) {
++    const { name, status, cost, reset, list } = block._refs;
++    name.textContent = p.name;
++    setTip(name, p.hint);
++    status.textContent = poolStatusLabel(p);
++    const otherLabel = scope === 'fiveHour' ? '本周' : '5时';
++    setTip(status, [
++      p.startMs && `起算：${fullWhen(p.startMs)}`,
++      p.nextMs && `预计重置：${fullWhen(p.nextMs)}`,
++      p.startMs && `${p.sessionCount || 0} 会话 · ${p.totalCalls || 0} 次`,
++      companion && `${otherLabel}：${poolStatusLabel(companion)} · ${poolCostText(companion)}`,
++      '点击校准时间',
++    ]);
++    cost.textContent = poolCostText(p);
+     const resetTip = scope === 'week'
+       ? `清零 ${p.name} 周限额与 5 时窗口，等待下次调用重新计时`
+       : `清零 ${p.name} 5 时窗口，等待下次调用重新计时`;
+-    reset.dataset.tip = resetTip;
++    setTip(reset, resetTip);
+     reset.ariaLabel = resetTip;
+-    reset.addEventListener('click', () => resetPool(scope, p.id));
+-    right.append(cost, reset);
+-    head.append(title, right);
+-    block.append(head);
++    const models = p.models || [];
++    list.hidden = !models.length;
++    syncRows(list, models, m => m.id, createRankRow, (row, m, i) => updateRankRow(row, m, i, false));
++  }
+
+-    if (p.models?.length) {
+-      const list = document.createElement('div');
+-      list.className = 'pool-models';
+-      list.append(...p.models.map((m, i) => buildRankRow(m, i, false)));
+-      block.append(list);
++  function createEmptyRow(message) {
++    const empty = document.createElement('div');
++    empty.className = 'rank-empty';
++    empty.textContent = message;
++    return empty;
++  }
++
++  function renderRankList(list, models, prefix, emptyMessage, thirdParty = false) {
++    if (!models.length) {
++      syncRows(list, [emptyMessage], () => `${prefix}:empty`, createEmptyRow, () => {});
++      return;
+     }
+-    return block;
++    syncRows(list, models, m => `${prefix}:model:${m.key ?? m.id}`, createRankRow,
++      (row, m, idx) => updateRankRow(row, m, idx, true, thirdParty));
++  }
++
++  function renderThirdParty() {
++    const data = lastWindows?.thirdParty?.[thirdScope];
++    const models = data?.models || [];
++    for (const tab of $('thirdPartyTabs').children) {
++      const selected = tab.dataset.third === thirdScope;
++      tab.classList.toggle('active', selected);
++      tab.setAttribute('aria-selected', String(selected));
++      tab.tabIndex = selected ? 0 : -1;
++      if (selected) $('thirdPartyPanel').setAttribute('aria-labelledby', tab.id);
++    }
++    renderRankList($('thirdPartyModels'), models, thirdScope, '暂无第三方模型调用', true);
++    set('thirdPartyCost', usd(data?.total));
++    setTip($('thirdPartyCost'), data?.totalCalls > 0 ? [
++      `总计 ${fmt(data.tokens.total)} tok · ${data.totalCalls} 次调用`,
++      data.startMs && `起算：${fullWhen(data.startMs)}`,
++      '金额按等价 API 费率估算，不代表实际账单。',
++    ] : '');
++    const note = models.length ? [
++      '金额为等价 API 费用，不代表实际账单。',
++      data.unpricedCalls > 0 && `${data.unpricedCalls} 次未计价，仍计入用量。`,
++    ].filter(Boolean).join('') : '';
++    set('thirdPartyNote', note);
++    $('thirdPartyNote').hidden = !note;
+   }
+
+   function updateTabTooltips(winData) {
+@@ -315,10 +368,10 @@ function createWindowsPanel({
+         const lines = [`起算：${fullWhen(w.startMs)}`];
+         if (w.nextMs) lines.push(`下次重置：${fullWhen(w.nextMs)}`);
+         lines.push(`${w.sessionCount || 0} 会话 · ${w.totalCalls || 0} 次`, usage);
+-        tab.title = lines.join('\n');
++        setTip(tab, lines);
+       } else {
+         const pools = w.pools || [];
+-        tab.title = [...pools.map(p => `${p.name}：${poolStatusLabel(p)} · ${poolCostText(p)}`), usage].join('\n');
++        setTip(tab, [...pools.map(p => `${p.name}：${poolStatusLabel(p)} · ${poolCostText(p)}`), usage]);
+       }
+     }
+   }
+@@ -345,40 +398,9 @@ function createWindowsPanel({
+     const cur = winData[activeWindow];
+     if (!cur) return;
+     set('winTotalCost', poolCostText(cur));
+-    $('winTotalCost').title = `总计 ${fmt(cur.tokens?.total || 0)} tok · ${cur.totalCalls || 0} 次调用`;
++    setTip($('winTotalCost'), `总计 ${fmt(cur.tokens?.total || 0)} tok · ${cur.totalCalls || 0} 次调用`);
+
+-    if (activeWindow === 'month') {
+-      set('winMeta', shortStart(cur.startMs));
+-      const models = cur.models || [];
+-      const sig = JSON.stringify(['month', models.map(m => [m.id, m.calls, m.total, m.totalTokens])]);
+-      if (sig !== modelsSignature) {
+-        modelsSignature = sig;
+-        const list = $('winModels');
+-        if (!models.length) {
+-          const empty = document.createElement('div');
+-          empty.className = 'rank-empty';
+-          empty.textContent = '本月暂无已识别模型的调用';
+-          list.replaceChildren(empty);
+-        } else {
+-          list.replaceChildren(...models.map((m, i) => buildRankRow(m, i, true)));
+-        }
+-      }
+-    } else {
+-      const pools = cur.pools || [];
+-      const otherKey = activeWindow === 'fiveHour' ? 'week' : 'fiveHour';
+-      const otherPools = winData[otherKey]?.pools || [];
+-      set('winMeta', pools.length ? `${pools.filter(p => p.status === 'active').length}/${pools.length} 池` : '');
+-      const sig = JSON.stringify([
+-        activeWindow, hasFiveHour,
+-        pools.map(p => [p.id, poolStatusLabel(p), p.totalCalls, p.total, p.tokens?.total, p.models.map(m => [m.id, m.calls, m.total])]),
+-        otherPools.map(p => [p.id, poolStatusLabel(p), p.total]),
+-      ]);
+-      if (sig !== modelsSignature) {
+-        modelsSignature = sig;
+-        $('winModels').replaceChildren(...pools.map(p =>
+-          buildPoolBlock(p, activeWindow, otherPools.find(o => o.id === p.id), hasFiveHour)));
+-      }
+-    }
++    renderNativeWindow(cur, hasFiveHour);
+
+     const note = cur.unpricedCalls > 0
+       ? (cur.unrecognizedModels?.length
+@@ -389,7 +411,27 @@ function createWindowsPanel({
+     $('winNote').hidden = !note;
+   }
+
++  function renderNativeWindow(cur, hasFiveHour) {
++    const list = $('winModels');
++    if (activeWindow === 'month') {
++      set('winMeta', shortStart(cur.startMs));
++      renderRankList(list, cur.models || [], activeWindow, '本月暂无已识别模型的调用');
++      return;
++    }
++    const pools = cur.pools || [];
++    const otherKey = activeWindow === 'fiveHour' ? 'week' : 'fiveHour';
++    const otherPools = hasFiveHour ? lastWindows[otherKey]?.pools || [] : [];
++    set('winMeta', pools.length ? `${pools.filter(p => p.status === 'active').length}/${pools.length} 池` : '');
++    syncRows(list, pools, p => `${activeWindow}:pool:${p.id}`, p => createPoolBlock(p.id, activeWindow),
++      (block, p) => updatePoolBlock(block, p, activeWindow, otherPools.find(o => o.id === p.id)));
++  }
++
+   function bindEvents() {
++    const thirdTabs = $('thirdPartyTabs');
++    bindTabKeys(thirdTabs);
++    for (const tab of thirdTabs.children) {
++      tab.addEventListener('click', () => { thirdScope = tab.dataset.third; renderThirdParty(); });
++    }
+     const dayEl = $('monthDay');
+     if (!dayEl.options.length) {
+       for (let d = 1; d <= 31; d++) dayEl.append(new Option(`${d} 日`, String(d)));
+@@ -432,7 +474,10 @@ function createWindowsPanel({
+   }
+
+   bindEvents();
+-  return { render };
++  return { render(winData) {
++    render(winData);
++    renderThirdParty();
++  } };
+ }
+
+ window.__agyWindowsUI = createWindowsPanel;
+diff --git a/test/metrics.test.mjs b/test/metrics.test.mjs
+index e0571e5..02e88af 100644
+--- a/test/metrics.test.mjs
++++ b/test/metrics.test.mjs
+@@ -81,16 +81,19 @@ test('not enough time metadata yields blank TPS', () => {
+ });
+
+ test('supports nested token usage and numeric strings', () => {
+-  const m = analyzeSteps([step(0, { type: 'PLANNER_RESPONSE', usage: { inputTokens: '200', cacheReadTokens: '33', outputTokens: '10' }, metadata: { streaming_duration: '250ms' } })]);
++  const m = analyzeSteps([step(0, { type: 'PLANNER_RESPONSE', usage: { inputTokens: '200', cacheReadTokens: '33', outputTokens: '20' }, metadata: { streaming_duration: '250ms' } })]);
+   assert.equal(m.context.used, 233);
+-  assert.equal(m.performance.tps, 40);
++  assert.equal(m.performance.tps, 80);
++  const short = analyzeSteps([step(0, { type: 'PLANNER_RESPONSE', usage: { outputTokens: '10' }, metadata: { streaming_duration: '250ms' } })]);
++  assert.equal(short.performance.mode, 'unavailable');
++  assert.equal(short.performance.tps, null);
+ });
+
+ test('discovers local sessions and never trusts a caller-provided file path', () => {
+   const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
+   try {
+     const uuid = '12345678-1234-1234-1234-123456789abc';
+-    const base = join(home, '.gemini', 'antigravity', 'brain', uuid, '.system_generated', 'logs');
++    const base = join(home, 'agy-lab', 'brain', uuid, '.system_generated', 'logs');
+     mkdirSync(base, { recursive: true });
+     const row = step(0, { source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: 1024, cache_read_tokens: 2048, output_tokens: 20 });
+     writeFileSync(join(base, 'transcript.jsonl'), JSON.stringify(row) + '\n');
+@@ -114,7 +117,7 @@ test('follows the open conversation, hides subagents, and labels sessions from t
+   const { DatabaseSync } = await import('node:sqlite');
+   const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
+   try {
+-    const root = join(home, '.gemini', 'antigravity');
++    const root = join(home, 'agy-lab');
+     const ids = { open: 'aaaaaaaa-0000-0000-0000-000000000001', child: 'bbbbbbbb-0000-0000-0000-000000000002', recent: 'cccccccc-0000-0000-0000-000000000003' };
+     const tokens = { open: 111, child: 222, recent: 333 };
+     for (const [key, uuid] of Object.entries(ids)) {
+@@ -197,14 +200,14 @@ test('reads timing, model and the real limit from the conversation db instead of
+   const { DatabaseSync } = await import('node:sqlite');
+   const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
+   try {
+-    const root = join(home, '.gemini', 'antigravity');
++    const root = join(home, 'agy-lab');
+     const uuid = 'dddddddd-0000-0000-0000-000000000004';
+     const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
+     mkdirSync(logs, { recursive: true });
+     mkdirSync(join(root, 'conversations'));
+     const calls = [
+-      { input: 21000, output: 100, ttft: 2, stream: 0.1, max: 512000, responseModel: 'gemini-4-hydrogen' },
+-      { input: 2500, output: 900, cached: 20000, ttft: 4, stream: 9.9, max: 512000, responseModel: 'gemini-4-hydrogen' },
++      { input: 21000, output: 100, ttft: 2, stream: 0.5, max: 512000, responseModel: 'gemini-4-hydrogen' },
++      { input: 2500, output: 900, cached: 20000, ttft: 4, stream: 9.5, max: 512000, responseModel: 'gemini-4-hydrogen' },
+     ];
+     writeFileSync(join(logs, 'transcript.jsonl'), calls.flatMap((c, i) => [
+       step(i * 60, { source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
+@@ -221,7 +224,7 @@ test('reads timing, model and the real limit from the conversation db instead of
+     assert.deepEqual([context.ceiling, context.ceilingSource, context.used], [512000, 'session', 22500]);
+     assert.equal(performance.mode, 'streaming');
+     assert.equal(performance.tps, 100);
+-    assert.deepEqual([performance.ttftSeconds, performance.ttftMedianSeconds, performance.durationSeconds], [4, 3, 9.9]);
++    assert.deepEqual([performance.ttftSeconds, performance.ttftMedianSeconds, performance.durationSeconds], [4, 3, 9.5]);
+     // Call 1: 21k * 1.5/1M + 100 * 7.5/1M = 0.03225
+     // Call 2: 2.5k * 1.5/1M + 20k * 0.075/1M + 900 * 7.5/1M = 0.012
+     assert.equal(cost.mode, 'exact');
+@@ -443,7 +446,7 @@ test('includes descendant subagents in session totals, session cost, and unified
+   try {
+     const now = new Date(2026, 10, 17, 10, 30, 0, 0).getTime();
+     const writeSession = (source, uuid, rows, dbCalls) => {
+-      const root = join(home, '.gemini', source);
++      const root = join(home, 'agy-lab');
+       const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
+       mkdirSync(logs, { recursive: true });
+       mkdirSync(join(root, 'conversations'), { recursive: true });
+@@ -475,7 +478,7 @@ test('includes descendant subagents in session totals, session cost, and unified
+     ], [
+       { input: 1_000_000, output: 0, ttft: 1, stream: 1, max: 512000, responseModel: 'claude-opus-4-6-thinking' },
+     ]);
+-    const sdb = new DatabaseSync(join(home, '.gemini', 'antigravity', 'conversation_summaries.db'));
++    const sdb = new DatabaseSync(join(home, 'agy-lab', 'conversation_summaries.db'));
+     sdb.exec('CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, workspace_uris text, parent_conversation_id text)');
+     sdb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(mainId, 'Main', '', '[]', '');
+     sdb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(subId, 'Sub', '', '[]', mainId);
+@@ -624,26 +627,32 @@ test('builds per-model and Orchestrator planner/executor telemetry views', () =>
+   ];
+
+   const m = analyzeSteps(steps, { calls });
++  // The top level is the merged session view; each model keeps its own view.
+   assert.equal(m.performance.tps, 300); // 2100 / 7s
+-  assert.deepEqual(m.performance.history.map(h => h.modelId), [
+-    'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-neon',
+-  ]);
++  assert.equal(m.context.used, 70_000);
++  assert.deepEqual(m.calls.map(c => c.modelId), ['native:gemini-4-neon', 'native:gemini-4-hydrogen', 'native:gemini-4-hydrogen', 'native:gemini-4-neon']);
++  assert.equal(m.activeModelKey, 'native:gemini-4-neon');
+   assert.equal(m.models.length, 2);
+
+   const [planner, executor] = m.models;
+-  assert.deepEqual([planner.id, planner.role, planner.isActive, planner.calls], ['gemini-4-neon', 'planner', true, 2]);
++  assert.deepEqual([planner.key, planner.role, planner.active, planner.calls], ['native:gemini-4-neon', 'planner', true, 2]);
+   assert.equal(planner.performance.tps, 150); // 600 / 4s
+   assert.equal(planner.performance.ttftMedianSeconds, 7);
+   assert.equal(planner.performance.history.length, 2);
+   assert.deepEqual([planner.context.used, planner.context.ceiling], [70_000, 512_000]);
+   assert.equal(planner.totals.cacheHitRate, 83.6); // 92k / 110k
++  assert.equal(planner.cost.totalCalls, planner.calls);
++  assert.ok(planner.cost.total > 0);
+
+-  assert.deepEqual([executor.id, executor.role, executor.isActive, executor.calls], ['gemini-4-hydrogen', 'executor', false, 2]);
++  assert.deepEqual([executor.key, executor.role, executor.active, executor.calls], ['native:gemini-4-hydrogen', 'executor', false, 2]);
+   assert.equal(executor.performance.tps, 500); // 1500 / 3s
+   assert.equal(executor.performance.ttftMedianSeconds, 1.5);
+   assert.equal(executor.performance.history.length, 2);
+   assert.deepEqual([executor.context.used, executor.context.ceiling], [60_000, 512_000]);
+   assert.equal(executor.totals.cacheHitRate, 93.6); // 103k / 110k
++  assert.equal(executor.cost.totalCalls, executor.calls);
++  assert.ok(executor.cost.total > 0);
++  assert.ok(Math.abs(planner.cost.total + executor.cost.total - m.cost.total) < 1e-9);
+
+   // Non-orchestrator multi-model conversation preserves first-seen order without forced roles.
+   const plainSteps = [
+@@ -655,9 +664,9 @@ test('builds per-model and Orchestrator planner/executor telemetry views', () =>
+     { input: 2_000, cached: 0, output: 200, ttft: 1, stream: 1, maxContextTokens: 512_000, responseModel: 'gemini-4-hydrogen' },
+   ];
+   const plain = analyzeSteps(plainSteps, { calls: plainCalls });
+-  assert.deepEqual(plain.models.map(x => [x.id, x.role, x.isActive]), [
+-    ['claude-sonnet-4-6', null, false],
+-    ['gemini-4-hydrogen', null, true],
++  assert.deepEqual(plain.models.map(x => [x.key, x.role, x.active]), [
++    ['native:claude-sonnet-4-6', null, false],
++    ['native:gemini-4-hydrogen', null, true],
+   ]);
+ });
+
+@@ -679,3 +688,156 @@ test('context composition splits real per-call growth by the logged text between
+   ]);
+   assert.deepEqual(compacted.context.composition, { system: 1000, user: 50, reply: 50, tools: 150, notice: 0, earlier: 0 });
+ });
++
++test('separates a third-party executor from native planner cost and telemetry', () => {
++  const steps = [
++    step(0, { source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
++    step(2, {
++      source: 'MODEL', type: 'PLANNER_RESPONSE',
++      input_tokens: 10_000, cache_read_tokens: 30_000, output_tokens: 200,
++      tool_calls: [{ name: 'exit_plan_mode' }],
++    }),
++    step(10, {
++      source: 'MODEL', type: 'PLANNER_RESPONSE',
++      input_tokens: 5_000, cache_read_tokens: 45_000, output_tokens: 600,
++    }),
++  ];
++  const calls = [
++    { input: 10_000, cached: 30_000, output: 200, ttft: 6, stream: 2, maxContextTokens: 512_000, responseModel: 'gemini-4-neon' },
++    { input: 5_000, cached: 45_000, output: 600, ttft: 2, stream: 1.5, maxContextTokens: 512_000, responseModel: 'gemini-flash-worker-agy', modelDisplayName: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (Medium)' },
++  ];
++
++  const m = analyzeSteps(steps, { calls });
++  const planner = m.models.find(view => view.key === 'native:gemini-4-neon');
++  const external = m.models.find(view => view.key === 'ext:gpt-6.2-sol:ChatGPT 订阅');
++  assert.ok(planner);
++  assert.ok(external);
++  assert.equal(planner.role, 'planner');
++  assert.equal(external.role, 'executor');
++  assert.equal(external.isExternal, true);
++  assert.equal(external.source, 'ChatGPT 订阅');
++  assert.equal(external.cost.totalCalls, external.calls);
++  assert.ok(external.cost.total > 0);
++  assert.equal(m.cost.totalCalls, planner.calls);
++  assert.equal(m.cost.tokens.input, planner.totals.input);
++  assert.equal(m.cost.tokens.output, planner.totals.output);
++  assert.equal(m.thirdParty.totalCalls, external.calls);
++  assert.deepEqual(m.performance.history.map(point => point.modelName), [planner.name, external.name]);
++  assert.deepEqual(m.performance.history.map(point => point.modelId), ['gemini-4-neon', 'gpt-6.2-sol']);
++});
++
++test('keeps the subscription attribution when a newer native call has the same usage', () => {
++  const usage = { input: 15_000, cached: 285_000, output: 1_000 };
++  const label = 'gpt-6.2-sol · ChatGPT 订阅 (High)';
++  const snapshot = analyzeSteps([step(0, {
++    source: 'MODEL', input_tokens: usage.input, cache_read_tokens: usage.cached, output_tokens: usage.output,
++    model_display_name: label,
++  })], {
++    calls: [
++      { ...usage, modelDisplayName: label, responseModel: 'gemini-flash-worker-agy', stream: 8 },
++      { ...usage, responseModel: 'gemini-4-neon', stream: 16 },
++    ],
++  });
++  assert.equal(snapshot.cost.totalCalls, 0);
++  assert.equal(snapshot.thirdParty.totalCalls, 1);
++  assert.equal(snapshot.thirdParty.tokens.total, 301_000);
++  assert.equal(snapshot.performance.tps, 125);
++});
++
++test('counts a Lab route without a provider label as external and leaves the cost unknown', () => {
++  const snapshot = analyzeSteps([step(0, {
++    source: 'MODEL', model: 'agy-ext-7f7671c2ac39-high', input_tokens: 15_000, cache_read_tokens: 285_000, output_tokens: 1_000,
++  })], {
++    calls: [{ input: 15_000, cached: 285_000, output: 1_000, responseModel: 'gemini-flash-worker-agy', stream: 8 }],
++  });
++  assert.equal(snapshot.cost.totalCalls, 0);
++  assert.equal(snapshot.thirdParty.totalCalls, 1);
++  assert.equal(snapshot.thirdParty.unpricedCalls, 1);
++  assert.equal(snapshot.thirdParty.tokens.total, 301_000);
++  assert.equal(snapshot.performance.tps, 125);
++});
++
++test('keeps slash- and colon-qualified provider models out of the native quota pool', () => {
++  const snapshot = analyzeSteps([step(0, {
++    source: 'MODEL', model: 1525, model_display_name: 'deepseek/deepseek-v4:free · openrouter.ai (High)',
++    input_tokens: 10_000, cache_read_tokens: 8_000, output_tokens: 100,
++  })]);
++  assert.equal(snapshot.cost.totalCalls, 0);
++  assert.equal(snapshot.thirdParty.totalCalls, 1);
++  assert.equal(snapshot.thirdParty.models[0].source, 'openrouter.ai');
++});
++
++test('keeps undated usage in its session only and counts child calls once in calendar windows', async (t) => {
++  const { DatabaseSync } = await import('node:sqlite');
++  const home = mkdtempSync(join(tmpdir(), 'agy-usage-'));
++  t.after(() => rmSync(home, { recursive: true, force: true }));
++  const root = join(home, 'agy-lab');
++  const parent = 'aaaaaaaa-1111-1111-1111-111111111111';
++  const child = 'bbbbbbbb-2222-2222-2222-222222222222';
++  const now = new Date(2026, 10, 17, 10, 30, 0).getTime();
++  const usage = { source: 'MODEL', input_tokens: 30_000, cache_read_tokens: 270_000, output_tokens: 1000,
++    model_display_name: 'gpt-6.2-sol · ChatGPT 订阅 (High)' };
++  for (const [uuid, row] of [
++    [parent, usage], [child, { ...usage, created_at: new Date(now - 600_000).toISOString() }],
++  ]) {
++    const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
++    mkdirSync(logs, { recursive: true });
++    const file = join(logs, 'transcript.jsonl');
++    writeFileSync(file, JSON.stringify(row) + '\n');
++    utimesSync(file, new Date(now), new Date(now));
++  }
++  const db = new DatabaseSync(join(root, 'conversation_summaries.db'));
++  db.exec('CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, workspace_uris text, parent_conversation_id text)');
++  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(child, '', '', '[]', parent);
++  db.close();
++
++  const { snapshot } = getSnapshot({ home, conversationId: parent });
++  assert.equal(snapshot.thirdParty.totalCalls, 2);
++  assert.equal(snapshot.thirdParty.subagentCalls, 1);
++  const windows = summarizeAllWindows({ home, now });
++  assert.equal(windows.fiveHour.totalCalls, 0);
++  assert.equal(windows.thirdParty.week.totalCalls, 1);
++  assert.equal(windows.thirdParty.month.totalCalls, 1);
++});
++
++test('reports exact streaming separately from a buffered tool tail', () => {
++  const calls = [
++    { input: 1000, output: 100, ttft: 2, stream: 1 },
++    { input: 2000, output: 400, ttft: 4, stream: 2 },
++    { input: 3000, output: 900, ttft: 44.9, stream: 0.1 },
++  ];
++  const steps = calls.map((call, i) => step(60 * i, {
++    source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: call.input, output_tokens: call.output,
++  }));
++  const { performance } = analyzeSteps(steps, { calls });
++  assert.equal(performance.mode, 'streaming');
++  assert.equal(performance.tps, 166.7);
++  assert.deepEqual(performance.history.map(point => point.tps), [100, 200]);
++  assert.equal(performance.lastTps, null);
++  assert.equal(performance.ttftMedianSeconds, 3);
++
++  const { performance: buffered } = analyzeSteps(steps.slice(-1), { calls: calls.slice(-1) });
++  assert.equal(buffered.mode, 'effective');
++  assert.equal(buffered.tps, 20);
++  assert.equal(buffered.durationSeconds, 45);
++});
++
++test('keeps spaced third-party labels and unpriced entries in external-only sessions', () => {
++  const snapshot = analyzeSteps([
++    step(0, {
++      source: 'MODEL', type: 'PLANNER_RESPONSE', model_display_name: 'Local Model 7B · local.example (High)',
++      input_tokens: 1000, cache_read_tokens: 100, output_tokens: 200,
++    }),
++    step(10, {
++      source: 'MODEL', type: 'PLANNER_RESPONSE', model_display_name: 'gpt-6.2-sol · api.openai.com (Low)',
++      input_tokens: 2000, cache_read_tokens: 100, output_tokens: 100,
++    }),
++  ], { calls: [{ input: 1000, cached: 100, output: 200, stream: 2 }, { input: 2000, cached: 100, output: 100, stream: 1 }] });
++  assert.equal(snapshot.cost.totalCalls, 0);
++  assert.equal(snapshot.thirdParty.totalCalls, 2);
++  assert.equal(snapshot.thirdParty.unpricedCalls, 1);
++  assert.deepEqual(snapshot.thirdParty.models.map(({ name, source, total }) => [name, source, total == null]), [
++    ['GPT-6.2 Sol', 'api.openai.com', false], ['Local Model 7B', 'local.example', true],
++  ]);
++  assert.equal(snapshot.performance.history[0].modelName, 'Local Model 7B');
++});
+diff --git a/sidecars/monitor/lab-speed-core.mjs b/sidecars/monitor/lab-speed-core.mjs
+new file mode 100644
+index 0000000..98e3f30
+--- /dev/null
++++ b/sidecars/monitor/lab-speed-core.mjs
+@@ -0,0 +1,122 @@
++// Shared with the standalone Context & Speed patch; keep that embedded copy in sync.
++export const SPEED_SAMPLE = 20;
++export const MIN_STREAM_MS = 500;
++export const MIN_SHORT_STREAM_MS = 100;
++export const MIN_STREAM_OUTPUT = 20;
++export const BUFFERED_TAIL_MAX_MS = 1500;
++export const BUFFERED_TAIL_MAX_RATIO = 0.06;
++export const BUFFERED_TAIL_MIN_OUTPUT = 500;
++
++const positive = value => Number.isFinite(value) && value > 0 ? value : null;
++const round = value => Number(value.toFixed(1));
++
++export function isBufferedTailFlush(output, streamMs, durationMs) {
++  return durationMs > 0 && streamMs > 0 && streamMs < BUFFERED_TAIL_MAX_MS
++    && streamMs / durationMs < BUFFERED_TAIL_MAX_RATIO && output >= BUFFERED_TAIL_MIN_OUTPUT;
++}
++
++export function isAuxRequest(request) {
++  return request?.kind === 'compaction' || request?.role === 'compaction'
++    || request?.kind === 'checkpoint' || request?.role === 'checkpoint';
++}
++
++function effectiveDuration(streamMs, ttftMs, durationMs) {
++  if (streamMs != null && ttftMs != null) return ttftMs + streamMs;
++  if (streamMs == null || durationMs > streamMs) return durationMs;
++  return null;
++}
++
++function classify(request, index) {
++  const out = positive(Number(request?.outputTokens));
++  if (out == null || isAuxRequest(request)) return null;
++  const streamMs = positive(request.streamingMs);
++  const ttftMs = positive(request.ttftMs);
++  const effectiveMs = effectiveDuration(streamMs, ttftMs, positive(request.durationMs));
++  const bufferedTail = isBufferedTailFlush(out, streamMs, effectiveMs);
++  const stream = !bufferedTail && out >= MIN_STREAM_OUTPUT;
++  return {
++    request, source: request.source, idx: index + 1, out, streamMs, ttftMs, effectiveMs, bufferedTail,
++    sustainedStream: stream && streamMs >= MIN_STREAM_MS,
++    shortStream: stream && streamMs >= MIN_SHORT_STREAM_MS,
++  };
++}
++
++function quantile(sorted, fraction) {
++  const index = (sorted.length - 1) * fraction;
++  const lower = Math.floor(index);
++  const upper = Math.ceil(index);
++  return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
++}
++
++function median(values) {
++  return values.length ? quantile(values.sort((a, b) => a - b), 0.5) : null;
++}
++
++function robustPeak(values) {
++  values.sort((a, b) => a - b);
++  if (values.length < 5) return round(values.at(-1));
++  const q1 = quantile(values, 0.25);
++  const q3 = quantile(values, 0.75);
++  const upperFence = Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
++  return round(values.findLast(value => value <= upperFence));
++}
++
++function peakTps(pool, sample, streaming, peakGroup) {
++  const sustained = streaming ? pool.filter(item => item.streamMs >= 3000 && item.out >= 100) : [];
++  if (!sustained.length) return sample.length ? Math.max(...sample.map(item => item.tps)) : null;
++  const groups = new Map();
++  for (const item of sustained) {
++    const key = peakGroup?.(item.request);
++    if (!groups.has(key)) groups.set(key, []);
++    groups.get(key).push(item.out * 1000 / item.streamMs);
++  }
++  let peak = null;
++  for (const values of groups.values()) peak = Math.max(peak ?? 0, robustPeak(values));
++  return peak;
++}
++
++function historyPoint({ request, idx, tps, out, ttftMs, usedDurationMs }, mode) {
++  return {
++    idx, tps, outputTokens: out, thinkingTokens: request.thinkingTokens ?? null, ttftMs,
++    durationMs: usedDurationMs, mode, model: request.model || '',
++    timestampMs: request.timestampMs ?? null, retries: request.retries || 0,
++  };
++}
++
++export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
++  const calls = items.map(classify).filter(Boolean);
++  const sustained = calls.filter(item => item.sustainedStream);
++  const streamed = sustained.length ? sustained : calls.filter(item => item.shortStream);
++  const streaming = streamed.length > 0;
++  const pool = streaming ? streamed : calls.filter(item => item.effectiveMs != null);
++  let mode = 'unavailable';
++  if (pool.length) mode = streaming ? 'streaming' : 'effective';
++  const sample = pool.slice(-SPEED_SAMPLE).map(item => {
++    const usedDurationMs = streaming ? item.streamMs : item.effectiveMs;
++    return { ...item, usedDurationMs, tps: round(item.out * 1000 / usedDurationMs) };
++  });
++  let tps = null;
++  if (streaming) {
++    const output = sample.reduce((sum, item) => sum + item.out, 0);
++    const duration = sample.reduce((sum, item) => sum + item.usedDurationMs, 0);
++    tps = round(output * 1000 / duration);
++  } else if (sample.length) {
++    tps = round(median(sample.map(item => item.out * 1000 / item.usedDurationMs)));
++  }
++  const last = calls.at(-1);
++  const lastInStream = sustained.length ? last?.sustainedStream : last?.shortStream;
++  const lastTimedMs = streaming ? (lastInStream ? last.streamMs : null) : last?.effectiveMs;
++  const ttfts = calls.filter(item => item.ttftMs != null);
++  const genuine = ttfts.filter(item => !item.bufferedTail);
++  return {
++    mode, tps, sample, sampleCount: sample.length, peakTps: peakTps(pool, sample, streaming, peakGroup),
++    lastTps: lastTimedMs ? round(last.out * 1000 / lastTimedMs) : null,
++    lastDurationMs: lastTimedMs ?? (streaming ? last?.effectiveMs ?? last?.streamMs : null) ?? null,
++    ttftMs: ttfts.at(-1)?.ttftMs ?? null,
++    ttftMedianMs: median((genuine.length ? genuine : ttfts).slice(-SPEED_SAMPLE).map(item => item.ttftMs)),
++    lastOutputTokens: last?.out ?? null,
++    lastThinkingTokens: last?.request.thinkingTokens ?? null,
++    lastResponseTokens: last?.request.responseTokens ?? null,
++    history: sample.map(item => historyPoint(item, mode)),
++  };
++}
+diff --git a/sidecars/monitor/panel-controls.js b/sidecars/monitor/panel-controls.js
+new file mode 100644
+index 0000000..6c7633c
+--- /dev/null
++++ b/sidecars/monitor/panel-controls.js
 @@ -0,0 +1,197 @@
 +(() => {
 +const $ = (id) => document.getElementById(id);
@@ -1404,7 +2749,7 @@ diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed
 +
 +function createModelSwitcher({ fmt, pct, secs, onChange }) {
 +  const list = $('modelSwitcher');
-+  const auto = $('followActiveModel');
++  const all = $('allModels');
 +  const tabs = $('modelTabs');
 +  let sessionId, pinnedKey = null, nextTabId = 0;
 +
@@ -1473,1069 +2818,16 @@ diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed
 +      return snapshot;
 +    }
 +    metrics.setAttribute('role', 'tabpanel');
-+    select(auto, pinnedKey === null);
-+    setTip(auto, current ? `跟随当前活动模型：${current.name}` : '跟随当前活动模型');
++    select(all, pinnedKey === null);
++    setTip(all, ['整场会话合并指标', current && `当前活动：${current.name}`]);
 +    syncRows(tabs, models, m => m.key, createTab, (tab, m) => updateTab(tab, m, current?.key));
-+    return pinned || current || snapshot;
++    return pinned || snapshot;
 +  }
 +
-+  auto.addEventListener('click', () => { pinnedKey = null; onChange(); });
++  all.addEventListener('click', () => { pinnedKey = null; onChange(); });
 +  bindTabKeys(list);
 +  return { render };
 +}
 +
 +window.__agyPanelControls = { createTooltip, createModelSwitcher, bindTabKeys, setTip, syncRows };
 +})();
-diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidecars/monitor/pricing.mjs
---- agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 03:08:08
-@@ -6,6 +6,55 @@
- const ARGON_INTRO_END = Date.UTC(2026, 11, 1); // 2026-12-01 00:00:00 UTC
- const FLASH3_INTRO_END = Date.UTC(2027, 0, 1); // 2027-01-01 00:00:00 UTC
- 
-+// OpenAI Standard rates, developers.openai.com/api/docs/pricing (checked 2026-11-26): API prompts
-+// above 272K input tokens use the long-context rates for the whole request; ChatGPT subscription
-+// usage stays at the short-context rates. Cache writes use the 30-minute rate.
-+// [id, name, short {input, cached, cacheWrite, output}, long {...}]
-+const OPENAI_RATES = [
-+  ['gpt-6.2-astra', 'GPT-6.2 Astra', [8, 0.4, 10, 40], [16, 0.8, 20, 60]],
-+  ['gpt-6.2-sol', 'GPT-6.2 Sol', [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]],
-+  ['gpt-6.1-sol', 'GPT-6.1 Sol', [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]],
-+  ['gpt-6.1-terra', 'GPT-6.1 Terra', [1, 0.05, 1.25, 5], [2, 0.1, 2.5, 7.5]],
-+  ['gpt-6-astra', 'GPT-6 Astra', [10, 1, 12.5, 50], [20, 2, 25, 75]],
-+  ['gpt-6-sol', 'GPT-6 Sol', [2, 0.2, 2.5, 10], [4, 0.4, 5, 15]],
-+  ['gpt-6-luna', 'GPT-6 Luna', [0.1, 0.01, 0.125, 0.5], [0.2, 0.02, 0.25, 0.75]],
-+  ['gpt-5.6-sol', 'GPT-5.6 Sol', [4, 0.4, 5, 20], [8, 0.8, 10, 30]],
-+  ['gpt-5.6-terra', 'GPT-5.6 Terra', [2, 0.2, 2.5, 12], [4, 0.4, 5, 18]],
-+  ['gpt-5.6-luna', 'GPT-5.6 Luna', [0.2, 0.02, 0.25, 1.2], [0.4, 0.04, 0.5, 1.8]],
-+];
-+const openAiTier = (upTo, [input, cached, cacheWrite, output]) => ({ upTo, input, cached, cacheWrite, output });
-+const OPENAI_CATALOG = Object.fromEntries(OPENAI_RATES.map(([id, name, short, long]) =>
-+  [id, { name, tiers: [openAiTier(272_000, short), openAiTier(Infinity, long)] }]));
-+
-+// Subscription speed variants keep the same model and source for equivalent API estimates.
-+const EXTERNAL_LABEL = /^([\w./:@-]+) · (.+?)(?: \([^)]*\))?$/;
-+const EXTERNAL_ROUTE = /^agy-ext-[a-z0-9-]+$/i;
-+const SUBSCRIPTION_SOURCE = 'ChatGPT 订阅';
-+const OPENAI_SOURCES = new Set([SUBSCRIPTION_SOURCE, 'api.openai.com']);
-+
-+export function parseExternalModel(info) {
-+  const label = typeof info === 'string' ? info : info?.modelDisplayName;
-+  const matched = stripModelPath(label).match(EXTERNAL_LABEL);
-+  if (matched) {
-+    const [, model, labelSource] = matched;
-+    const source = ['Fast', 'Ultra Fast'].some(speed => labelSource === `${SUBSCRIPTION_SOURCE} ${speed}`) ? SUBSCRIPTION_SOURCE : labelSource;
-+    return { model, source, billing: source === SUBSCRIPTION_SOURCE ? 'chatgpt' : 'key' };
-+  }
-+  const route = [label, info?.responseModelFull, info?.responseModel].map(stripModelPath)
-+    .find(id => EXTERNAL_ROUTE.test(id));
-+  // The Lab route identifies an external call even when the host omitted the provider label.
-+  return route ? { model: route, source: '', billing: 'unknown' } : null;
-+}
-+
-+export function externalBilling(info) {
-+  return parseExternalModel(info)?.billing ?? null;
-+}
-+
-+function openAiModelId(external) {
-+  const id = external.model.toLowerCase();
-+  return Object.hasOwn(OPENAI_CATALOG, id) && OPENAI_SOURCES.has(external.source) ? id : null;
-+}
-+
- export const MODEL_CATALOG = {
-   'gemini-4-hydrogen': { name: 'Gemini 4 Hydrogen', input: 1.5, cached: 0.075, output: 7.5 },
-   'gemini-4-argon': {
-@@ -82,6 +131,7 @@
-   'claude-opus-4': { name: 'Claude Opus 4', input: 15.0, cached: 1.5, cacheWrite: 18.75, output: 75.0 },
-   'claude-sonnet-4': { name: 'Claude Sonnet 4', input: 3.0, cached: 0.3, cacheWrite: 3.75, output: 15.0 },
-   'gpt-oss-120b': { name: 'GPT-OSS 120B', input: 0.15, cached: 0.075, output: 0.6 },
-+  ...OPENAI_CATALOG,
- };
- 
- const NAME_PATTERNS = [
-@@ -172,6 +222,8 @@
- export function matchModelName(raw) {
-   const cleaned = stripModelPath(raw);
-   if (!cleaned) return null;
-+  const external = parseExternalModel(cleaned);
-+  if (external) return openAiModelId(external);
-   for (const [pattern, id] of NAME_PATTERNS) {
-     if (pattern.test(cleaned)) return id;
-   }
-@@ -186,6 +238,9 @@
-     return matchModelName(cleaned) || ROUTE_ALIASES[cleaned.toLowerCase()] || null;
-   }
-   if (typeof info === 'number') return ENUM_TO_ID[info] || null;
-+  // The provider label takes precedence over the host's placeholder enum and response aliases.
-+  const external = parseExternalModel(info);
-+  if (external) return openAiModelId(external);
-   const resp = stripModelPath(info.responseModel);
-   const full = stripModelPath(info.responseModelFull);
-   return matchModelName(full)
-@@ -196,6 +251,24 @@
-     || null;
- }
-
-+export function conflictingModelInfo(step, call) {
-+  if (!step || !call) return false;
-+  const firstExternal = parseExternalModel(step);
-+  const secondExternal = parseExternalModel(call);
-+  if (firstExternal && secondExternal) {
-+    return Boolean(firstExternal.source && secondExternal.source &&
-+      (firstExternal.model !== secondExternal.model || firstExternal.source !== secondExternal.source));
-+  }
-+  // Aliases and placeholder enums may identify the host's transport instead of the provider.
-+  const namedNative = info => matchModelName(info.modelDisplayName)
-+    || matchModelName(info.responseModelFull) || matchModelName(info.responseModel);
-+  if (firstExternal) return Boolean(namedNative(call));
-+  if (secondExternal) return Boolean(namedNative(step));
-+  const firstNative = namedNative(step);
-+  const secondNative = namedNative(call);
-+  return Boolean(firstNative && secondNative && firstNative !== secondNative);
-+}
-+
- /** 根据模型 ID、上下文总长度和调用时间确定当前生效的百万 token 费率。 */
- export function activeRates(modelId, promptTokens = 0, whenMs = Date.now()) {
-   const spec = MODEL_CATALOG[modelId];
-@@ -223,7 +296,9 @@
-   const cached = turn.cached || 0;
-   const cacheWrite = turn.cacheWrite || 0;
-   const output = turn.output || 0;
--  const rates = activeRates(modelId, input + cached + cacheWrite, turn.when ?? fallbackTime);
-+  // ChatGPT subscription usage has no long-context surcharge; API calls above 272K input do.
-+  const prompt = turn.billing === 'chatgpt' ? 0 : input + cached + cacheWrite;
-+  const rates = activeRates(modelId, prompt, turn.when ?? fallbackTime);
-   if (!rates) return null;
-   const inputCost = (input / 1e6) * rates.input;
-   const cacheCost = (cached / 1e6) * rates.cached + (cacheWrite / 1e6) * rates.cacheWrite;
-@@ -249,25 +324,34 @@
-   return disp || id || (info.model ? `#${info.model}` : '');
- }
- 
--/**
-- * 仅在相邻已知调用指明同一模型（或整场仅出现单一已知模型）时，为孤立未配对的调用补全模型归属，
-- * 避免跨模型切换时把一次调用误算成另一种价格。
-- */
-+const modelIdentity = ({ id, external }) => [id, external?.model, external?.source].join('\0');
-+
-+/** 仅在明确只有一种模型来源或缺口两侧来源一致时补齐缺失的记录。 */
- function resolveTurnModels(turns) {
--  const direct = turns.map(t => resolveModelId(t.modelInfo));
--  const uniqueKnown = [...new Set(direct.filter(Boolean))];
--  return direct.map((id, i) => {
--    if (id) return { id, inferred: false };
--    if (!turns[i].modelInfo && uniqueKnown.length === 1) {
--      return { id: uniqueKnown[0], inferred: true };
-+  const direct = turns.map(({ modelInfo }) => ({
-+    id: resolveModelId(modelInfo), external: parseExternalModel(modelInfo),
-+  }));
-+  const candidates = new Set(direct.filter(m => m.id || m.external).map(modelIdentity));
-+  const only = candidates.size === 1 && direct.find(m => m.id || m.external);
-+  const safeDefault = only && !turns.some((t, i) => t.modelInfo && !direct[i].id && !direct[i].external)
-+    ? only : null;
-+  let next = 0;
-+  let previous;
-+  return direct.map((model, i) => {
-+    if (turns[i].modelInfo) {
-+      previous = model;
-+      return model;
-     }
--    if (!turns[i].modelInfo && uniqueKnown.length > 1) {
--      let prev = null, next = null;
--      for (let j = i - 1; j >= 0; j--) { if (direct[j]) { prev = direct[j]; break; } }
--      for (let j = i + 1; j < direct.length; j++) { if (direct[j]) { next = direct[j]; break; } }
--      if (prev && prev === next) return { id: prev, inferred: true };
-+    if (safeDefault) return { ...safeDefault, inferred: true };
-+    if (next <= i) {
-+      next = i + 1;
-+      while (next < turns.length && !turns[next].modelInfo) next++;
-     }
--    return { id: null, inferred: false };
-+    if ((previous?.id || previous?.external) && next < turns.length &&
-+        modelIdentity(previous) === modelIdentity(direct[next])) {
-+      return { ...previous, inferred: true };
-+    }
-+    return model;
-   });
- }
- 
-@@ -277,25 +361,17 @@
-   const fallbackWhen = options.fallbackWhen ?? null;
-   const resolved = resolveTurnModels(turns);
-   return turns.map((turn, i) => {
--    const { id, inferred } = resolved[i];
--    const input = turn.input || 0;
--    const cached = turn.cached || 0;
--    const output = turn.output || 0;
--    const when = turn.when ?? fallbackWhen;
--    if (!id) {
--      return {
--        when, input, cached, output, modelId: null, rates: null,
--        inputCost: 0, cacheCost: 0, outputCost: 0, totalCost: 0, cacheSaved: 0,
--        inferred: false, unrecognizedLabel: unknownLabel(turn.modelInfo),
--      };
--    }
--    const priced = priceCall(turn, id, fallbackTime);
-+    const { id, inferred = false, external } = resolved[i];
-+    const billing = external?.billing ?? null;
-+    const priced = id ? priceCall({ ...turn, billing }, id, fallbackTime) : null;
-     return {
--      when, input, cached, output, modelId: priced ? id : null, rates: priced?.rates ?? null,
-+      when: turn.when ?? fallbackWhen, input: turn.input || 0, cached: turn.cached || 0, output: turn.output || 0,
-+      modelId: priced ? id : null, rates: priced?.rates ?? null, billing,
-+      source: external?.source || '', externalModel: external?.model || '',
-       inputCost: priced?.input ?? 0, cacheCost: priced?.cached ?? 0,
-       outputCost: priced?.output ?? 0, totalCost: priced?.total ?? 0,
-       cacheSaved: priced?.cacheSaved ?? 0,
--      inferred, unrecognizedLabel: priced ? '' : unknownLabel(turn.modelInfo),
-+      inferred, unrecognizedLabel: priced ? '' : external?.model || unknownLabel(turn.modelInfo),
-     };
-   });
- }
-@@ -373,6 +449,32 @@
-   };
- }
- 
-+export function aggregateThirdParty(entries) {
-+  const groups = new Map();
-+  const external = entries.filter(e => e.billing);
-+  for (const entry of external) {
-+    const id = entry.modelId || entry.externalModel || entry.unrecognizedLabel;
-+    const key = `${id}::${entry.source}`;
-+    if (!groups.has(key)) groups.set(key, []);
-+    groups.get(key).push(entry);
-+  }
-+  const models = Array.from(groups, ([key, group]) => {
-+    const first = group[0];
-+    const summary = aggregatePriced(group);
-+    return {
-+      id: first.modelId || first.externalModel || first.unrecognizedLabel, key,
-+      name: first.rates?.name || first.externalModel || first.unrecognizedLabel || '第三方模型',
-+      source: first.source, billing: first.billing, priced: summary.pricedCalls > 0,
-+      calls: summary.totalCalls, total: summary.total, inputTokens: summary.tokens.input,
-+      cachedTokens: summary.tokens.cached, outputTokens: summary.tokens.output, totalTokens: summary.tokens.total,
-+      inputCost: summary.input, cacheCost: summary.cached, outputCost: summary.output,
-+      cacheSaved: summary.cacheSaved, rates: summary.lastModel,
-+    };
-+  });
-+  models.sort((a, b) => (b.total ?? -1) - (a.total ?? -1) || b.totalTokens - a.totalTokens);
-+  return { ...aggregatePriced(external), models };
-+}
-+
- /** 汇总整场会话的等价 API 价格、单模型明细与覆盖情况。 */
- export function summarizeCosts(turns, options = {}) {
-   return aggregatePriced(priceTurns(turns, options));
-@@ -391,8 +493,8 @@
-   { id: 'claude', name: 'Claude / GPT', hint: 'Claude · GPT-OSS' },
- ]);
- 
--/** 返回规范模型所属的额度池 ID；未识别模型返回 null。 */
--export function modelPool(modelId) {
--  if (!modelId || !(modelId in MODEL_CATALOG)) return null;
-+/** 第三方及未识别调用不属于原生订阅额度池。 */
-+export function modelPool(modelId, billing = null) {
-+  if (billing || !modelId || !(modelId in MODEL_CATALOG)) return null;
-   return CLAUDE_POOL.has(modelId) ? 'claude' : 'gemini';
- }
-diff -ruN agy-context-speed/sidecars/monitor/settings.mjs agy-context-speed/sidecars/monitor/settings.mjs
---- agy-context-speed/sidecars/monitor/settings.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/settings.mjs	2026-11-28 03:08:08
-@@ -3,11 +3,10 @@
-  * 面板页面每次启动端口都会变，localStorage 无法跨重启保留，所以由后端持久化。
-  */
- import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
--import { homedir } from 'node:os';
- import { dirname, join } from 'node:path';
--import { LIMIT_TIERS } from './metrics.mjs';
-+import { LAB_DATA, LIMIT_TIERS } from './metrics.mjs';
- 
--const FILE = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-context-speed', 'settings.json');
-+const FILE = join(LAB_DATA, 'agy-lab', 'plugin_data', 'agy-context-speed', 'settings.json');
- const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
- export const PLANS = Object.freeze(['pro', 'ultra', 'free']);
- const POOL_IDS = ['gemini', 'claude'];
-diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sidecars/monitor/styles.css
---- agy-context-speed/sidecars/monitor/styles.css	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/styles.css	2026-11-28 03:08:54
-@@ -144,38 +144,56 @@
-   text-align: center;
- }
- 
--.model-bar {
-+.model-switcher,
-+.model-tabs {
-   display: flex;
--  justify-content: center;
--  margin: 2px 0 4px;
-+  gap: 3px;
- }
- 
--.seg-models {
--  max-width: 100%;
-+.model-switcher {
-+  align-items: center;
-   overflow-x: auto;
--  scrollbar-width: none;
-+  padding: 3px;
-+  background: var(--cs-pill-bg);
-+  border-radius: 6px;
- }
- 
--.seg-models::-webkit-scrollbar {
--  display: none;
-+.model-tabs {
-+  flex: 1;
-+  min-width: 0;
- }
- 
--.seg-models .seg-tab {
-+.model-tab {
-   display: inline-flex;
-+  flex: none;
-   align-items: center;
-   gap: 4px;
-   white-space: nowrap;
- }
- 
--.live-dot {
--  display: inline-block;
--  flex: none;
-+.model-tabs .model-tab {
-+  flex: 0 1 auto;
-+  min-width: 0;
-+}
-+
-+.model-tab-name,
-+.rank-name > span {
-+  overflow: hidden;
-+  text-overflow: ellipsis;
-+}
-+
-+.model-tab-name { min-width: 3em; max-width: 11em; }
-+.model-tab-context { font-variant-numeric: tabular-nums; }
-+
-+.model-active-dot {
-   width: 5px;
-   height: 5px;
-   border-radius: 50%;
--  background: var(--cs-green);
-+  background: var(--cs-muted);
- }
- 
-+.model-tab[data-current="true"] .model-active-dot { background: var(--cs-green); }
-+
- /* 顶部双仪表（等宽两列、严格等高对称） */
- .gauges {
-   display: grid;
-@@ -202,7 +220,7 @@
-   cursor: pointer;
- }
- 
--.gauge-btn:disabled {
-+.gauge-btn[aria-disabled="true"] {
-   cursor: default;
- }
- 
-@@ -373,11 +391,11 @@
-   cursor: pointer;
- }
- 
--.cap:hover:not(:disabled) {
-+.cap:hover:not([aria-disabled="true"]) {
-   color: var(--cs-text);
- }
- 
--.cap:disabled {
-+.cap[aria-disabled="true"] {
-   text-decoration: none;
-   cursor: default;
- }
-@@ -431,6 +449,8 @@
- .dot-purple { background: var(--cs-purple); }
- .dot-teal { background: var(--cs-teal); }
- 
-+.native-cost { margin-top: 4px; }
-+
- .breakdown {
-   display: flex;
-   flex-direction: column;
-@@ -464,22 +484,10 @@
-   color: var(--cs-muted);
- }
- 
--.kv-click {
--  cursor: pointer;
--  border-radius: 4px;
--  padding: 1px 4px 1px 10px;
--  margin: 0 -4px;
--  transition: background 0.12s ease;
-+.role-tag:empty {
-+  display: none;
- }
- 
--.kv-click:hover {
--  background: var(--cs-pill-bg);
--}
--
--.kv-click.kv-selected {
--  background: color-mix(in srgb, var(--cs-blue) 12%, transparent);
--}
--
- /* 全会话汇总 */
- .summary {
-   display: flex;
-@@ -588,52 +596,25 @@
-   color: var(--cs-red);
- }
- 
--/* 轻量即显提示（避免 Electron WebView 原生 title 延迟或不弹出） */
--[data-tip] {
--  position: relative;
--}
--
--[data-tip]::after {
--  content: attr(data-tip);
--  position: absolute;
--  right: 0;
--  bottom: calc(100% + 6px);
-+/* Shared viewport-anchored tip; never clipped by the row or tab scroller. */
-+#csTooltip {
-+  position: fixed;
-   z-index: 20;
-   width: max-content;
--  max-width: 210px;
--  padding: 4px 7px;
-+  max-width: min(270px, calc(100vw - 12px));
-+  max-height: calc(100vh - 12px);
-+  overflow: hidden;
-+  overflow-wrap: anywhere;
-+  padding: 5px 8px;
-   border-radius: 5px;
-   background: var(--cs-text);
-   color: var(--cs-bg);
--  font-size: 10.5px;
--  font-weight: 500;
--  line-height: 1.35;
--  white-space: normal;
--  text-align: left;
-+  font: 500 11px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-+  white-space: pre-line;
-   pointer-events: none;
--  opacity: 0;
--  transform: translateY(2px);
--  transition: opacity 0.12s ease 0.08s, transform 0.12s ease 0.08s;
-   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
- }
- 
--[data-tip]:hover::after,
--[data-tip]:focus-visible::after {
--  opacity: 1;
--  transform: translateY(0);
--}
--
--.topbar [data-tip]::after {
--  bottom: auto;
--  top: calc(100% + 5px);
--  transform: translateY(-2px);
--}
--
--.topbar [data-tip]:hover::after,
--.topbar [data-tip]:focus-visible::after {
--  transform: translateY(0);
--}
--
- /* 额度池与周期校准设置抽屉 */
- .win-settings {
-   display: flex;
-@@ -824,11 +805,14 @@
-   font-variant-numeric: tabular-nums;
- }
- 
--.rank-tok {
-+.rank-tok,
-+.rank-call-count {
-   color: var(--cs-muted);
-   font-size: 10.5px;
- }
- 
-+.rank-source { color: var(--cs-muted); font-size: 10.5px; flex: 0 1 auto; }
-+
- .rank-cost {
-   min-width: 44px;
-   text-align: right;
-@@ -846,6 +830,12 @@
-   color: var(--cs-muted);
-   font-size: 11.5px;
-   text-align: center;
-+}
-+
-+[data-tip]:focus-visible,
-+.seg-tab:focus-visible {
-+  outline: 1px solid var(--cs-blue);
-+  outline-offset: 1px;
- }
- 
- .note {
-diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sidecars/monitor/windows-ui.js
---- agy-context-speed/sidecars/monitor/windows-ui.js	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/windows-ui.js	2026-11-28 03:08:08
-@@ -3,6 +3,7 @@
-  * 采用经典脚本挂载（而非 ES Module），兼容 Sidecar WebView 对 module 脚本的限制。
-  */
- (() => {
-+const { bindTabKeys, setTip, syncRows } = window.__agyPanelControls;
- const MODEL_DOTS = ['dot-blue', 'dot-orange', 'dot-green', 'dot-purple', 'dot-teal'];
- const POOL_DOTS = { gemini: 'dot-blue', claude: 'dot-orange' };
- 
-@@ -34,7 +35,8 @@
-   let userPickedTab = false;
-   let calScope = 'week';
-   let lastWindows = null;
--  let modelsSignature = '';
-+  let thirdScope = 'session';
-+  let sessionThirdParty;
-   let poolCfgSignature = '';
- 
-   const poolCostText = (p) => (p.total != null ? usd(p.total) : (p.tokens?.total > 0 ? '—' : '$0.00'));
-@@ -99,7 +101,7 @@
-     head.className = 'pool-cfg-head';
-     const title = document.createElement('span');
-     title.textContent = p.name;
--    title.title = p.hint || '';
-+    setTip(title, p.hint);
-     const actions = document.createElement('div');
-     actions.className = 'pool-cfg-actions';
- 
-@@ -110,9 +112,9 @@
-     resetBtn.type = 'button';
-     resetBtn.className = 'mini-btn';
-     resetBtn.textContent = '重置';
--    resetBtn.title = scope === 'week'
-+    setTip(resetBtn, scope === 'week'
-       ? '清零周限额与 5 时窗口，等待下一次调用重新计时'
--      : '清零 5 时窗口，等待下一次调用重新计时';
-+      : '清零 5 时窗口，等待下一次调用重新计时');
-     actions.append(cycle, resetBtn);
-     head.append(title, actions);
- 
-@@ -215,95 +217,148 @@
-     }
-   }
- 
--  function buildRankRow(m, idx, showDot = true) {
-+  function createRankRow() {
-     const row = document.createElement('div');
-     row.className = 'rank-row';
-+    row.tabIndex = 0;
-     const left = document.createElement('span');
-     left.className = 'rank-name';
--    if (showDot) {
--      const dot = document.createElement('i');
--      dot.className = `dot ${MODEL_DOTS[idx % MODEL_DOTS.length]}`;
--      left.append(dot);
--    }
--    const name = document.createElement('span');
--    name.textContent = m.name;
--    left.append(name);
--
-     const right = document.createElement('span');
-     right.className = 'rank-right';
--    const tok = document.createElement('span');
--    tok.className = 'rank-tok';
--    tok.textContent = fmt(m.totalTokens);
--    const cost = document.createElement('span');
--    cost.className = 'rank-cost';
--    cost.textContent = usd(m.total);
--    right.append(tok, cost);
--
--    row.title = `${m.name} · ${m.calls} 次调用\n入 ${fmt(m.inputTokens)} · 缓 ${fmt(m.cachedTokens)} · 出 ${fmt(m.outputTokens)}`;
-+    for (const name of ['dot', '', 'rank-source']) {
-+      const node = document.createElement('span');
-+      node.className = name;
-+      left.append(node);
-+    }
-+    for (const name of ['rank-call-count', 'rank-tok', 'rank-cost']) {
-+      const node = document.createElement('span');
-+      node.className = name;
-+      right.append(node);
-+    }
-     row.append(left, right);
-     return row;
-   }
- 
--  function buildPoolBlock(p, scope, companion, hasFiveHour) {
-+  function updateRankRow(row, m, idx, showDot, thirdParty = false) {
-+    const [left, right] = row.children;
-+    const [dot, name, source] = left.children;
-+    const [calls, tokens, cost] = right.children;
-+    dot.className = `dot ${MODEL_DOTS[idx % MODEL_DOTS.length]}`;
-+    dot.hidden = !showDot;
-+    name.textContent = m.name;
-+    source.textContent = m.source || '';
-+    source.hidden = !thirdParty || !m.source;
-+    calls.textContent = `${m.calls} 次`;
-+    calls.hidden = !thirdParty;
-+    tokens.textContent = fmt(m.totalTokens);
-+    cost.textContent = usd(m.total);
-+    setTip(row, [
-+      `${m.name} · ${m.calls} 次调用`,
-+      thirdParty && m.source && `来源：${m.source}`,
-+      `入 ${fmt(m.inputTokens)} · 缓 ${fmt(m.cachedTokens)} · 出 ${fmt(m.outputTokens)} tok`,
-+      m.rates && `最近费率（美元 / 1M tok）：入 ${m.rates.input} · 缓 ${m.rates.cached} · 出 ${m.rates.output}`,
-+      thirdParty && !m.rates && '未收录费率，仅统计用量',
-+    ]);
-+  }
-+
-+  function createPoolBlock(poolId, scope) {
-     const block = document.createElement('div');
-     block.className = 'pool-block';
--
-     const head = document.createElement('div');
-     head.className = 'pool-head';
-     const title = document.createElement('div');
-     title.className = 'pool-title';
-     const dot = document.createElement('i');
--    dot.className = `dot ${POOL_DOTS[p.id] || 'dot-blue'}`;
-+    dot.className = `dot ${POOL_DOTS[poolId] || 'dot-blue'}`;
-     const name = document.createElement('span');
--    name.textContent = p.name;
--    name.title = p.hint || '';
--
-     const status = document.createElement('button');
-     status.type = 'button';
-     status.className = 'pool-status';
--    status.textContent = poolStatusLabel(p);
--    const tips = [];
--    if (p.startMs) {
--      tips.push(`起算：${fullWhen(p.startMs)}`);
--      if (p.nextMs) tips.push(`预计重置：${fullWhen(p.nextMs)}`);
--      tips.push(`${p.sessionCount || 0} 会话 · ${p.totalCalls || 0} 次`);
--    }
--    if (companion && hasFiveHour) {
--      const otherLabel = scope === 'fiveHour' ? '本周' : '5时';
--      tips.push(`${otherLabel}：${poolStatusLabel(companion)} · ${poolCostText(companion)}`);
--    }
--    tips.push('点击校准时间');
--    status.title = tips.join('\n');
-     status.addEventListener('click', () => openWindowSettings(scope));
-     title.append(dot, name, status);
--
-     const right = document.createElement('div');
-     right.className = 'pool-right';
-     const cost = document.createElement('b');
--    cost.textContent = poolCostText(p);
-     const reset = document.createElement('button');
-     reset.type = 'button';
-     reset.className = 'pool-reset-btn';
-     reset.textContent = '重置';
-+    reset.addEventListener('click', () => resetPool(scope, poolId));
-+    right.append(cost, reset);
-+    head.append(title, right);
-+    const list = document.createElement('div');
-+    list.className = 'pool-models';
-+    block.append(head, list);
-+    block._refs = { name, status, cost, reset, list };
-+    return block;
-+  }
-+
-+  function updatePoolBlock(block, p, scope, companion) {
-+    const { name, status, cost, reset, list } = block._refs;
-+    name.textContent = p.name;
-+    setTip(name, p.hint);
-+    status.textContent = poolStatusLabel(p);
-+    const otherLabel = scope === 'fiveHour' ? '本周' : '5时';
-+    setTip(status, [
-+      p.startMs && `起算：${fullWhen(p.startMs)}`,
-+      p.nextMs && `预计重置：${fullWhen(p.nextMs)}`,
-+      p.startMs && `${p.sessionCount || 0} 会话 · ${p.totalCalls || 0} 次`,
-+      companion && `${otherLabel}：${poolStatusLabel(companion)} · ${poolCostText(companion)}`,
-+      '点击校准时间',
-+    ]);
-+    cost.textContent = poolCostText(p);
-     const resetTip = scope === 'week'
-       ? `清零 ${p.name} 周限额与 5 时窗口，等待下次调用重新计时`
-       : `清零 ${p.name} 5 时窗口，等待下次调用重新计时`;
--    reset.dataset.tip = resetTip;
-+    setTip(reset, resetTip);
-     reset.ariaLabel = resetTip;
--    reset.addEventListener('click', () => resetPool(scope, p.id));
--    right.append(cost, reset);
--    head.append(title, right);
--    block.append(head);
-+    const models = p.models || [];
-+    list.hidden = !models.length;
-+    syncRows(list, models, m => m.id, createRankRow, (row, m, i) => updateRankRow(row, m, i, false));
-+  }
- 
--    if (p.models?.length) {
--      const list = document.createElement('div');
--      list.className = 'pool-models';
--      list.append(...p.models.map((m, i) => buildRankRow(m, i, false)));
--      block.append(list);
-+  function createEmptyRow(message) {
-+    const empty = document.createElement('div');
-+    empty.className = 'rank-empty';
-+    empty.textContent = message;
-+    return empty;
-+  }
-+
-+  function renderRankList(list, models, prefix, emptyMessage, thirdParty = false) {
-+    if (!models.length) {
-+      syncRows(list, [emptyMessage], () => `${prefix}:empty`, createEmptyRow, () => {});
-+      return;
-     }
--    return block;
-+    syncRows(list, models, m => `${prefix}:model:${m.key ?? m.id}`, createRankRow,
-+      (row, m, idx) => updateRankRow(row, m, idx, true, thirdParty));
-   }
- 
-+  function renderThirdParty() {
-+    const data = thirdScope === 'session' ? sessionThirdParty : lastWindows?.thirdParty?.[thirdScope];
-+    const models = data?.models || [];
-+    for (const tab of $('thirdPartyTabs').children) {
-+      const selected = tab.dataset.third === thirdScope;
-+      tab.classList.toggle('active', selected);
-+      tab.setAttribute('aria-selected', String(selected));
-+      tab.tabIndex = selected ? 0 : -1;
-+      if (selected) $('thirdPartyPanel').setAttribute('aria-labelledby', tab.id);
-+    }
-+    renderRankList($('thirdPartyModels'), models, thirdScope, '暂无第三方模型调用', true);
-+    set('thirdPartyCost', usd(data?.total));
-+    setTip($('thirdPartyCost'), data?.totalCalls > 0 ? [
-+      `总计 ${fmt(data.tokens.total)} tok · ${data.totalCalls} 次调用`,
-+      data.startMs && `起算：${fullWhen(data.startMs)}`,
-+      thirdScope === 'session' && data.subagentCalls > 0 && `其中子代理 ${data.subagentCalls} 次调用`,
-+      '金额按等价 API 费率估算，不代表实际账单。',
-+    ] : '');
-+    const note = models.length ? [
-+      '金额为等价 API 费用，不代表实际账单。',
-+      data.unpricedCalls > 0 && `${data.unpricedCalls} 次未计价，仍计入用量。`,
-+    ].filter(Boolean).join('') : '';
-+    set('thirdPartyNote', note);
-+    $('thirdPartyNote').hidden = !note;
-+  }
-+
-   function updateTabTooltips(winData) {
-     for (const key of ['fiveHour', 'week', 'month']) {
-       const w = winData[key];
-@@ -315,10 +370,10 @@
-         const lines = [`起算：${fullWhen(w.startMs)}`];
-         if (w.nextMs) lines.push(`下次重置：${fullWhen(w.nextMs)}`);
-         lines.push(`${w.sessionCount || 0} 会话 · ${w.totalCalls || 0} 次`, usage);
--        tab.title = lines.join('\n');
-+        setTip(tab, lines);
-       } else {
-         const pools = w.pools || [];
--        tab.title = [...pools.map(p => `${p.name}：${poolStatusLabel(p)} · ${poolCostText(p)}`), usage].join('\n');
-+        setTip(tab, [...pools.map(p => `${p.name}：${poolStatusLabel(p)} · ${poolCostText(p)}`), usage]);
-       }
-     }
-   }
-@@ -345,40 +400,9 @@
-     const cur = winData[activeWindow];
-     if (!cur) return;
-     set('winTotalCost', poolCostText(cur));
--    $('winTotalCost').title = `总计 ${fmt(cur.tokens?.total || 0)} tok · ${cur.totalCalls || 0} 次调用`;
-+    setTip($('winTotalCost'), `总计 ${fmt(cur.tokens?.total || 0)} tok · ${cur.totalCalls || 0} 次调用`);
- 
--    if (activeWindow === 'month') {
--      set('winMeta', shortStart(cur.startMs));
--      const models = cur.models || [];
--      const sig = JSON.stringify(['month', models.map(m => [m.id, m.calls, m.total, m.totalTokens])]);
--      if (sig !== modelsSignature) {
--        modelsSignature = sig;
--        const list = $('winModels');
--        if (!models.length) {
--          const empty = document.createElement('div');
--          empty.className = 'rank-empty';
--          empty.textContent = '本月暂无已识别模型的调用';
--          list.replaceChildren(empty);
--        } else {
--          list.replaceChildren(...models.map((m, i) => buildRankRow(m, i, true)));
--        }
--      }
--    } else {
--      const pools = cur.pools || [];
--      const otherKey = activeWindow === 'fiveHour' ? 'week' : 'fiveHour';
--      const otherPools = winData[otherKey]?.pools || [];
--      set('winMeta', pools.length ? `${pools.filter(p => p.status === 'active').length}/${pools.length} 池` : '');
--      const sig = JSON.stringify([
--        activeWindow, hasFiveHour,
--        pools.map(p => [p.id, poolStatusLabel(p), p.totalCalls, p.total, p.tokens?.total, p.models.map(m => [m.id, m.calls, m.total])]),
--        otherPools.map(p => [p.id, poolStatusLabel(p), p.total]),
--      ]);
--      if (sig !== modelsSignature) {
--        modelsSignature = sig;
--        $('winModels').replaceChildren(...pools.map(p =>
--          buildPoolBlock(p, activeWindow, otherPools.find(o => o.id === p.id), hasFiveHour)));
--      }
--    }
-+    renderNativeWindow(cur, hasFiveHour);
- 
-     const note = cur.unpricedCalls > 0
-       ? (cur.unrecognizedModels?.length
-@@ -389,7 +413,27 @@
-     $('winNote').hidden = !note;
-   }
- 
-+  function renderNativeWindow(cur, hasFiveHour) {
-+    const list = $('winModels');
-+    if (activeWindow === 'month') {
-+      set('winMeta', shortStart(cur.startMs));
-+      renderRankList(list, cur.models || [], activeWindow, '本月暂无已识别模型的调用');
-+      return;
-+    }
-+    const pools = cur.pools || [];
-+    const otherKey = activeWindow === 'fiveHour' ? 'week' : 'fiveHour';
-+    const otherPools = hasFiveHour ? lastWindows[otherKey]?.pools || [] : [];
-+    set('winMeta', pools.length ? `${pools.filter(p => p.status === 'active').length}/${pools.length} 池` : '');
-+    syncRows(list, pools, p => `${activeWindow}:pool:${p.id}`, p => createPoolBlock(p.id, activeWindow),
-+      (block, p) => updatePoolBlock(block, p, activeWindow, otherPools.find(o => o.id === p.id)));
-+  }
-+
-   function bindEvents() {
-+    const thirdTabs = $('thirdPartyTabs');
-+    bindTabKeys(thirdTabs);
-+    for (const tab of thirdTabs.children) {
-+      tab.addEventListener('click', () => { thirdScope = tab.dataset.third; renderThirdParty(); });
-+    }
-     const dayEl = $('monthDay');
-     if (!dayEl.options.length) {
-       for (let d = 1; d <= 31; d++) dayEl.append(new Option(`${d} 日`, String(d)));
-@@ -432,7 +476,11 @@
-   }
- 
-   bindEvents();
--  return { render };
-+  return { render(winData, thirdParty) {
-+    sessionThirdParty = thirdParty;
-+    render(winData);
-+    renderThirdParty();
-+  } };
- }
- 
- window.__agyWindowsUI = createWindowsPanel;
-diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics.test.mjs
---- agy-context-speed/test/metrics.test.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/test/metrics.test.mjs	2026-11-28 03:35:35
-@@ -90,7 +90,7 @@
-   const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
-   try {
-     const uuid = '12345678-1234-1234-1234-123456789abc';
--    const base = join(home, '.gemini', 'antigravity', 'brain', uuid, '.system_generated', 'logs');
-+    const base = join(home, 'agy-lab', 'brain', uuid, '.system_generated', 'logs');
-     mkdirSync(base, { recursive: true });
-     const row = step(0, { source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: 1024, cache_read_tokens: 2048, output_tokens: 20 });
-     writeFileSync(join(base, 'transcript.jsonl'), JSON.stringify(row) + '\n');
-@@ -114,7 +114,7 @@
-   const { DatabaseSync } = await import('node:sqlite');
-   const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
-   try {
--    const root = join(home, '.gemini', 'antigravity');
-+    const root = join(home, 'agy-lab');
-     const ids = { open: 'aaaaaaaa-0000-0000-0000-000000000001', child: 'bbbbbbbb-0000-0000-0000-000000000002', recent: 'cccccccc-0000-0000-0000-000000000003' };
-     const tokens = { open: 111, child: 222, recent: 333 };
-     for (const [key, uuid] of Object.entries(ids)) {
-@@ -197,14 +197,14 @@
-   const { DatabaseSync } = await import('node:sqlite');
-   const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
-   try {
--    const root = join(home, '.gemini', 'antigravity');
-+    const root = join(home, 'agy-lab');
-     const uuid = 'dddddddd-0000-0000-0000-000000000004';
-     const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
-     mkdirSync(logs, { recursive: true });
-     mkdirSync(join(root, 'conversations'));
-     const calls = [
--      { input: 21000, output: 100, ttft: 2, stream: 0.1, max: 512000, responseModel: 'gemini-4-hydrogen' },
--      { input: 2500, output: 900, cached: 20000, ttft: 4, stream: 9.9, max: 512000, responseModel: 'gemini-4-hydrogen' },
-+      { input: 21000, output: 100, ttft: 2, stream: 0.5, max: 512000, responseModel: 'gemini-4-hydrogen' },
-+      { input: 2500, output: 900, cached: 20000, ttft: 4, stream: 9.5, max: 512000, responseModel: 'gemini-4-hydrogen' },
-     ];
-     writeFileSync(join(logs, 'transcript.jsonl'), calls.flatMap((c, i) => [
-       step(i * 60, { source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
-@@ -221,7 +221,7 @@
-     assert.deepEqual([context.ceiling, context.ceilingSource, context.used], [512000, 'session', 22500]);
-     assert.equal(performance.mode, 'streaming');
-     assert.equal(performance.tps, 100);
--    assert.deepEqual([performance.ttftSeconds, performance.ttftMedianSeconds, performance.durationSeconds], [4, 3, 9.9]);
-+    assert.deepEqual([performance.ttftSeconds, performance.ttftMedianSeconds, performance.durationSeconds], [4, 3, 9.5]);
-     // Call 1: 21k * 1.5/1M + 100 * 7.5/1M = 0.03225
-     // Call 2: 2.5k * 1.5/1M + 20k * 0.075/1M + 900 * 7.5/1M = 0.012
-     assert.equal(cost.mode, 'exact');
-@@ -443,7 +443,7 @@
-   try {
-     const now = new Date(2026, 10, 17, 10, 30, 0, 0).getTime();
-     const writeSession = (source, uuid, rows, dbCalls) => {
--      const root = join(home, '.gemini', source);
-+      const root = join(home, 'agy-lab');
-       const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
-       mkdirSync(logs, { recursive: true });
-       mkdirSync(join(root, 'conversations'), { recursive: true });
-@@ -475,7 +475,7 @@
-     ], [
-       { input: 1_000_000, output: 0, ttft: 1, stream: 1, max: 512000, responseModel: 'claude-opus-4-6-thinking' },
-     ]);
--    const sdb = new DatabaseSync(join(home, '.gemini', 'antigravity', 'conversation_summaries.db'));
-+    const sdb = new DatabaseSync(join(home, 'agy-lab', 'conversation_summaries.db'));
-     sdb.exec('CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, workspace_uris text, parent_conversation_id text)');
-     sdb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(mainId, 'Main', '', '[]', '');
-     sdb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(subId, 'Sub', '', '[]', mainId);
-@@ -624,26 +624,30 @@
-   ];
- 
-   const m = analyzeSteps(steps, { calls });
--  assert.equal(m.performance.tps, 300); // 2100 / 7s
--  assert.deepEqual(m.performance.history.map(h => h.modelId), [
--    'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-neon',
--  ]);
-+  // Lab multi-model snapshots surface the active model at top level; Neon is active last.
-+  assert.equal(m.performance.tps, 150);
-+  assert.equal(m.activeModelKey, 'native:gemini-4-neon');
-   assert.equal(m.models.length, 2);
- 
-   const [planner, executor] = m.models;
--  assert.deepEqual([planner.id, planner.role, planner.isActive, planner.calls], ['gemini-4-neon', 'planner', true, 2]);
-+  assert.deepEqual([planner.key, planner.role, planner.active, planner.calls], ['native:gemini-4-neon', 'planner', true, 2]);
-   assert.equal(planner.performance.tps, 150); // 600 / 4s
-   assert.equal(planner.performance.ttftMedianSeconds, 7);
-   assert.equal(planner.performance.history.length, 2);
-   assert.deepEqual([planner.context.used, planner.context.ceiling], [70_000, 512_000]);
-   assert.equal(planner.totals.cacheHitRate, 83.6); // 92k / 110k
-+  assert.equal(planner.cost.totalCalls, planner.calls);
-+  assert.ok(planner.cost.total > 0);
- 
--  assert.deepEqual([executor.id, executor.role, executor.isActive, executor.calls], ['gemini-4-hydrogen', 'executor', false, 2]);
-+  assert.deepEqual([executor.key, executor.role, executor.active, executor.calls], ['native:gemini-4-hydrogen', 'executor', false, 2]);
-   assert.equal(executor.performance.tps, 500); // 1500 / 3s
-   assert.equal(executor.performance.ttftMedianSeconds, 1.5);
-   assert.equal(executor.performance.history.length, 2);
-   assert.deepEqual([executor.context.used, executor.context.ceiling], [60_000, 512_000]);
-   assert.equal(executor.totals.cacheHitRate, 93.6); // 103k / 110k
-+  assert.equal(executor.cost.totalCalls, executor.calls);
-+  assert.ok(executor.cost.total > 0);
-+  assert.ok(Math.abs(planner.cost.total + executor.cost.total - m.cost.total) < 1e-9);
- 
-   // Non-orchestrator multi-model conversation preserves first-seen order without forced roles.
-   const plainSteps = [
-@@ -655,8 +659,117 @@
-     { input: 2_000, cached: 0, output: 200, ttft: 1, stream: 1, maxContextTokens: 512_000, responseModel: 'gemini-4-hydrogen' },
-   ];
-   const plain = analyzeSteps(plainSteps, { calls: plainCalls });
--  assert.deepEqual(plain.models.map(x => [x.id, x.role, x.isActive]), [
--    ['claude-sonnet-4-6', null, false],
--    ['gemini-4-hydrogen', null, true],
-+  assert.deepEqual(plain.models.map(x => [x.key, x.role, x.active]), [
-+    ['native:claude-sonnet-4-6', null, false],
-+    ['native:gemini-4-hydrogen', null, true],
-   ]);
- });
-+
-+test('separates a third-party executor from native planner cost and telemetry', () => {
-+  const steps = [
-+    step(0, { source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
-+    step(2, {
-+      source: 'MODEL', type: 'PLANNER_RESPONSE',
-+      input_tokens: 10_000, cache_read_tokens: 30_000, output_tokens: 200,
-+      tool_calls: [{ name: 'exit_plan_mode' }],
-+    }),
-+    step(10, {
-+      source: 'MODEL', type: 'PLANNER_RESPONSE',
-+      input_tokens: 5_000, cache_read_tokens: 45_000, output_tokens: 600,
-+    }),
-+  ];
-+  const calls = [
-+    { input: 10_000, cached: 30_000, output: 200, ttft: 6, stream: 2, maxContextTokens: 512_000, responseModel: 'gemini-4-neon' },
-+    { input: 5_000, cached: 45_000, output: 600, ttft: 2, stream: 1.5, maxContextTokens: 512_000, responseModel: 'gemini-flash-worker-agy', modelDisplayName: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (Medium)' },
-+  ];
-+
-+  const m = analyzeSteps(steps, { calls });
-+  const planner = m.models.find(view => view.key === 'native:gemini-4-neon');
-+  const external = m.models.find(view => view.key === 'ext:gpt-6.2-sol:ChatGPT 订阅');
-+  assert.ok(planner);
-+  assert.ok(external);
-+  assert.equal(planner.role, 'planner');
-+  assert.equal(external.role, 'executor');
-+  assert.equal(external.isExternal, true);
-+  assert.equal(external.source, 'ChatGPT 订阅');
-+  assert.equal(external.cost.totalCalls, external.calls);
-+  assert.ok(external.cost.total > 0);
-+  assert.equal(m.cost.totalCalls, planner.calls);
-+  assert.equal(m.cost.tokens.input, planner.totals.input);
-+  assert.equal(m.cost.tokens.output, planner.totals.output);
-+  assert.equal(m.thirdParty.totalCalls, external.calls);
-+});
-+
-+test('keeps the subscription attribution when a newer native call has the same usage', () => {
-+  const usage = { input: 15_000, cached: 285_000, output: 1_000 };
-+  const label = 'gpt-6.2-sol · ChatGPT 订阅 (High)';
-+  const snapshot = analyzeSteps([step(0, {
-+    source: 'MODEL', input_tokens: usage.input, cache_read_tokens: usage.cached, output_tokens: usage.output,
-+    model_display_name: label,
-+  })], {
-+    calls: [
-+      { ...usage, modelDisplayName: label, responseModel: 'gemini-flash-worker-agy', stream: 8 },
-+      { ...usage, responseModel: 'gemini-4-neon', stream: 16 },
-+    ],
-+  });
-+  assert.equal(snapshot.cost.totalCalls, 0);
-+  assert.equal(snapshot.thirdParty.totalCalls, 1);
-+  assert.equal(snapshot.thirdParty.tokens.total, 301_000);
-+  assert.equal(snapshot.performance.tps, 125);
-+});
-+
-+test('counts a Lab route without a provider label as external and leaves the cost unknown', () => {
-+  const snapshot = analyzeSteps([step(0, {
-+    source: 'MODEL', model: 'agy-ext-7f7671c2ac39-high', input_tokens: 15_000, cache_read_tokens: 285_000, output_tokens: 1_000,
-+  })], {
-+    calls: [{ input: 15_000, cached: 285_000, output: 1_000, responseModel: 'gemini-flash-worker-agy', stream: 8 }],
-+  });
-+  assert.equal(snapshot.cost.totalCalls, 0);
-+  assert.equal(snapshot.thirdParty.totalCalls, 1);
-+  assert.equal(snapshot.thirdParty.unpricedCalls, 1);
-+  assert.equal(snapshot.thirdParty.tokens.total, 301_000);
-+  assert.equal(snapshot.performance.tps, 125);
-+});
-+
-+test('keeps slash- and colon-qualified provider models out of the native quota pool', () => {
-+  const snapshot = analyzeSteps([step(0, {
-+    source: 'MODEL', model: 1525, model_display_name: 'deepseek/deepseek-v4:free · openrouter.ai (High)',
-+    input_tokens: 10_000, cache_read_tokens: 8_000, output_tokens: 100,
-+  })]);
-+  assert.equal(snapshot.cost.totalCalls, 0);
-+  assert.equal(snapshot.thirdParty.totalCalls, 1);
-+  assert.equal(snapshot.thirdParty.models[0].source, 'openrouter.ai');
-+});
-+
-+test('keeps undated usage in its session only and counts child calls once in calendar windows', async (t) => {
-+  const { DatabaseSync } = await import('node:sqlite');
-+  const home = mkdtempSync(join(tmpdir(), 'agy-usage-'));
-+  t.after(() => rmSync(home, { recursive: true, force: true }));
-+  const root = join(home, 'agy-lab');
-+  const parent = 'aaaaaaaa-1111-1111-1111-111111111111';
-+  const child = 'bbbbbbbb-2222-2222-2222-222222222222';
-+  const now = new Date(2026, 10, 17, 10, 30, 0).getTime();
-+  const usage = { source: 'MODEL', input_tokens: 30_000, cache_read_tokens: 270_000, output_tokens: 1000,
-+    model_display_name: 'gpt-6.2-sol · ChatGPT 订阅 (High)' };
-+  for (const [uuid, row] of [
-+    [parent, usage], [child, { ...usage, created_at: new Date(now - 600_000).toISOString() }],
-+  ]) {
-+    const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
-+    mkdirSync(logs, { recursive: true });
-+    const file = join(logs, 'transcript.jsonl');
-+    writeFileSync(file, JSON.stringify(row) + '\n');
-+    utimesSync(file, new Date(now), new Date(now));
-+  }
-+  const db = new DatabaseSync(join(root, 'conversation_summaries.db'));
-+  db.exec('CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, workspace_uris text, parent_conversation_id text)');
-+  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(child, '', '', '[]', parent);
-+  db.close();
-+
-+  const { snapshot } = getSnapshot({ home, conversationId: parent });
-+  assert.equal(snapshot.thirdParty.totalCalls, 2);
-+  assert.equal(snapshot.thirdParty.subagentCalls, 1);
-+  const windows = summarizeAllWindows({ home, now });
-+  assert.equal(windows.fiveHour.totalCalls, 0);
-+  assert.equal(windows.thirdParty.week.totalCalls, 1);
-+  assert.equal(windows.thirdParty.month.totalCalls, 1);
-+});

@@ -7,6 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
 const { SlotTable, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
@@ -72,6 +73,23 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   const gptCatalogue = injectCatalogue(officialCatalogue(), [gpt], new SlotTable(file)).catalogue;
   assert.equal(gptCatalogue.models[gptIds[0]].maxOutputTokens, 128000);
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
+  // GPT / OpenAI models carry light + dark inline SVG iconDetails for the 2.38+ model picker.
+  const gptIcon = gptCatalogue.models[gptIds[0]].iconDetails;
+  assert.ok(gptIcon && /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.uri));
+  assert.ok(/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.darkUri));
+  assert.notEqual(gptIcon.uri, gptIcon.darkUri);
+  const gptSvg = Buffer.from(gptIcon.uri.split(',')[1], 'base64').toString('utf8');
+  assert.match(gptSvg, /<svg[^>]+viewBox="0 0 24 24"/);
+  assert.match(gptSvg, /M22\.2819 9\.8211/);
+  // o3 also matches OpenAI reasoning models; non-GPT custom models do not receive the OpenAI icon.
+  assert.deepEqual(catalogue.models[ids[0]].iconDetails, gptIcon);
+  const nonGpt = { ...connection, id: 'c'.repeat(36), model: 'deepseek-r1', baseUrl: 'https://api.deepseek.com/v1' };
+  const nonGptCatalogue = injectCatalogue(officialCatalogue(), [nonGpt], new SlotTable(file)).catalogue;
+  assert.equal(nonGptCatalogue.models[variantsFor(nonGpt)[0].id].iconDetails, undefined);
+  // ChatGPT subscription connections always carry the OpenAI icon regardless of custom model name.
+  const siwcConn = { id: 'd'.repeat(36), model: 'codex-custom', authType: 'siwc' };
+  const siwcCatalogue = injectCatalogue(officialCatalogue(), [siwcConn], new SlotTable(file)).catalogue;
+  assert.deepEqual(siwcCatalogue.models[variantsFor(siwcConn)[0].id].iconDetails, gptIcon);
 });
 
 test('keeps Orchestrator-only models out of the group the conversation picker shows', context => {
@@ -349,12 +367,11 @@ test('reports upstream HTTP and partial-stream errors in the same Cloud Code gen
 
 test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
   const { proxy } = await nativeFixture(context, [], true);
-  const fetchNormally = globalThis.fetch;
-  context.mock.method(globalThis, 'fetch', (url, options) => {
-    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
-    return Promise.resolve(Response.json({
+  mockUpstream(context, url => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    return Response.json({
       error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'Shared usage reached its limit' },
-    }, { status: 429, headers: { 'x-request-id': 'req-subscription' } }));
+    }, { status: 429, headers: { 'x-request-id': 'req-subscription' } });
   });
   const response = await generation(proxy, {
     model: `${GROUP}-medium`,
@@ -479,13 +496,9 @@ test('serves external models natively and keeps Google traffic unchanged', async
 
 test('routes SIWC Responses with local reasoning replay and unchanged Google traffic', async context => {
   const { proxy, google } = await nativeFixture(context, [], true);
-  const upstreamFetch = globalThis.fetch;
   const sent = [];
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (String(url) !== 'https://api.openai.com/v1/responses') {
-      assert.equal(new URL(url).hostname, '127.0.0.1');
-      return upstreamFetch(url, options);
-    }
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
     sent.push({ payload: JSON.parse(options.body), headers: options.headers });
     const output = sent.length === 1 ? [
       { type: 'reasoning', id: 'rs_a', encrypted_content: 'opaque-reasoning', summary: [] },
@@ -536,7 +549,6 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
 test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independently', { timeout: 10000 }, async context => {
   const { proxy, connections } = await nativeFixture(context, [], true);
   Object.assign(connections[0], { model: 'gpt-6.2-astra', fastMode: true, ultraFastMode: true });
-  const upstreamFetch = globalThis.fetch;
   const sent = new Map();
   const tiers = new Map([
     ['Ordinary', 'default'], ['Fast', 'priority'], ['Ultra Fast', 'ultrafast'],
@@ -545,11 +557,8 @@ test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independen
   const ordinaryStarted = Promise.withResolvers();
   const releaseOrdinary = Promise.withResolvers();
   context.signal.addEventListener('abort', releaseOrdinary.resolve, { once: true });
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (String(url) !== 'https://api.openai.com/v1/responses') {
-      assert.equal(new URL(url).hostname, '127.0.0.1');
-      return upstreamFetch(url, options);
-    }
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
     const payload = JSON.parse(options.body);
     const prompt = payload.input.at(-1).content;
     assert.equal(sent.has(prompt), false, 'do not retry on another tier');
@@ -648,10 +657,9 @@ test('replays encrypted reasoning to a Responses gateway after a ProtoJSON tool 
 
 test('replays distinct Responses states for repeated calls after AGY strips their IDs', async context => {
   const { proxy } = await nativeFixture(context, [], true);
-  const upstreamFetch = globalThis.fetch;
   const sent = [];
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (String(url) !== 'https://api.openai.com/v1/responses') return upstreamFetch(url, options);
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
     sent.push(JSON.parse(options.body));
     const number = sent.length;
     const text = `Reading ${number}.`;
@@ -737,10 +745,9 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
 
 test('stops subscription tool correction after one follow-up and accounts for both generations', async context => {
   const { proxy } = await nativeFixture(context, [], true, new PromptStability());
-  const fetchNormally = globalThis.fetch;
   const payloads = [];
-  context.mock.method(globalThis, 'fetch', (url, options) => {
-    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+  mockUpstream(context, (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
     const sequence = payloads.push(JSON.parse(options.body));
     return Response.json({
       status: 'completed', output: [
@@ -850,10 +857,9 @@ test('SIWC Option A stabilizes plan prefixes and screens calls without losing ho
     stability.sessionFor(CONNECTION_ID, 'subscription-stable-session', true),
     ['read_file', 'enter_plan_mode', 'exit_plan_mode'].map(declaration), Date.now(), true);
   const { proxy } = await nativeFixture(context, [], true, stability);
-  const fetchNormally = globalThis.fetch;
   const sent = [];
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
     sent.push({ body: JSON.parse(options.body), headers: options.headers });
     const output = sent.length === 2 ? [{
       type: 'function_call', call_id: 'call_unavailable', name: 'enter_plan_mode', arguments: '{}',
@@ -899,10 +905,9 @@ test('SIWC Option A stabilizes plan prefixes and screens calls without losing ho
 
 test('prompt-cache keys isolate sessions and retain the connection fallback', async context => {
   const { proxy } = await nativeFixture(context, [], true);
-  const fetchNormally = globalThis.fetch;
   const sent = [];
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
     sent.push(JSON.parse(options.body));
     return new Response('data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n');
   });
@@ -1025,11 +1030,13 @@ test('Auto reviewer overrides native models immediately, fails closed and record
     getChatgptAccessToken: async () => { if (tokenFails) throw new Error('请登录 ChatGPT。'); return 'subscription-secret'; },
   });
   const generated = [];
+  const quotaEvents = [];
   const signatures = new SignatureStore(path.join(dir, 'signatures.json'));
   const catalog = path.join(dir, 'native-tool-catalog.json');
   const route = createNativeRoute({
     listConnections: () => connections, getConnection: async () => { throw new Error('normal route must not be used'); },
     autoReview, signatures, stability: new PromptStability(catalog),
+    onSiwcGeneration: event => { quotaEvents.push(event); },
     generate: async ({ connection, request, reasoningEffort, cache, onChunk }) => {
       if (providerFails) throw new Error('provider unavailable');
       generated.push({ model: connection.model, reasoningEffort, request: structuredClone(request), cache });
@@ -1064,7 +1071,7 @@ test('Auto reviewer overrides native models immediately, fails closed and record
   assert.equal(route.matches('gemini-4-hydrogen-medium', { request }), false);
   assert.equal((await send()).status, 200);
   assert.equal(received.length, 1);
-  autoReview.write({ mode: 'chatgpt', effort: 'low' });
+  autoReview.write({ mode: 'chatgpt', effort: 'low', accountId: 'default' });
   assert.equal(route.matches('gemini-4-hydrogen-medium', { request }), true);
   const first = await send();
   const text = await first.text();
@@ -1078,6 +1085,7 @@ test('Auto reviewer overrides native models immediately, fails closed and record
   }] });
   assert.equal((await send(followup)).status, 200);
   assert.deepEqual(generated.map(call => call.model), ['codex-auto-review', 'codex-auto-review']);
+  assert.deepEqual(quotaEvents.map(event => event.accountId), ['default', 'default']);
   assert.equal(generated[0].cache.key.startsWith('agy-lab-review-'), true);
   assert.equal(generated[0].reasoningEffort, 'low');
   assert.equal(fs.existsSync(catalog), false);

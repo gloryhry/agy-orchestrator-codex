@@ -1,6 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createGoogleAccounts } = require('../lab/google-accounts.cjs');
 const { verifyRenewedGoogleProfile } = require('../lab/google-backup.cjs');
 const { AICODE_SCOPE } = require('../lab/google-oauth.cjs');
 const { payload, encoded, value, legacy, fixture } = require('./helpers/google-accounts.cjs');
@@ -249,9 +250,106 @@ test('a temporary renewal failure keeps a login the user completed for that acco
   assert.equal(stored().accounts.find(row => row.email === 'first@example.test').value, signedIn);
 });
 
+async function preflightFixture(t, { fetchImpl, refresh }) {
+  const { slot, storageFile, restart } = fixture(t);
+  const accounts = createGoogleAccounts({
+    storageFile, slot, refresh, verifyBeforeSwitch: true,
+    encryption: { isAvailable: () => true, encrypt: text => Buffer.from(text), decrypt: bytes => bytes.toString() },
+    async restartWith(action) { restart.count++; return action(); },
+    verifyAccess: (profile, email, options) => verifyRenewedGoogleProfile(profile, email, { ...options, fetchImpl }),
+  });
+  const saved = payload('saved@example.test', 'saved-fixture');
+  const current = value('current@example.test', 'current-fixture');
+  await accounts.restore(saved);
+  slot.value = current;
+  return { accounts, slot, restart, saved, current };
+}
+
+const acceptedAccess = expiresIn => Response.json({
+  email: 'saved@example.test', email_verified: true, scope: AICODE_SCOPE, expires_in: expiresIn,
+});
+
+test('verifies cached access with Google before replacing the current login', async t => {
+  let checks = 0;
+  const { accounts, slot, restart, saved, current } = await preflightFixture(t, {
+    refresh: () => assert.fail('valid cached access does not need renewal'),
+    fetchImpl: async (_url, request) => {
+      checks++;
+      assert.equal(request.headers.authorization, 'Bearer access-fixture');
+      assert.equal(slot.value, current);
+      assert.equal(restart.count, 0);
+      return acceptedAccess(3600);
+    },
+  });
+  await accounts.switchTo(saved.id_token_email);
+  assert.equal(checks, 1);
+  assert.equal(slot.value, encoded(saved));
+  assert.equal(restart.count, 1);
+});
+
+test('renews rejected or nearly expired cached access before switching', async t => {
+  for (const scenario of ['rejected', 'near expiry', 'authorization expired']) {
+    await t.test(scenario, async t => {
+      let checks = 0;
+      let renewals = 0;
+      const replacement = payload('saved@example.test', 'renewed-fixture');
+      const reauth = Object.assign(new Error('请重新登录'), { code: 'GOOGLE_REAUTH_REQUIRED' });
+      const { accounts, slot, restart, saved, current } = await preflightFixture(t, {
+        fetchImpl: async () => {
+          checks++;
+          return scenario === 'near expiry' ? acceptedAccess(240) : Response.json({}, { status: 401 });
+        },
+        refresh: async token => {
+          renewals++;
+          assert.equal(token, 'saved-fixture');
+          assert.equal(slot.value, current);
+          assert.equal(restart.count, 0);
+          if (scenario === 'authorization expired') throw reauth;
+          return replacement;
+        },
+      });
+      if (scenario === 'authorization expired') {
+        await assert.rejects(accounts.switchTo(saved.id_token_email), { code: 'GOOGLE_REAUTH_REQUIRED' });
+        assert.equal(slot.value, current);
+        assert.equal(restart.count, 0);
+      } else {
+        await accounts.switchTo(saved.id_token_email);
+        assert.equal(slot.value, encoded(replacement));
+        assert.equal(restart.count, 1);
+      }
+      assert.equal(checks, 1);
+      assert.equal(renewals, 1);
+    });
+  }
+});
+
+test('renews a saved login without an expiry before writing it to the active slot', async t => {
+  const saved = payload('saved@example.test', 'undated-fixture');
+  const replacement = payload(saved.id_token_email, 'dated-fixture');
+  delete saved.token.expiry;
+  const { accounts, slot, seedStore } = fixture(t, { refresh: async token => {
+    assert.equal(token, 'undated-fixture');
+    return replacement;
+  } });
+  seedStore({ accounts: [{ email: saved.id_token_email, value: encoded(saved) }] });
+  assert.equal((await accounts.list()).accounts[0].needsRefresh, true);
+  await accounts.switchTo(saved.id_token_email);
+  assert.equal(slot.value, encoded(replacement));
+});
+
+test('does not inherit a previous process writer when switching to a saved login', async t => {
+  const { accounts, slot, seedStore } = fixture(t);
+  const saved = { ...payload('saved@example.test', 'saved-fixture'), project_id: 'fixture-project' };
+  seedStore({ accounts: [{ email: saved.id_token_email, value: encoded({ ...saved, writer_id: 'old-writer' }) }] });
+  await accounts.switchTo(saved.id_token_email);
+  assert.equal(slot.value, encoded(saved));
+});
+
 test('explains a timed-out or rejected check of a saved access token', async () => {
   const profile = payload('first@example.test', 'fixture');
   const check = fetchImpl => verifyRenewedGoogleProfile(profile, profile.id_token_email, { fetchImpl });
   await assert.rejects(check(async () => { throw new DOMException('timed out', 'TimeoutError'); }), /未能从 Google 取得验证结果/);
-  await assert.rejects(check(async () => Response.json({}, { status: 400 })), /请重新登录这个账号/);
+  await assert.rejects(check(async () => Response.json({}, { status: 400 })), {
+    message: /请重新登录这个账号/, code: 'GOOGLE_ACCESS_REJECTED',
+  });
 });

@@ -43,11 +43,11 @@ def native_target():
 def build_release(version, output, tag=None, addon_revisions=None):
     values = release_version(version, tag)
     target, arch = native_target()
-    from release_inputs import prepare_addons, prepare_inputs, validate_addon_revisions
+    from release_inputs import load_manifest, prepare_addons, prepare_inputs, validate_addon_revisions
     if addon_revisions is not None:
         validate_addon_revisions(addon_revisions)
 
-    manifest = json.loads((PROJECT_ROOT / "scripts/release-inputs.json").read_text(encoding="utf-8"))
+    manifest = load_manifest()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT, text=True).strip()
     if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != commit:
         raise RuntimeError("Checked-out commit differs from the workflow commit")
@@ -126,6 +126,8 @@ def main():
     parser.add_argument('--addon-revisions', help='JSON mapping resolved default-branch addon commit SHAs')
     args = parser.parse_args()
     try:
+        from release_inputs import load_manifest
+        load_manifest()  # Validate latest supported source inputs before CI schedules any native build.
         values = release_version(args.version, args.tag)
         if args.github_output:
             with args.github_output.open("a", encoding="utf-8") as stream:

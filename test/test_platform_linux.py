@@ -16,7 +16,7 @@ from bundle_base import extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux import VERSIONS  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from package_installer import package_installer  # noqa: E402
-from platform_linux import identify_source_version, identify_verified_source, patch_linux_runtime  # noqa: E402
+from platform_linux import LINUX_APP_SHA256, identify_source_version, identify_verified_source, patch_linux_runtime  # noqa: E402
 from test_linux import elf_fixture  # noqa: E402
 from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT  # noqa: E402
 
@@ -90,6 +90,7 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertIn(prefix + "lab/wsl-nat.cjs", names)
             self.assertIn(prefix + "lab/wsl-http-peer.py", names)
             self.assertIn(prefix + "lab/wsl-history.py", names)
+            self.assertIn(prefix + "lab/wsl-mcp.py", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/runtime/translator.js", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/locales/desktop-0.json", names)
@@ -115,6 +116,7 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertNotIn(prefix + "lab/wsl-nat.cjs", names)
             self.assertNotIn(prefix + "lab/wsl-http-peer.py", names)
             self.assertNotIn(prefix + "lab/wsl-history.py", names)
+            self.assertNotIn(prefix + "lab/wsl-mcp.py", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
             self.assertEqual(manifest, {"ssh_disabled": True})
 
@@ -138,6 +140,19 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
     const url = commandLine.find((arg) => arg.startsWith(`${PROTOCOL}://`));
     handleDeepLink(url);
 });
+// LS_FAILURE_BEGIN
+async function failedLanguageServer(err, HEADLESS) {
+        const msg = err.message;
+        if (HEADLESS) {
+            console.error('Startup failed:', msg);
+        }
+        else {
+            await electron_1.dialog.showErrorBox('Startup failed', msg);
+        }
+        electron_1.app.quit();
+        return;
+}
+// LS_FAILURE_END
         });
         // The app menu bar isn't reachable on Windows (hidden title bar), so"""
         with tempfile.TemporaryDirectory() as temporary:
@@ -166,8 +181,9 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
                     script = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(process.argv[1], 'utf8').split('// RUN_REST')[0] +
-  "\nevents.push('start-language-server');";
+const patched = fs.readFileSync(process.argv[1], 'utf8');
+const source = patched.split('// RUN_REST')[0] + "\nevents.push('start-language-server');";
+const failureHandler = patched.split('// LS_FAILURE_BEGIN')[1].split('// LS_FAILURE_END')[0];
 function run(hasLock, fail) {
   const events = [];
   const exit = Symbol('exit');
@@ -201,14 +217,45 @@ function run(hasLock, fail) {
   if (ready) { events.push('ready'); ready(); }
   return events;
 }
-process.stdout.write(JSON.stringify([run(false, false), run(true, false), run(true, true)]));
+async function failedLanguageServer(code, headless) {
+  const events = [];
+  const context = {
+    err: { code, message: 'fixture failure' }, headless,
+    hasStartedMainApplication: false,
+    require: () => ({ openProxyRecovery: message => events.push('recovery:' + message) }),
+    electron_1: {
+      app: { quit: () => events.push('quit') },
+      dialog: { showErrorBox: (title, message) => events.push('dialog:' + message) },
+    },
+    console: { error: () => events.push('error') },
+  };
+  await vm.runInNewContext(failureHandler + '\nfailedLanguageServer(err, headless);', context);
+  return events;
+}
+(async () => {
+  const conflict = 'AGY_LAB_PROXY_ROUTE_CONFLICT';
+  const events = [run(false, false), run(true, false), run(true, true)];
+  events.push(await failedLanguageServer(conflict, false), await failedLanguageServer(conflict, true),
+    await failedLanguageServer('unrelated', false));
+  process.stdout.write(JSON.stringify(events));
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """
                     result = subprocess.run(["node", "-e", script, str(main)], check=True, capture_output=True, text=True)
                     self.assertEqual(json.loads(result.stdout), [
                         ["lock", "quit", "exit:0"],
                         ["lock", "init", "start-language-server"],
                         ["lock", "init", "error", "once:ready", "ready", "dialog:fixture failure", "app.exit:1"],
+                        ["recovery:fixture failure"],
+                        ["error", "quit"],
+                        ["dialog:fixture failure", "quit"],
                     ])
+
+            legacy = original.replace("console.error('Startup failed:', msg);", "console.error(msg);")
+            main.write_text(legacy, encoding="utf-8")
+            patch_main(app)
+            patched = main.read_text(encoding="utf-8")
+            self.assertNotIn("openProxyRecovery", patched)
+            self.assertIn("await electron_1.dialog.showErrorBox('Startup failed', msg);", patched)
 
 
 class LinuxRuntimePatchTest(unittest.TestCase):
@@ -294,6 +341,16 @@ class LinuxSourceTest(unittest.TestCase):
             with self.subTest(version=version), patch.dict(VERSIONS, {version: entry}, clear=True):
                 self.assertEqual(identify_source_version(self.source), version)
 
+    def test_accepts_new_shared_elf_source_without_legacy_patch_registry(self):
+        expected_tree = hashlib.sha256(b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()).hexdigest()
+        with (
+            patch.dict(VERSIONS, {}, clear=True),
+            patch.dict(LINUX_APP_SHA256, {'2.38.0': hashlib.sha256(self.archive.read_bytes()).hexdigest()}, clear=True),
+            patch.dict(LINUX_X64_SERVER_SHA256, {'2.38.0': hashlib.sha256(self.server.read_bytes()).hexdigest()}, clear=True),
+            patch('platform_linux.ANTIGRAVITY_UNPACKED_TREE_SHA256', expected_tree),
+        ):
+            self.assertEqual(identify_verified_source(self.source), '2.38.0')
+
     def test_rejects_changed_asar(self):
         self.archive.write_bytes(b"tampered")
         with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
@@ -301,19 +358,26 @@ class LinuxSourceTest(unittest.TestCase):
 
     def test_rejects_changed_language_server(self):
         self.server.write_bytes(b"tampered")
-        with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch: bin/language_server"):
+        with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch: bin/language_server") as failed:
             identify_verified_source(self.source)
+        self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
+        self.assertIn("不要删除用户数据", str(failed.exception))
 
     def test_rejects_changed_unpacked_tree(self):
         self.unpacked.write_bytes(b"tampered")
-        with self.assertRaisesRegex(RuntimeError, r"app\.asar\.unpacked SHA-256 tree mismatch"):
+        with self.assertRaisesRegex(RuntimeError, r"app\.asar\.unpacked SHA-256 tree mismatch") as failed:
             identify_verified_source(self.source)
+        self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
+        self.assertIn("不要删除用户数据", str(failed.exception))
 
 
 class LinuxVersionAndArchiveTest(unittest.TestCase):
     def test_registered_ssh_servers_match_the_native_linux_inputs(self):
         for version, digest in LINUX_X64_SERVER_SHA256.items():
-            self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
+            if version in VERSIONS:
+                self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0"})
+        self.assertLessEqual({"2.36.0", "2.37.0", "2.38.0"}, set(LINUX_X64_SERVER_SHA256))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")
     def test_extracts_electron_executable_modes_without_privileged_bits(self):

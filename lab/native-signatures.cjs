@@ -5,7 +5,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DesktopSignatures } = require('./desktop-signatures.cjs');
-const { CliSignatures, readJson } = require('./cli-signatures.cjs');
+const { readJson } = require('./json-file.cjs');
 const { orderedJsonValue } = require('./canonical-json.cjs');
 
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
@@ -24,9 +24,10 @@ function isPlaceholder(signature) {
 }
 
 class SignatureStore {
-  constructor(file, { cliDirectory, withLock } = {}) {
+  // `cliStore` is Google-mode CLI storage, passed in so the desktop bundle never loads CLI modules.
+  constructor(file, { cliDirectory, cliStore } = {}) {
     this.cliDirectory = cliDirectory;
-    if (withLock) this.cloud = new CliSignatures(file, withLock);
+    if (cliStore) this.cloud = cliStore;
     else if (file) this.desktop = new DesktopSignatures(file, () => new Map(readJson(file) || []));
     this.entries = new Map();
     if (cliDirectory) {

@@ -111,6 +111,13 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     writeIndex(index);
     return { accounts: list(), remoteRevoked: result.remoteRevoked, warning: result.warning };
   }
+  function getActiveAccount() {
+    let active;
+    try { ({ active } = readIndex()); } catch { return null; }
+    if (active === null) return null;
+    const info = statusOf(active);
+    return { id: active, ...(info.account?.email ? { email: info.account.email } : {}) };
+  }
   async function getAccessToken(signal, id) {
     const index = readIndex();
     const target = id ?? index.active;
@@ -120,7 +127,7 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     }
     return auth(target).getAccessToken(signal);
   }
-  return { list, add, signIn, setActive, remove, getAccessToken };
+  return { list, add, signIn, setActive, remove, getAccessToken, getActiveAccount };
 }
 
 module.exports = { createSiwcAccounts };

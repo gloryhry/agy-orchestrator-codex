@@ -276,14 +276,28 @@ test('asks for streamed usage and reads DeepSeek cache hits', async (context) =>
 });
 
 test('names Lab and the conversation to third parties, and keeps the subscription headers', () => {
-  const { clientHeaders } = require('../lab/provider-wire.cjs');
+  const { clientHeaders, generationSession } = require('../lab/provider-wire.cjs');
   assert.deepEqual(clientHeaders({ baseUrl: 'https://api.x.ai/v1' }, 'agy-lab-s'),
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-grok-conv-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://opencode.ai/zen/go/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-opencode-session': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://zen.opencode.ai/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-opencode-session': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://evil-opencode.ai/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'http://opencode.ai/zen/go/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'http://127.0.0.1:3425/v1' }, 'agy-lab-s'),
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://api.deepseek.com' }, undefined), { 'user-agent': 'agy-lab' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://opencode.ai/zen/go/v1' }, undefined), { 'user-agent': 'agy-lab' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, 'agy-lab-s'), { 'session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, undefined), {});
+
+  assert.equal(generationSession({ baseUrl: 'https://opencode.ai/zen/go/v1' }, 'agy-lab-s'), 'agy-lab-s');
+  assert.match(generationSession({ baseUrl: 'https://opencode.ai/zen/go/v1' }, undefined), /^agy-lab-[0-9a-f-]{36}$/);
+  assert.equal(generationSession({ baseUrl: 'https://api.deepseek.com' }, undefined), undefined);
+  assert.equal(generationSession({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, undefined), undefined);
 });
 
 test('OpenRouter Claude and opt-in gateways receive bounded message cache breakpoints', () => {

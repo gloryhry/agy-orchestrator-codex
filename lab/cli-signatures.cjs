@@ -3,17 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-
-function readJson(file) {
-  let text;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
-  }
-  return JSON.parse(text);
-}
+const { readJson } = require('./json-file.cjs');
 
 // Google-mode CLI supports Node 22 releases that predate built-in SQLite. Its processes
 // share the CLI lock for migration and writes, and read only the keys a conversation uses.
@@ -77,4 +67,4 @@ class CliSignatures {
   }
 }
 
-module.exports = { CliSignatures, readJson };
+module.exports = { CliSignatures };

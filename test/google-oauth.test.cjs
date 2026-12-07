@@ -55,7 +55,7 @@ test('renews an RT with the public desktop client and verifies the email', async
   assert.ok(remaining > 3595000 && remaining < 3605000);
 });
 
-test('keeps a rotated refresh token and identity token', async () => {
+test('keeps a rotated refresh token and identity token when importing without a saved profile', async () => {
   const result = await exchangeGoogleRefreshToken(refreshToken, {
     fetchImpl: async url => url.endsWith('/token')
       ? json({ ...tokenResponse, token_type: 'bearer', refresh_token: '1//rotated', id_token: 'identity' })
@@ -64,6 +64,31 @@ test('keeps a rotated refresh token and identity token', async () => {
   assert.equal(result.token.refresh_token, '1//rotated');
   assert.equal(result.token.token_type, 'Bearer');
   assert.equal(result.id_token, 'identity');
+});
+
+test('renews a saved OAuth profile with fresh credentials and retains native metadata', async () => {
+  const savedProfile = {
+    auth_method: 'native-fixture-method', id_token_email: 'User@Example.test',
+    id_token: 'stale-identity-fixture', writer_id: 'previous-writer-fixture',
+    native_metadata: { fixture: true },
+    token: {
+      access_token: 'stale-access-fixture', refresh_token: refreshToken, token_type: 'Bearer',
+      expiry: '2000-01-01T00:00:00.000Z', native_token_field: 'stale-field-fixture',
+    },
+  };
+  const rotated = '1//rotated-fixture';
+  const renewed = await exchangeGoogleRefreshToken(refreshToken, {
+    savedProfile,
+    fetchImpl: async url => url.endsWith('/token')
+      ? json({ ...tokenResponse, refresh_token: rotated, id_token: 'fresh-identity-fixture' })
+      : json(userinfo),
+  });
+  assert.deepEqual(renewed, {
+    auth_method: 'native-fixture-method', id_token_email: 'user@example.test',
+    native_metadata: { fixture: true },
+    token: { access_token: accessToken, refresh_token: rotated, token_type: 'Bearer', expiry: renewed.token.expiry },
+  });
+  assert.ok(Date.parse(renewed.token.expiry) > Date.now());
 });
 
 test('checks the aicode grant at Google when the token response omits scopes', async () => {

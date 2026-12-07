@@ -36,20 +36,10 @@ function bundledServer() {
   return linuxServer().path;
 }
 
-function forwardEnv(env, proxyEnv) {
+function forwardEnv(env) {
   const key = Object.keys(env).find(name => name.toLowerCase() === 'wslenv') || 'WSLENV';
-  let entries = (env[key] || '').split(':').filter(Boolean);
+  const entries = (env[key] || '').split(':').filter(Boolean);
   if (!entries.includes(FORWARDED_AUTH_APP)) entries.push(FORWARDED_AUTH_APP);
-  if (proxyEnv) {
-    // Windows env names ignore case. WSLENV must pass this process's URL verbatim,
-    // including its session credential, only from Windows to the selected distro.
-    for (const name of Object.keys(env)) {
-      if (name !== 'HTTP_PROXY' && name.toUpperCase() === 'HTTP_PROXY') delete env[name];
-    }
-    env.HTTP_PROXY = proxyEnv;
-    entries = entries.filter(entry => entry.split('/', 1)[0].toUpperCase() !== 'HTTP_PROXY');
-    entries.push('HTTP_PROXY/u');
-  }
   env[key] = entries.join(':');
 }
 
@@ -95,6 +85,7 @@ async function prepareServer(distro, proxyEndpoint, officialEndpoint, nat) {
     console.error('[agy-lab] could not share rules and Skills in WSL: ' + error.message);
   }
   await require('./wsl-history.cjs').startWslHistory({ wslExe: wsl.WSL_EXE, distro });
+  await require('./wsl-mcp.cjs').startWslMcp({ wslExe: wsl.WSL_EXE, distro });
   const reachable = await proxyReachable({
     distro,
     proxyUrl: proxyEndpoint,

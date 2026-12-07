@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 
 test('adds discovered models with an existing connection credential', context => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-connection-test-'));
@@ -132,7 +133,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.deepEqual(await connections.resolveConnection(subscription.id, signal), {
     id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, apiKey: 'test-oauth-token',
   });
-  context.mock.method(globalThis, 'fetch', async (url, init) => {
+  mockUpstream(context, async (url, init) => {
     assert.equal(url, baseUrl + '/models');
     assert.equal(init.headers.authorization, 'Bearer test-oauth-token');
     return Response.json({ models: [{ slug: 'gpt-5.4', visibility: 'list' }] });

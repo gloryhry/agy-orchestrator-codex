@@ -6,7 +6,16 @@ import struct
 import zlib
 from pathlib import Path
 
-from renderer_roles import patch_source
+from renderer_roles import patch_source as patch_orchestrator, replace_one
+
+
+def patch_source(source):
+    source = patch_orchestrator(source)
+    # Keep the native account preference and local switch; only default an absent value to on.
+    return replace_one(
+        source, r'(?<![\w$])([\w$]+\?\.get\("contextUsageIndicatorEnabled"\))==="true"',
+        r'(\1??"true")==="true"', "context and quota indicator default",
+    )
 
 
 def find_renderer(binary):

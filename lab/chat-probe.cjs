@@ -1,5 +1,6 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const { generate } = require('./provider.cjs');
 const { subscriptionSpeed } = require('./subscription-speed.cjs');
 
@@ -7,6 +8,7 @@ async function probeChat(connection, signal, { reasoningEffort, serviceTier } = 
   let text = '';
   const result = await generate({
     connection, signal, reasoningEffort, serviceTier,
+    cache: { session: `agy-lab-probe-${randomUUID()}` },
     request: { contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }] },
     onChunk(chunk) {
       for (const part of chunk.candidates?.[0]?.content?.parts || []) {

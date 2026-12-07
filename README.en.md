@@ -22,7 +22,7 @@ Each release includes a basic and an enhanced package for Windows x64, Ubuntu am
 
 Run the Windows installer for your user account, install the Linux package with `sudo apt install ./agy-lab-<version>-linux-amd64.deb`, or drag the macOS app from the DMG into Applications. Windows installers are unsigned. macOS packages are ad-hoc signed. Verify each platform's package checksums against its `SHA256SUMS-<platform>.txt` (`SHA256SUMS-linux.txt`, `SHA256SUMS-windows.txt`, or `SHA256SUMS-macos.txt`). To migrate from a user-installed Linux directory build, run that copy's `install.py --uninstall` before installing the DEB.
 
-The **Native release** workflow uses Antigravity 2.37.0, Electron 44.9.1, and NSIS 3.13. Linux, Windows, and macOS each build, verify, and publish their basic and enhanced packages (plus per-platform `build-info-<platform>.json` and `SHA256SUMS-<platform>.txt`) independently to the same version-tag release without waiting for other platforms. Manual workflow runs can target `all` or a single platform and retain the packages as Actions artifacts. See the [release workflow details](README.md#构建与发布流程).
+The **Native release** workflow uses the latest Antigravity version supported by all three release platforms, currently **2.38.0**, with Electron 44.9.1 and NSIS 3.13. Verified inputs are registered in `scripts/release-inputs.json`. A preflight check rejects stale release inputs when support for a newer shared version is added, preventing publication with an older Antigravity version. Linux, Windows, and macOS each build, verify, and publish their basic and enhanced packages (plus per-platform `build-info-<platform>.json` and `SHA256SUMS-<platform>.txt`) independently to the same version-tag release without waiting for other platforms. Manual workflow runs can target `all` or a single platform and retain the packages as Actions artifacts. See the [release workflow details](README.md#构建与发布流程).
 
 ## Upstream source installers
 
@@ -30,14 +30,14 @@ The **Native release** workflow uses Antigravity 2.37.0, Electron 44.9.1, and NS
 | --- | --- |
 | [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For WSL 2 or SSH. Supports SSH hosts and, on Windows, experimental WSL workspaces when the bundled server matches your Antigravity version. |
 | [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
-| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
-| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
+| [Desktop Lite (ZIP, about 5 MB)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
+| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.25` or `1.5.16` CLI and installs independently of the desktop app. |
 
 [Desktop setup](#one-click-standalone-installation) · [CLI setup and usage](#standalone-terminal-command-agy-lab)
 
 ## Standalone terminal command: agy-lab
 
-Start with [Google's official `agy 1.5.16`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16), Python 3.9+, and Node.js 22+. Extract the entire CLI installer ZIP from the table above. In the folder containing `INSTALL-CLI.txt`, run:
+Start with [Google's official `agy 1.5.25`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25) (or `1.5.16`), Python 3.9+, and Node.js 22+. Extract the entire CLI installer ZIP from the table above. In the folder containing `INSTALL-CLI.txt`, run:
 
 | System | Install command |
 | --- | --- |
@@ -54,7 +54,7 @@ agy-lab --model MODEL_ID
 agy-lab --continue --model MODEL_ID -p "Continue the previous task"
 ```
 
-**Portable install:** Pass `--output <empty-directory>` to the installer, then run `agy-lab` (`agy-lab.cmd` on Windows) from that directory. You can move it to another machine on the same platform with Node.js 22+. Use `--source <executable>` if the official `agy` is not on your PATH. You can also supply the official Windows x64 or glibc-based Linux x64 executable to build a portable copy for that platform on another machine.
+**Portable install:** Pass `--output <empty-directory>` to the installer, then run `agy-lab` (`agy-lab.cmd` on Windows) from that directory. You can move it to another machine on the same platform with Node.js 22+. Use `--source <executable>` if the official `agy` is not on your PATH or the downloaded executable is named `antigravity` (`antigravity.exe` on Windows). You can also supply the official Windows x64 or glibc-based Linux x64 executable to build a portable copy for that platform on another machine.
 
 `agy-lab discover <connection ID>` lists the provider's models and reasoning levels; add `--add <model>...` to save new connections with the same address and key. `agy-lab models --refresh` updates reasoning levels of saved connections and fills in context sizes that are not set.
 
@@ -64,11 +64,15 @@ Both modes use per-conversation cache routing IDs. When a session ID is availabl
 
 ChatGPT subscription: `agy-lab chatgpt login` authorizes in the browser (repeat it to add more accounts), `agy-lab chatgpt` lists accounts, `use <number>` switches and `logout <number>` removes one. Then run `agy-lab discover chatgpt --add <model>`, or add `{"id": "...", "auth": "chatgpt", "model": "..."}` by hand. Credentials are stored encrypted in the configuration directory with the key in the system keychain (macOS Keychain, Windows DPAPI, Linux Secret Service via `secret-tool`), separate from desktop Lab's accounts.
 
+Run `agy-lab chatgpt quota` to see recent local calls and remaining 5-hour and weekly subscription quota when available. Quota comes from ChatGPT response data or a local Codex CLI signed in to the same account. Add `--local` to skip the Codex lookup and show only data already recorded by Lab.
+
+Run `agy-lab update --check` to check for a new Lab release or `agy-lab update` to install it.
+
 **Subscription model speeds:** Run `agy-lab fast <model ID> on` or `agy-lab ultra-fast <model ID> on` to enable either speed independently. For a connection named `luna`, the three High variants are `agy-ext-luna-high`, `agy-ext-luna-fast-high`, and `agy-ext-luna-ultrafast-high`. New CLI sessions list enabled variants in `agy-lab models`; use `--model` to select one. Speed choices are available in `local` and `google` modes, and the Orchestrator planner and executor can each choose a speed in `google` mode. Both commands accept `off` to hide that speed, no action to show the current setting, or `test` to make one request using subscription quota to check whether the server accepts it and see the reported `service_tier`.
 
 **Auto permission review model:** `agy-lab auto-review` (or `show`) displays the configuration; `agy-lab auto-review default` restores the original behavior. Use `agy-lab auto-review chatgpt [--account <number|active>] [--effort <level|default>]` to call `codex-auto-review` through an existing ChatGPT subscription account, following the active account by default or pinning a numbered account from `agy-lab chatgpt`. Use `agy-lab auto-review model <connection ID> [--effort <level|default>]` to select a saved third-party API connection (not a ChatGPT subscription connection). Omitting the effort, or choosing `default`, sends no effort parameter. API entries in `connections.json` may set `"reviewOnly": true` to keep the connection and credentials available for review without listing it in `agy-lab models`, conversation or Orchestrator pickers, or allocating model slots; catalogue placement takes effect in newly launched sessions. Review configuration changes apply to the next local review request in both `local` and `google` modes without restarting. Invalid configuration, unavailable accounts/connections and model failures return an error so Antigravity requests manual approval rather than silently falling back to Google. `agy-lab auto-review test` sends a `submit_verdict` protocol probe without executing the sample command, but may consume subscription quota or incur API charges. Whether existing SIWC authorization can call `codex-auto-review` depends on server support; live endpoint access has not been verified, and availability or free usage is not guaranteed.
 
-Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Both Orchestrator roles offer the account’s regular chat models and any added Lab models. Planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
+Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16 and 1.5.25 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Both Orchestrator roles offer the account’s regular chat models and any added Lab models. Planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
 
 **Export the CLI cloud request inventory:** Run `agy-lab requests` in another terminal to save the most recently updated run as a JSON file in the current directory. The command prints its path and works in both `local` and `google` modes. Use `agy-lab requests --list` to see run IDs and modes, `agy-lab requests ID` to export one run, or `agy-lab requests --all --output requests.json` to export all retained runs to a new file.
 
@@ -78,15 +82,24 @@ Each run includes request paths, models, CLI response statuses, cache statistics
 
 **Control the current CLI session from a phone or browser:** In `google` mode, sign in and run `agy-lab --remote-control`. Add `--model MODEL_ID` to select a third-party model. Open the printed link with the same Google account and select the computer running Lab. Keep the computer online and its terminal open; enter `/remote-control off` to disconnect and keep working locally. The browser's **Remote Conversations** entry opens Google-hosted sessions, where models added in Lab are unavailable. The `agy-lab` CLI does not accept the cloud `--remote-agent` flag. [Official Remote Control guide](https://antigravity.google/docs/remote-control/)
 
+## Desktop Settings
+
+| Where | Accounts and models | Proxy, sync, diagnostics, and updates |
+| --- | --- | --- |
+| Default English or Chinese UI | **AGY Lab** below **Customizations** in the sidebar → **Accounts** or **Models** | **AGY Lab → Environment & Tools** |
+| Agy Powertools | **Accounts & Quota** or **Models** | **Settings → AGY Lab** in Powertools |
+
+In this fork, **Accounts & Model Connections…** (*账号与模型连接…*) in the AGY Lab menu, system tray, or Linux application launcher opens the standalone settings window, including **Auto permission review model**. The main-window sidebar keeps the upstream management panel.
+
+For desktop apps installed from upstream source, open **Diagnostics & Updates → Check for updates…** from the settings location above. The updater preserves your installed UI mode. This fork's native installers direct you to this fork's Releases page instead; install the same edition to update without replacing the native package with upstream source.
+
 ## Connecting Third-Party Models
 
-> Note: Lab's built-in menus and Connections window are currently labeled in Chinese; original UI labels are noted below alongside English translations.
-
-1. Open AGY Lab, sign in with your Google account in the main window as usual, then open **AGY Lab → Accounts & Model Connections…** (*账号与模型连接…*). On Windows, use the system tray menu. On Linux, use the application menu, the system tray, or the **Accounts & Model Connections…** action on the installed Antigravity Lab launcher.
+1. Open AGY Lab and sign in with your Google account in the main window as usual. Find **Accounts** and **Models** using [Desktop Settings](#desktop-settings).
 2. Choose a connection method:
-   - **API Key**: Enter the base URL and API key of an OpenAI-compatible service and click **Fetch Models** (*获取模型*). The endpoint URL must use HTTPS; unencrypted HTTP is accepted only for localhost and private network addresses (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`, IPv6 `fc00::/7` and `fe80::/10`, plus single-label hostnames and `.local`, `.internal`, `.home.arpa` domains), in which case keys and conversations are transmitted in plaintext over the local network. Existing connections can reuse saved credentials from the list. A service's catalog may include non-chat models; use **Test Tools** (*测试工具*) to check tool-calling compatibility. Connections use Chat Completions (`/chat/completions`) by default; if the provider supports it, switch the request format to Responses (`/responses`) in the list, effective from the next request. Official OpenAI and ChatGPT subscription connections pick the format automatically and have no such option. Any model can also be set to **Orchestrator only** (*仅编排*): it can be chosen as an Orchestrator planner or executor but is not listed in the conversation model picker. Third-party API connections can additionally use **Review only** (*仅审查*) for Auto permission review without appearing in conversation or Orchestrator pickers or consuming model slots. These placement changes take effect after restarting Lab.
-   - **ChatGPT Subscription (Experimental)**: Click **Sign in with ChatGPT**, finish authorization in your browser and allow subscription sharing, then click **Fetch Subscription Models** (*获取订阅模型*). Availability depends on account eligibility, authorization, and server-side support; this connection uses shared subscription quota and does not automatically fall back to API billing when limits are reached.
-3. Select models and click **Add Selected Models** (*添加所选模型*), then restart Lab. Adding or removing connections requires a restart to refresh the model list. Added models and their reasoning levels appear in the native model picker and in the role lists under **Settings → Models → Orchestrator Settings**.
+   - **API Key**: In **Models**, enter the base URL and API key of an OpenAI-compatible service and click **Fetch models** (*获取模型*). The endpoint URL must use HTTPS; unencrypted HTTP is accepted only for localhost and private network addresses (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`, IPv6 `fc00::/7` and `fe80::/10`, plus single-label hostnames and `.local`, `.internal`, `.home.arpa` domains), in which case keys and conversations are transmitted in plaintext over the local network. Existing connections can reuse saved credentials from the list. A service's catalog may include non-chat models; use **Test Tools** (*测试工具*) to check tool-calling compatibility. Connections use Chat Completions (`/chat/completions`) by default; if the provider supports it, switch the request format to Responses (`/responses`) in the list, effective from the next request. Official OpenAI and ChatGPT subscription connections pick the format automatically and have no such option. Any model can also be set to **Orchestrator only** (*仅编排*): it can be chosen as an Orchestrator planner or executor but is not listed in the conversation model picker, effective after restarting Lab. Third-party API connections can additionally use **Review only** (*仅审查*) for Auto permission review without appearing in conversation or Orchestrator pickers or consuming model slots.
+   - **ChatGPT Subscription (Experimental)**: In **Accounts** (or **Accounts & Quota** with Powertools), click **Sign in with ChatGPT**, finish authorization in your browser and allow subscription sharing. Click **Fetch models** on the ChatGPT account panel or **Fetch ChatGPT models** in **Models**. Availability depends on account eligibility, authorization, and server-side support; this connection uses shared subscription quota and does not automatically fall back to API billing when limits are reached.
+3. Select models and click **Add selected** (*添加所选模型*), then restart Lab. Adding or removing connections requires a restart to refresh the model list. Added models and their reasoning levels appear in the native model picker and in the role lists under **Settings → Models → Orchestrator Settings**.
 
 Under **Added Models**, a ChatGPT subscription connection can independently enable **Also offer Fast** (*同时提供 Fast 版*) and **Also offer Ultra Fast** (*同时提供 Ultra Fast 版*). After restarting Lab, the model picker and both Orchestrator role lists show enabled speed variants alongside Standard, with the same reasoning levels. Enabling a speed does not change the current selection; disabling it and restarting hides that variant. **Test Chat** (*测试对话*) uses Standard. **Test Fast** and **Test Ultra Fast** each send one request to check whether the server accepts it and report the returned `service_tier`: `fast` or `priority` means Fast, and `ultrafast` means Ultra Fast. The ChatGPT subscription backend can echo `default` even when acceleration is active, so verify actual speed from output throughput. Acceleration depends on the account, model and server, and can consume more subscription quota. Lab does not automatically retry at another tier after a rejection.
 
@@ -115,9 +128,17 @@ A planner picked by name stays with that conversation when you reopen it or rest
 
 Electron `safeStorage` encrypts API keys, ChatGPT OAuth credentials, and saved Google account copies in Lab's user data directory. macOS uses Keychain, Windows uses DPAPI, and Linux requires an available GNOME Keyring or KWallet backend. The **Accounts & Model Connections…** window explains how to enable a keyring if one is unavailable. See [SECURITY.md](SECURITY.md) for details and vulnerability reporting.
 
+## Network Proxy
+
+Under **Network Proxy** in [Desktop Settings](#desktop-settings), Lab follows the system proxy by default. You can also choose **Custom proxy** and enter an unauthenticated HTTP, HTTPS, or SOCKS5 proxy, or choose **Direct**. Click **Apply & restart** to change modes or **Redetect** to refresh the current system proxy. Loopback stays direct, existing process proxy settings take precedence, and Lab does not silently fall back to a direct connection when proxy resolution or connection fails. This setting does not change the original app, OS settings, or WSL/SSH remote language server proxy configuration.
+
+The local language server takes static proxy settings; it cannot execute arbitrary per-destination proxy scripts (PAC). When the system returns different routes for known language-server destinations, Lab reports the mismatch instead of choosing one route for all of them. The desktop updater can fetch build dependencies directly or through a single plain HTTP proxy. If the destinations require different routes, a SOCKS5 proxy, or an HTTPS proxy server, the updater stops and explains how to proceed manually; it does not silently switch to direct access.
+
+The standalone CLI uses `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` for model and subscription requests. It does not read desktop Lab settings.
+
 ## Multiple Accounts
 
-Both Google and ChatGPT allow keeping multiple accounts signed in, with one "current" account active at a time that you switch manually. Management lives in the **Accounts & Model Connections…** window.
+Both Google and ChatGPT allow keeping multiple accounts signed in, with one "current" account active at a time that you switch manually. In [Desktop Settings](#desktop-settings), open **Accounts** or, in Powertools, **Accounts & Quota**.
 
 ### Google Accounts
 
@@ -136,21 +157,25 @@ The language server manages the current account's credentials. When switching ac
 
 ### ChatGPT Accounts
 
-- **Add**: Click **Add ChatGPT Account** (*添加 ChatGPT 账号*) and authorize in your browser. Authorization applies to whichever ChatGPT account is currently signed in to that browser, so switch accounts in your browser first before adding another; the same account cannot be added twice.
+- **Add**: Click **Sign in with ChatGPT** or **Add account** (*添加账号*) and authorize in your browser. Authorization applies to whichever ChatGPT account is currently signed in to that browser, so switch accounts in your browser first before adding another; the same account cannot be added twice.
 - **Switch**: Click **Switch** (*切换*) on the target account's row. Starting with the next request, requests use that account's shared subscription quota with no restart needed. Adding an account does not switch to it automatically—only the first account becomes current automatically.
 - **Remove**: Signs out that account and attempts to revoke authorization; if the removed account was current, Lab switches to the next one in the list.
 
-Added subscription models are shared across all ChatGPT accounts. If accounts have different plans, a model may be unavailable on another account—run **Fetch Subscription Models** again while that account is active. The first request after switching accounts will not hit the prompt cache.
+For live 5-hour and weekly quota and reset times, click **Authorize quota** (*授权查额度*) on the ChatGPT account's row and approve access in your browser as that same account. Quota authorization is separate from model sign-in. **Disconnect quota** leaves model access signed in. Lab can also show quota from recent subscription responses or a local Codex CLI signed in to the same account. If quota is unavailable, Lab shows its own recorded usage when available.
+
+Added subscription models are shared across all ChatGPT accounts. If accounts have different plans, a model may be unavailable on another account. Use **Fetch ChatGPT models** again while that account is active. The first request after switching accounts will not hit the prompt cache.
+
+Open the native context and quota indicator next to the composer to see the **active ChatGPT account** under **Usage**. The popover shows each available 5-hour or weekly limit once a remaining percentage is available, along with the reset time when provided. The account management page shows quota and its source for each account.
 
 ## Rules and Skills Shared with the Original App
 
-On startup, Lab links the global rules file `~/.gemini/GEMINI.md` and the global Skills directories to the original app's copies, so edits on either side show up in both; conversation history stays separate by default (see the next section), and plugins and other configuration stay separate. Put global Skills in `~/.gemini/config/skills/<name>/SKILL.md`: this is where the original Antigravity reads them (`~/.gemini/skills` is linked too, but the original app does not load Skills from it). If the original app has none of these yet, Lab moves its own rules or Skills there before linking, or creates an empty Skills directory. A previous Lab copy that conflicts with the original is kept under a `*.lab-local` name. Changes take effect after restarting Lab.
+On startup, Lab links the global rules file `~/.gemini/GEMINI.md` and the global Skills directories to the original app's copies, so edits on either side show up in both. Conversations, projects, and global MCP are separate by default and can be synced as described below. Plugins and sign-ins stay separate. Put global Skills in `~/.gemini/config/skills/<name>/SKILL.md`: this is where the original Antigravity reads them (`~/.gemini/skills` is linked too, but the original app does not load Skills from it). If the original app has none of these yet, Lab moves its own rules or Skills there before linking, or creates an empty Skills directory. A previous Lab copy that conflicts with the original is kept under a `*.lab-local` name. Changes take effect after restarting Lab.
 
 ## Syncing Conversation History and Projects with the Original App (Optional)
 
-In **Accounts & Model Connections → Conversation History and Projects** (*账号与模型连接 → 对话记录与项目*), choose **Separate** (*独立*, the default) or **Synced** (*同步*), then restart Lab. If sync is already enabled, just restart after upgrading.
+Under **Conversations & Projects** (*对话记录与项目*) in [Desktop Settings](#desktop-settings), choose **Separate** (*独立*, the default) or **Shared** (*同步*), then restart Lab. If sync is already enabled, just restart after upgrading.
 
-- **Synced**: Lab links its conversations, conversation artifacts (`brain`), annotations, chapter titles and conversation locks (`presence`) to the directories of the same names in the original app's `~/.gemini/antigravity/`, so both apps see the same conversations. Lab's previous history is kept under `*.lab-local` names and is not merged into the original app's. The conversation summary database and index stay separate; the language server rebuilds them from the conversations directory on startup. Each app keeps its own knowledge base and sign-in state.
+- **Shared**: Lab links its conversations, conversation artifacts (`brain`), annotations, chapter titles and conversation locks (`presence`) to the directories of the same names in the original app's `~/.gemini/antigravity/`, so both apps see the same conversations. Lab's previous history is kept under `*.lab-local` names and is not merged into the original app's. The conversation summary database and index stay separate; the language server rebuilds them from the conversations directory on startup. Each app keeps its own knowledge base and sign-in state.
 - **Projects**: Both apps use `~/.gemini/config/projects/` for project menus, resources, permissions and setup scripts, including any saved “Not in Project” settings. When sync is enabled, Lab adds its existing projects by ID. Distinct projects with the same name are kept, with a numeric suffix on the Lab copy. For matching IDs, the original app's version is active; Lab keeps its pre-sync version in `config/projects.lab-local/`.
 - **Separate**: Lab restores the conversations and projects it had before syncing. Anything created or edited while synced stays in the original app's directories.
 - Do not run both apps at once while synced: they may overwrite each other's conversation list or project edits. If the original app is running when Lab opens, Lab asks you to quit it first.
@@ -163,9 +188,9 @@ Start with a supported official Antigravity version. Extract the entire desktop 
 
 The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. When upgrading, the installer keeps your existing Lab app. To install the new version alongside it, choose another parent directory when prompted or pass `--install-dir`. Use `--source` to locate a custom Antigravity installation.
 
-The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. All three desktop installers ask whether to enable the Chinese UI. Press Enter to keep English; non-interactive installs also default to English. Use `--zh` to point at your own translation checkout or `--no-zh` to turn it off. See [Local Build](#local-build) for supported versions and SSH setup.
+The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. During interactive installation, all three desktop installers let you pick one UI mode: default English, Chinese UI (`antigravity-zh`), or **Agy Powertools (includes Chinese localization)**. Press Enter to keep English; non-interactive installs also default to English. Pass `--zh` or `--powertools` to select/override a checkout, or `--no-zh` / `--no-powertools` to skip bundled resources. See [Local Build](#local-build) for supported versions and SSH setup.
 
-To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.37.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
+To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed both the Chinese UI resources (`agy汉化补丁` next to the repository, or `AGY_LAB_ZH_PROJECT` / `--zh-project`) and `Agy Powertools` (`build/source/agy-powertools` or `agy-powertools` next to the repo, or `AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`; pass `--no-powertools` to omit). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.38.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
@@ -173,6 +198,17 @@ python3 scripts/package_installer.py --google-import --output dist/installers/An
 python3 scripts/package_installer.py --no-ssh --output dist/installers/Antigravity-Lab-Installer-Lite.zip
 python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-Lab-CLI-Installer.zip
 ```
+
+Release packages accept only Powertools sources with a registered digest. Desktop packages in the same release must all include or all omit Powertools. Local builds can still use a checkout of your choice with `--powertools <directory>`.
+
+## Syncing Global MCP Configuration and Installing Plugins
+
+Under **MCP & Plugins** in [Desktop Settings](#desktop-settings), select **Separate** (default) or **Shared**, then restart desktop Lab.
+
+- **Shared**: At every launch, Lab copies the original app's global `~/.gemini/config/mcp_config.json` (accepting native empty files, JSONC comments, and trailing commas), including server settings, environment variables, headers, and any static credentials they contain. The original file is never changed. Edit the global configuration in the original app while syncing. If the source file is absent, Lab uses an empty global MCP configuration. Only sync commands and endpoints you trust.
+- **WSL workspaces**: Follow the same setting. When connecting to a distro, Lab copies that distro's original `~/.gemini/config/mcp_config.json` one-way (requires Python 3.7+ in the distro and a desktop package with WSL support — Standard or Google Import). Windows local and per-distro configurations remain separate. This setting does not apply to CLI or SSH environments.
+- **Separate**: Switch back and restart to restore your pre-sync Lab configuration. If both the backup and an edited synced copy exist, Lab will not overwrite the edits. Move the edited copy aside before restarting. In Separate mode, use **Import MCP JSON…** to preview a credential-free JSON or JSONC file and import selected servers into the local desktop configuration. Existing servers are preserved and the language server keeps running. WSL uses the per-distro sync described above.
+- **Plugins, OAuth sign-ins, and tool approvals** stay separate. Install plugins and authorize services within Lab as needed.
 
 ## Local Build
 
@@ -184,7 +220,7 @@ Requires Python 3.10+, Node.js 22.12+, and `@electron/asar`. Building on macOS a
 
 ### macOS
 
-Requires Antigravity with a valid Google signature: Apple Silicon supports **2.35.1, 2.35.2, 2.36.0, and 2.37.0**; Intel supports **2.36.0 and 2.37.0**. Apple Silicon defaults to `/Applications/Antigravity.app`:
+Requires Antigravity with a valid Google signature: Apple Silicon supports **2.35.1, 2.35.2, 2.36.0, 2.37.0, and 2.38.0**; Intel supports **2.36.0, 2.37.0, and 2.38.0**. Apple Silicon defaults to `/Applications/Antigravity.app`:
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app
@@ -198,7 +234,7 @@ Upstream built the Intel version on Apple Silicon, verified signatures, and star
 
 ### Windows x64
 
-Requires the installation directory of original Windows x64 Antigravity **2.35.1, 2.35.2, 2.36.0, or 2.37.0**. Outputs a portable directory `dist\Antigravity Lab\`. 2.36.0 has been built and launch-checked while signed out on Windows; post-login usage (including Google account switching) has not yet been verified on Windows:
+Requires the installation directory of original Windows x64 Antigravity **2.35.1, 2.35.2, 2.36.0, 2.37.0, or 2.38.0**. Outputs a portable directory `dist\Antigravity Lab\`. 2.36.0 has been built and launch-checked while signed out on Windows; post-login usage (including Google account switching) has not yet been verified on Windows:
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity"
@@ -218,21 +254,21 @@ The Windows build uses only Python and `asar`, so you can also run the same comm
 
 #### WSL Workspaces (Experimental)
 
-Supports 2.36.0 and 2.37.0. The 2.36.0 build was verified on Windows + Ubuntu to install and launch the bundled Linux language server inside the distro; sign-in and third-party model handoff have not yet been verified.
+Supports 2.36.0, 2.37.0, and 2.38.0. The 2.36.0 build was verified on Windows + Ubuntu to install and launch the bundled Linux language server inside the distro; sign-in and third-party model handoff have not yet been verified.
 
-WSL workspaces require bundling the matching version of the official Linux x64 language server at build time ([2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)). The build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
+WSL workspaces require bundling the matching version of the official Linux x64 language server at build time ([2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)). The build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
 ```
 
-Use the **Desktop Standard** or **Google Import** installer with a matching Linux server for WSL 2 on Windows x64. Lite is for local workspaces. When a WSL workspace opens, Lab probes the Windows model proxy using the distro's `bash` and uses the direct connection when available. On **Windows 10 with default NAT networking**, Lab carries model requests and desktop callbacks through `wsl.exe` using the distro's `python3` (3.7 or later). The existing WSL network configuration works as is. If the helper cannot start, the session falls back to the official Google endpoint. Install Python 3 in the distro and reopen the workspace to retry.
+Use the **Desktop Standard** or **Google Import** installer with a matching Linux server for WSL 2 on Windows x64. Lite is for local workspaces. When a WSL workspace opens, Lab probes the Windows model proxy using the distro's `bash`. If the proxy cannot be reached directly, as with default NAT networking on **Windows 10**, Lab uses the distro's `python3` (3.7 or later) to start a local helper and carries model requests and desktop callbacks through `wsl.exe`. Keep the existing WSL network and internet proxy settings. If the helper cannot start, the session uses only official Google models. Check the distro's Python version and reopen the workspace to retry.
 
 Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories and links global rules and Skills to the distro's original `~/.gemini`. The NAT connection has been tested with local model streams, concurrent requests, cancellation and desktop callbacks. Sign-in and model handoff still need verification on a real Windows 10 installation.
 
 ### Linux x64
 
-Supports Antigravity App **2.35.1, 2.35.2, 2.36.0, and 2.37.0** on Ubuntu 22.04, 24.04, and 26.04 x64. Extract a matching official [Linux App archive](https://antigravity.google/releases) ([2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz)) and prepare the verified Electron 44.9.1 ZIP and checksum manifest as above. Then run from the repository root:
+Supports Antigravity App **2.35.1, 2.35.2, 2.36.0, 2.37.0, and 2.38.0** on Ubuntu 22.04, 24.04, and 26.04 x64. Extract a matching official [Linux App archive](https://antigravity.google/releases) ([2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz)) and prepare the verified Electron 44.9.1 ZIP and checksum manifest as above. Then run from the repository root:
 
 ```sh
 python3 scripts/build_app.py --source /path/to/Antigravity-x64
@@ -243,7 +279,9 @@ The build checks the original ASAR, unpacked resource tree, language server, and
 
 The Linux installer supplies an AppArmor profile bound to the Lab executable for systems that restrict Chromium's user namespaces. The DEB installs the profile on hosts with AppArmor ABI4. Google account management requires the keyring and Python bindings listed above. See the Chinese README's Linux section for dependency and setup details.
 
-The user installer or DEB package manages the Linux desktop entry, including Accounts & Model Connections, Show Cloud Request Inventory, and Export Error Information. Re-run the directory installer after moving a directory build.
+The user installer or DEB package manages the Linux desktop entry, including Accounts & Model Connections, Show Cloud Request Inventory, Export Error Information, and Check for Updates. Re-run the directory installer after moving a directory build.
+
+Lab and language server data reside by default in `~/.config/AGY Lab/` (or `AGY Lab/` under `$XDG_CONFIG_HOME` if set). As on other platforms, conversations, projects, and global MCP stay separate unless you turn on sync.
 
 ### SSH Remote Hosts (Experimental)
 
@@ -251,18 +289,18 @@ The user installer or DEB package manages the Linux desktop entry, including Acc
 
 #### Building
 
-macOS and Windows builds need the official Linux x64 language server (shared with WSL; [2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)). The build verifies its hash, patches it, and ships it with Lab. Linux desktop builds from Antigravity 2.36.0 and 2.37.0 use the included language server.
+macOS and Windows builds need the official Linux x64 language server (shared with WSL; [2.38.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
 ```
 
-The `Antigravity-Lab-Installer.zip` and `Google-Import.zip` one-click packages embed this language server: on macOS and Windows, SSH is enabled automatically when the bundled server matches the original app version. For a different supported version, pass its matching official server with `--linux-server`. `Antigravity-Lab-Installer-Lite.zip` is the slim build: it embeds no language server and installs are built without SSH support (about 3 MB, all other features the same). To build any package without SSH, pass `--no-ssh` during installation (all three platforms): every SSH connection (new, `--ssh-host` on the command line, restored windows, automatic reconnects) is refused at the first step with an explanation; no forward is opened and no token is created. The SSH entry in the UI comes from the language server's built-in UI and still shows. On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. Manual builds without `--linux-server` (and without `--no-ssh`) fail when connecting, at the step that uploads the language server.
+The `Antigravity-Lab-Installer.zip` and `Google-Import.zip` one-click packages embed this language server: on macOS and Windows, SSH is enabled automatically when the bundled server matches the original app version. For a different supported version, pass its matching official server with `--linux-server`. `Antigravity-Lab-Installer-Lite.zip` omits the bundled language server and installs with SSH and WSL disabled. To build any package without SSH, pass `--no-ssh` during installation (all three platforms): every SSH connection (new, `--ssh-host` on the command line, restored windows, automatic reconnects) is refused at the first step with an explanation; no forward is opened and no token is created. The SSH entry in the UI comes from the language server's built-in UI and still shows. On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. Manual builds without `--linux-server` (and without `--no-ssh`) fail when connecting, at the step that uploads the language server.
 
 #### Host Requirements
 
 - Linux x64 with a POSIX `sh` and `gzip`; arm64 and Windows hosts are not supported.
-- Antigravity 2.36.0 and 2.37.0.
+- Antigravity 2.36.0, 2.37.0, and 2.38.0.
 - For third-party models, the host's sshd must allow TCP forwarding (`AllowTcpForwarding`), and the host needs `curl` or `wget`.
 
 #### Known Limitations
@@ -291,16 +329,37 @@ git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-z
 python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
 ```
 
-The one-click installer embeds the localization project's `src/`, `runtime/`, and `locales/` in the ZIP and asks whether to enable Chinese at install time; no checkout is needed. Pass `--zh /path/to/antigravity-zh` to use your own checkout instead, or `--no-zh` to turn Chinese off. The build runs the localization project's UI compatibility check first and stops if it fails; after a new version of Antigravity is released, wait until `antigravity-zh` supports that version before building with the Chinese UI. The translation script runs only after the main UI document is ready, opens no debugging ports, and does not affect built-in browser tabs.
+The one-click installer embeds the localization project's `src/`, `runtime/`, and `locales/` in the ZIP and offers a mutually-exclusive UI choice at install time (Chinese UI vs. Agy Powertools); no checkout is needed. Pass `--zh /path/to/antigravity-zh` to use your own checkout instead, or `--no-zh` to turn Chinese off. The build runs the localization project's UI compatibility check first and stops if it fails; after a new version of Antigravity is released, wait until `antigravity-zh` supports that version before building with the Chinese UI. The translation script runs only after the main UI document is ready, opens no debugging ports, and does not affect built-in browser tabs.
+
+### Optional: Agy Powertools Enhanced UI
+
+You can opt into integrating the open-source [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) project (MIT license) at install or build time for its built-in interface localization (including Chinese), compact layout, border beams, usage dashboard, session branching, and in-place message editing. Choose Powertools or the separate `--zh` localization patch:
+
+```sh
+git clone https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
+```
+
+At build time, AGY Lab adapts Powertools to run over an in-process Electron IPC bridge without opening any CDP debugging port, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside AGY Lab's own profile directory so original `~/.gemini/antigravity`, `~/.codex`, and keychains are never touched. To avoid server-side detection risk and feature overlap, build-time bundling disables and strips outgoing protocol overrides (stage-update / efficient-IO prompt injection, `checkpointConfig` context-limit overrides, and side-question fork workarounds), background cloud quota polling and forced refreshes, multi-account keychain switching, no-TUN proxy relaunch, direct launchers, standalone self-updater, auto-allow DOM clicking, plaintext custom AI providers, multi-device usage sync, and external subagent MCP, keeping UI and telemetry enhancements local. Online translation of reasoning, steps, and command summaries is disabled; local UI localization is unchanged. The built-in updater preserves the Powertools variant across upgrades.
+
+In Powertools mode, open the dial next to the composer to see per-model generation speed and cache reuse. Use the **All** view for the subagent summary and context usage. The dial uses the same speed calculation as the extension below. The native Antigravity context and quota indicator is enabled by default in Lab, and a saved choice to turn it off is kept.
+
+**Accounts & Quota** shows the latest quota snapshot recorded while each saved Google account was active. Inactive accounts are not refreshed in the background. **Overview** separates usage from Google subscriptions, ChatGPT subscriptions, and external models. Its current weekly quota view defaults to Google subscription usage.
+
+In **Powertools → Pricing**, choose **Standard** or **API promo** as the basis for cost estimates. Built-in rates are matched to the recorded Standard, Fast, or Ultra Fast tier where available. Use **Edit price** for a listed model or **Add model** and enter the model ID. Enter input and output prices in USD per million tokens, with optional cache read and write prices. Manual prices take precedence over the built-in rates. Use **Reset to default** to undo an override. The price table is for cost estimates and does not add a model connection, change subscription limits, or affect your provider's bill.
 
 ### Optional: Context & Usage Panel
 
-The enhanced edition bundles the patched [agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) panel. The basic edition can also use it through manual installation. The `plugins/agy-context-speed.lab.patch` keeps the extension in Lab's profile and adds third-party usage and estimated API costs. The patch corresponds to upstream commit `58ea9dd`:
+The enhanced edition bundles the patched panel described below; basic edition users can install it manually.
+
+Generation speed divides total output by total streaming time across up to 20 recent qualifying calls, excluding the wait for the first token. An end-to-end estimate is shown only if no streaming samples qualify.
+
+[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) is an Antigravity side-panel extension by the same author that shows context usage, generation speed, cache hits, and usage statistics. Its install script targets the original app; because Lab's data directory is separate, this repository provides `plugins/agy-context-speed.lab.patch` so the extension reads only Lab's own sessions and adds third-party model statistics (equivalent API cost estimates, not subscription billing). The current session’s third-party costs appear under **All**; the separate third-party period view shows this week and this month only. The patch corresponds to upstream commit `d4344b1`:
 
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git
 cd agy-context-speed
-git switch --detach 58ea9dd
+git switch --detach d4344b1
 git apply -p1 /path/to/agy-lab/plugins/agy-context-speed.lab.patch
 ```
 

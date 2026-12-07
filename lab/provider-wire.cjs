@@ -1,19 +1,23 @@
 'use strict';
 
-const { setTimeout: sleep } = require('node:timers/promises');
+const { randomUUID } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
+const { postStream, reportTransportFailure } = require('./provider-transport.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
+const { isLoopbackHost } = require('./proxy-config.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
 // URL parsing has already rewritten every IPv4 spelling as dotted decimal.
 function isPrivateHost(hostname) {
-  if (hostname.startsWith('[')) return /^\[(::1\]|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(hostname);
+  if (isLoopbackHost(hostname)) return true;
+  if (hostname.startsWith('[')) return /^\[(f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(hostname);
   const address = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(hostname);
   if (!address) return !hostname.includes('.') || /\.(local|internal|home\.arpa)$/.test(hostname);
   const first = Number(address[1]);
   const second = Number(address[2]);
-  return first === 127 || first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
     (first === 192 && second === 168) || (first === 169 && second === 254);
 }
 
@@ -217,46 +221,6 @@ function toolsFor(request) {
   return declarations;
 }
 
-const CONNECT_RETRIES = 5;
-const CONNECT_RETRY_DELAY_MS = 1000;
-
-// The network error under undici's generic "fetch failed", e.g. "ECONNRESET: other side closed".
-function networkCause(error) {
-  const cause = error?.cause;
-  if (!cause) return '';
-  const code = cause.code || cause.name;
-  return [code, cause.message].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index).join(': ');
-}
-
-function failedBeforeSending(cause) {
-  return cause.syscall === 'getaddrinfo' || cause.syscall === 'connect' || cause.code === 'UND_ERR_CONNECT_TIMEOUT';
-}
-
-// Retry connection failures with doubling delays only until the first HTTP response arrives.
-async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS, avoidReplay = false, onPost } = {}) {
-  for (let attempt = 1; ; attempt += 1) {
-    onPost?.();
-    try {
-      return await send(url, init);
-    } catch (error) {
-      // Network failures carry a system or undici error code (ECONNRESET, ENOTFOUND,
-      // UND_ERR_SOCKET…); a refused redirect or bad URL has none and is never transient.
-      if (init.signal?.aborted || !(error instanceof TypeError) || typeof error.cause?.code !== 'string') throw error;
-      const cause = networkCause(error);
-      const message = cause ? `${error.message} (${cause})` : error.message;
-      // A reset or lost response may leave a generation running on the subscription server.
-      if (avoidReplay && !failedBeforeSending(error.cause)) {
-        throw new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
-      }
-      if (attempt > CONNECT_RETRIES) {
-        throw new Error(`${message}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
-      }
-      console.error(`[agy-lab] Model request failed before a response${cause ? ` (${cause})` : ''}; retry ${attempt}/${CONNECT_RETRIES}.`);
-      await sleep(delay * 2 ** (attempt - 1), undefined, { signal: init.signal });
-    }
-  }
-}
-
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
 async function shortErrorBody(body) {
@@ -328,21 +292,69 @@ function cacheProfileFor(connection) {
   if (origin === 'https://openrouter.ai' && /^(?:anthropic\/)?claude-/i.test(connection?.model || '')) return 'anthropic';
   return 'none';
 }
+
+async function requestProviderStream(url, init, { apiKey, formatError, onTransportFailure, onResponseHeaders, ...transport }, consume) {
+  const response = await postStream(url, init, { ...transport, onTransportFailure });
+  onResponseHeaders?.(response.headers, response.status);
+  const started = performance.now();
+  if (!response.ok) {
+    const error = await httpError(response, apiKey, formatError);
+    init.signal?.throwIfAborted();
+    reportTransportFailure(onTransportFailure, {
+      stage: 'http_response', started, httpStatus: response.status,
+    });
+    throw error;
+  }
+  try {
+    if (!response.body) throw new Error('The model provider returned an empty response · format=empty · end=EOF');
+    return await consume(response);
+  } catch (error) {
+    init.signal?.throwIfAborted();
+    reportTransportFailure(onTransportFailure, { stage: 'response_stream', started, error, httpStatus: response.status });
+    throw withProviderDetails(error, response, undefined, apiKey);
+  }
+}
+
+const OPENCODE_HOST = 'opencode.ai';
 // Gateways that pool accounts, such as Magpie, name the caller by the first word of its
 // User-Agent; Node's own ("node") read as an unnamed script.
 const USER_AGENT = 'agy-lab';
 
+function isOpencodeUrl(baseUrl) {
+  if (!baseUrl) return false;
+  try {
+    const url = baseUrl instanceof URL ? baseUrl : new URL(baseUrl);
+    return url.protocol === 'https:' &&
+      (url.hostname === OPENCODE_HOST || url.hostname.endsWith(`.${OPENCODE_HOST}`));
+  } catch {
+    return false;
+  }
+}
+
 // Headers that say who calls and which conversation a call belongs to. `session` is a hash,
 // never the language server's own session ID. The subscription keeps its own client headers.
 // `x-session-id` lets gateways keep a conversation on one account and group its usage;
-// xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`.
+// xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`;
+// OpenCode Go requires `x-opencode-session` on conversation requests for routing and caching.
 function clientHeaders(connection, session) {
   if (connection.authType === 'siwc') return session ? { 'session-id': session } : {};
   const headers = { 'user-agent': USER_AGENT };
   if (!session) return headers;
   headers['x-session-id'] = session;
   if (cacheProfileFor(connection) === 'xai') headers['x-grok-conv-id'] = session;
+  if (isOpencodeUrl(connection.baseUrl)) headers['x-opencode-session'] = session;
   return headers;
+}
+
+// OpenCode Go rejects conversation requests without `x-opencode-session` (400 MissingSessionID),
+// so sessionless generation calls (auxiliary turns or local CLI turns without a detected session)
+// fall back to a per-request ID instead of failing.
+function generationSession(connection, session) {
+  if (session) return session;
+  if (connection?.authType !== 'siwc' && isOpencodeUrl(connection?.baseUrl)) {
+    return `agy-lab-${randomUUID()}`;
+  }
+  return undefined;
 }
 
 function responseChunk(parts, finishReason) {
@@ -353,5 +365,5 @@ function responseChunk(parts, finishReason) {
 
 module.exports = {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, httpError, postStream, clientHeaders,
-  CACHE_PROFILES, cacheProfileFor,
+  CACHE_PROFILES, cacheProfileFor, requestProviderStream, generationSession,
 };

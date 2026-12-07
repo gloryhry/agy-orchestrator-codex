@@ -9,10 +9,11 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { verifyRenewedGoogleProfile } = require('./google-backup.cjs');
 const { AICODE_SCOPE } = require('./google-oauth.cjs');
+const { applyProxyEnv } = require('./proxy-config.cjs');
 
 const FILE_STORAGE_READY = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const LEGACY_FILE_STORAGE_READY = 'Using file-based token storage because SSH session detected';
-const FILE_ONLY_VERSIONS = new Set(['2.36.0', '2.37.0']);
+const FILE_ONLY_VERSIONS = new Set(['2.36.0', '2.37.0', '2.38.0']);
 const LEGACY_VERSIONS = new Set(['2.35.1', '2.35.2']);
 const HTTPS_READY = /listening on \w+ port at (\d+) for HTTPS\b/i;
 function accountError(message, properties) {
@@ -30,9 +31,12 @@ function clearPreviousRenewal(userData) {
   }
 }
 
-function isolatedEnvironment(home, csrf, legacyFileMode) {
-  const allowed = /^(systemroot|windir|https_proxy|http_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name)));
+function inheritedEnvironment() {
+  const allowed = /^(systemroot|windir|https_proxy|http_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name)));
+}
+
+function isolatedEnvironment(home, csrf, legacyFileMode, inherited) {
   return {
     ...inherited,
     HOME: home,
@@ -109,8 +113,9 @@ async function readCandidate(file) {
 async function stageCandidate(file, refreshToken, savedProfile) {
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   // The native token source may reuse a near-expiry access token. Force only the staged copy to renew.
-  const token = { ...savedProfile.token, refresh_token: refreshToken, expiry: new Date(1).toISOString() };
-  await fs.writeFile(file, JSON.stringify({ ...savedProfile, token }), { mode: 0o600 });
+  const { writer_id: _writerId, ...profile } = savedProfile;
+  const token = { ...profile.token, refresh_token: refreshToken, expiry: new Date(1).toISOString() };
+  await fs.writeFile(file, JSON.stringify({ ...profile, token }), { mode: 0o600 });
 }
 
 async function stopWorker(child, closed) {
@@ -156,9 +161,10 @@ function verifiedNativeSession(savedProfile, stagedProfile, email) {
   if (email.trim().toLowerCase() !== savedProfile.id_token_email.toLowerCase()) {
     throw accountError('Antigravity 返回的 Google 邮箱与已保存的账号不一致，未切换。');
   }
-  const token = { ...savedProfile.token, refresh_token: stagedProfile.token.refresh_token };
+  const { writer_id: _writerId, ...profile } = savedProfile;
+  const token = { ...profile.token, refresh_token: stagedProfile.token.refresh_token };
   if (!token.expiry && token.access_token) token.expiry = stagedProfile.token.expiry;
-  return { kind: 'verified-native-session', profile: { ...savedProfile, token } };
+  return { kind: 'verified-native-session', profile: { ...profile, token } };
 }
 
 function checkReportedScopes(auth) {
@@ -172,8 +178,14 @@ function checkReportedScopes(auth) {
 function createNativeRenewal({ userData, executable, args, legacyFileMode = false,
   requestStatus = nativeAccountRequest.bind(null, 'GetAuthStatus'),
   requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus'),
-  verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000 }) {
+  verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000, resolveProxyEnv }) {
   return async (refreshToken, { savedProfile, onRotation }) => {
+    const env = inheritedEnvironment();
+    try {
+      applyProxyEnv(env, await resolveProxyEnv?.(env));
+    } catch (error) {
+      throw accountError(error.message, { cause: error });
+    }
     const parent = renewalDirectory(userData);
     let root;
     try {
@@ -194,7 +206,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       const storageMessage = legacyFileMode ? LEGACY_FILE_STORAGE_READY : FILE_STORAGE_READY;
       const child = spawn(executable, [
         ...args, '--gemini_dir', path.join(root, 'gemini'), '--exit_on_stdin_close',
-      ], { cwd: root, env: isolatedEnvironment(root, csrf, legacyFileMode),
+      ], { cwd: root, env: isolatedEnvironment(root, csrf, legacyFileMode, env),
         windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       const closed = new Promise(resolve => child.once('close', resolve));
       child.stdin.on('error', () => { /* Process exit may close the liveness pipe first. */ });
@@ -244,7 +256,8 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       return verifiedNativeSession(savedProfile, renewed, userEmail);
     }
     try {
-      return await verifyProfile(renewed, savedProfile.id_token_email, { signal });
+      const { writer_id: _writerId, ...profile } = await verifyProfile(renewed, savedProfile.id_token_email, { signal });
+      return profile;
     } catch (error) {
       if (signal.aborted) throw timedOut();
       throw error;
@@ -261,10 +274,11 @@ function refreshWithLanguageServer(refreshToken, options) {
     throw new Error('当前语言服务不支持隔离续期，请重新登录目标 Google 账号。');
   }
   const { LS_BINARY } = require('../languageServer.js');
-  const { baseLsArgs } = require('../lsDefaults.js');
+  const { baseLsArgs, LS_CLOUD_CODE_ENDPOINT } = require('../lsDefaults.js');
   const args = baseLsArgs({ ideVersion, httpsServerPort: 0, appDataDir: 'agy-lab' });
   return createNativeRenewal({
     userData: app.getPath('userData'), executable: LS_BINARY, args, legacyFileMode,
+    resolveProxyEnv: env => require('./proxy-desktop.cjs').languageServerProxyEnv({ env, cloudEndpoint: LS_CLOUD_CODE_ENDPOINT }),
   })(refreshToken, options);
 }
 

@@ -140,13 +140,17 @@ class WindowsSourceTest(ManagedTest):
 
     def test_rejects_changed_language_server(self):
         write_fixture(self.resources, "bin/language_server.exe", b"different language server")
-        with self.assertRaisesRegex(RuntimeError, r"language_server\.exe SHA-256 mismatch"):
+        with self.assertRaisesRegex(RuntimeError, r"language_server\.exe SHA-256 mismatch") as failed:
             identify_verified_source(self.source)
+        self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
+        self.assertIn("不要删除用户数据", str(failed.exception))
 
     def test_rejects_changed_unpacked_tree(self):
         write_fixture(self.resources, self.unpacked_file, b"different unpacked file")
-        with self.assertRaisesRegex(RuntimeError, r"app\.asar\.unpacked SHA-256 tree mismatch"):
+        with self.assertRaisesRegex(RuntimeError, r"app\.asar\.unpacked SHA-256 tree mismatch") as failed:
             identify_verified_source(self.source)
+        self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
+        self.assertIn("不要删除用户数据", str(failed.exception))
 
     def test_rejects_unlisted_executable_script(self):
         write_fixture(self.resources, "bin/extra.PS1", b"unexpected script")

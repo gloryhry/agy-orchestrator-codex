@@ -6,7 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bundle_base import DEFAULT_CHECKSUMS, PROJECT_ROOT, find_asar, verified_electron_archive
+from bundle_base import DEFAULT_CHECKSUMS, PROJECT_ROOT, find_asar, sha256_file, verified_electron_archive
+from bundle_linux_server import BUNDLED_SERVER_NAME, LINUX_X64_SERVER_SHA256
 from installer_node import download, npm_command, npm_path, prepare_node_environment
 
 
@@ -42,28 +43,110 @@ def check_build_tools(source):
             raise RuntimeError("请先安装 Xcode Command Line Tools：在终端运行 xcode-select --install。")
 
 
-def prepare_asar(environment):
-    search_path = environment.get("PATH", "")
+def cached_asar_path(cache_dir):
+    lockfile = PROJECT_ROOT / "package-lock.json"
+    if not lockfile.is_file():
+        return None
+    lock_hash = sha256_file(lockfile)[:16]
+    return Path(cache_dir) / "asar" / lock_hash / "node_modules" / "@electron" / "asar" / "bin" / "asar.mjs"
+
+
+def cached_linux_server(version, cache_dir):
+    expected = LINUX_X64_SERVER_SHA256.get(version)
+    if not expected:
+        return None
+    candidate = Path(cache_dir) / "linux-server" / version / BUNDLED_SERVER_NAME
+    if not candidate.is_file():
+        return None
+    if sha256_file(candidate) == expected:
+        return candidate
     try:
-        find_asar(search_path)
-        return
-    except RuntimeError:
+        candidate.unlink()
+    except OSError:
         pass
+    return None
+
+
+def cache_linux_server(server_path, version, cache_dir):
+    expected = LINUX_X64_SERVER_SHA256.get(version)
+    source = Path(server_path)
+    if not expected or not source.is_file() or sha256_file(source) != expected:
+        return None
+    target_dir = Path(cache_dir) / "linux-server" / version
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / BUNDLED_SERVER_NAME
+    if target.is_file() and sha256_file(target) == expected:
+        return target
+    with tempfile.TemporaryDirectory(prefix=".linux-server-", dir=target_dir) as temporary:
+        staged = Path(temporary) / BUNDLED_SERVER_NAME
+        shutil.copy2(source, staged)
+        if sha256_file(staged) != expected:
+            return None
+        staged.replace(target)
+    return target
+
+
+def prepare_asar(environment, cache_dir=None):
+    search_path = environment.get("PATH", "")
+    if cache_dir is None:
+        try:
+            find_asar(search_path, environment)
+            return
+        except RuntimeError:
+            pass
+        npm = npm_path(search_path)
+        if not npm:
+            raise RuntimeError("找不到 npm，无法安装 AGY Lab 的构建工具。")
+        node = shutil.which("node", path=search_path)
+        print("正在安装本项目的构建工具…", flush=True)
+        try:
+            subprocess.run(
+                [*npm_command(npm, node), "ci", "--include=dev", "--ignore-scripts"],
+                cwd=PROJECT_ROOT,
+                env=environment,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise RuntimeError("安装构建工具失败，请检查网络后重新运行安装器。") from error
+        find_asar(search_path, environment)
+        return
+
+    cached_mjs = cached_asar_path(cache_dir)
+    if cached_mjs is None:
+        prepare_asar(environment, cache_dir=None)
+        return
+    if cached_mjs.is_file():
+        environment["AGY_LAB_ASAR_MJS"] = str(cached_mjs)
+        find_asar(search_path, environment)
+        return
     npm = npm_path(search_path)
     if not npm:
         raise RuntimeError("找不到 npm，无法安装 AGY Lab 的构建工具。")
     node = shutil.which("node", path=search_path)
+    asar_root = cached_mjs.parents[4]
+    asar_root.parent.mkdir(parents=True, exist_ok=True)
     print("正在安装本项目的构建工具…", flush=True)
-    try:
-        subprocess.run(
-            [*npm_command(npm, node), "ci", "--include=dev", "--ignore-scripts"],
-            cwd=PROJECT_ROOT,
-            env=environment,
-            check=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise RuntimeError("安装构建工具失败，请检查网络后重新运行安装器。") from error
-    find_asar(search_path)
+    with tempfile.TemporaryDirectory(prefix=".asar-install-", dir=asar_root.parent) as temporary:
+        stage = Path(temporary) / "work"
+        stage.mkdir()
+        shutil.copy2(PROJECT_ROOT / "package.json", stage / "package.json")
+        shutil.copy2(PROJECT_ROOT / "package-lock.json", stage / "package-lock.json")
+        try:
+            subprocess.run(
+                [*npm_command(npm, node), "ci", "--include=dev", "--ignore-scripts"],
+                cwd=stage,
+                env=environment,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise RuntimeError("安装构建工具失败，请检查网络后重新运行安装器。") from error
+        if not (stage / "node_modules" / "@electron" / "asar" / "bin" / "asar.mjs").is_file():
+            raise RuntimeError("安装构建工具失败：缺少 @electron/asar。")
+        if asar_root.exists():
+            shutil.rmtree(asar_root, ignore_errors=True)
+        stage.rename(asar_root)
+    environment["AGY_LAB_ASAR_MJS"] = str(cached_mjs)
+    find_asar(search_path, environment)
 
 
 def matches_manifest(archive, manifest):
@@ -98,15 +181,19 @@ def prepare_electron(archive_name, cache_dir):
     return archive, checksums
 
 
-def prepare_dependencies(source, cache_dir=DEFAULT_CHECKSUMS.parent):
+def prepare_dependencies(source, cache_dir=DEFAULT_CHECKSUMS.parent, *, persistent_asar=False):
     check_build_tools(source)
     archive_name = archive_for_source(source)
-    try:
-        find_asar()
-        need_npm = False
-    except RuntimeError:
-        need_npm = True
+    if persistent_asar:
+        cached_mjs = cached_asar_path(cache_dir)
+        need_npm = cached_mjs is None or not cached_mjs.is_file()
+    else:
+        try:
+            find_asar()
+            need_npm = False
+        except RuntimeError:
+            need_npm = True
     environment = prepare_node_environment(need_npm, cache_dir)
-    prepare_asar(environment)
+    prepare_asar(environment, cache_dir=cache_dir if persistent_asar else None)
     archive, checksums = prepare_electron(archive_name, cache_dir)
     return archive, checksums, environment

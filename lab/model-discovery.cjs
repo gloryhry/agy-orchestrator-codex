@@ -1,4 +1,5 @@
 'use strict';
+const { proxyFetch } = require('./proxy-transport.cjs');
 
 const { normalizeBaseUrl, clientHeaders } = require('./provider-wire.cjs');
 
@@ -22,7 +23,7 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
   const url = (authType === 'siwc' ? SIWC_RESOURCE_URL : normalizeBaseUrl(baseUrl.trim())) + '/models';
   const headers = { accept: 'application/json', ...clientHeaders({ baseUrl, authType }) };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-  const response = await fetch(url, { headers, signal, redirect: 'error' });
+  const response = await proxyFetch(url, { headers, signal, redirect: 'error' });
   if (authType === 'siwc') {
     const body = await response.json().catch(() => null);
     if (!response.ok) throw formatSiwcError(body, response.status);

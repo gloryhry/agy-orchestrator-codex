@@ -86,7 +86,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      - run: npm ci --include=dev --ignore-scripts
       - name: Linux packaging tools
         run: |
           sudo apt-get update
@@ -203,7 +203,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      - run: npm ci --include=dev --ignore-scripts
       - name: Build verified Windows installers
         run: |
           mkdir -p dist/logs
@@ -292,7 +292,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      - run: npm ci --include=dev --ignore-scripts
       - name: Build verified macOS installers
         run: |
           mkdir -p dist/logs

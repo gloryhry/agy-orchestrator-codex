@@ -6,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from renderer_roles import ROLE_FILTER, patch_source, replace_one
+from renderer_patch import patch_source
+from renderer_roles import ROLE_FILTER, replace_one
 
 
 NATIVE_PICKER = (
@@ -25,7 +26,9 @@ const source={rootProvider:{getState:()=>({userConfig:{userSettings:prefs}})},se
 let prefs={orchestratorModel:525,orchestratorExecutorModel:1202},current=0;
 let catalog=[525,532,1202,1205].map(value=>({value,modelId:String(value)}));
 const roles={orchestrators:['532'],executors:['525']},read=selector=>selector();
-function pref(key){const a=source;switch(key){
+const localPrefs=new Map();
+function pref(key){const a=source,c=localPrefs;switch(key){
+case "contextUsageIndicatorEnabled":return a.rootProvider.getState().userConfig?.userSettings?.contextUsageIndicatorEnabled??c?.get("contextUsageIndicatorEnabled")==="true";
 case "orchestratorModel":return a.rootProvider.getState().userConfig?.userSettings?.orchestratorModel??G.Model.UNSPECIFIED;
 case "orchestratorExecutorModel":return prefs.orchestratorExecutorModel??0;}}
 function choose(option){
@@ -66,6 +69,17 @@ def run_renderer(source, scenario):
 
 
 class RendererRolesTest(unittest.TestCase):
+    def test_context_indicator_defaults_on_and_respects_native_preferences(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
+            const key='contextUsageIndicatorEnabled', readValue=()=>pref(key), values=[readValue()];
+            localPrefs.set(key,'false');values.push(readValue());
+            prefs[key]=true;values.push(readValue());
+            localPrefs.set(key,'true');prefs[key]=false;values.push(readValue());
+            delete prefs[key];values.push(readValue());
+            console.log(JSON.stringify(values));
+        """)
+        self.assertEqual(result, [True, False, True, False, True])
+
     def test_both_roles_offer_the_same_eligible_models(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
             const options = [

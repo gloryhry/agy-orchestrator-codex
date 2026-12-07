@@ -49,19 +49,20 @@ section, form { margin-bottom: 20px; }
 #siwcAccounts:not(:empty) ~ .row.end, #googleAccounts:not(:empty) ~ .row.end { border-top: 1px solid var(--line); }
 .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .end { justify-content: flex-end; }
-#googleImport { border-top: 1px solid var(--line); padding: 12px 14px; }
-#googleImport textarea { display: block; width: 100%; min-height: 60px; margin: 5px 0; padding: 8px; resize: vertical; font: inherit; color: inherit; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
-#googleImport .row { padding: 8px 0 0; min-height: 32px; flex-wrap: wrap; }
-#googleBackupStatus { overflow-wrap: anywhere; }
-#googleBackupRows { display: grid; gap: 6px; margin: 8px 0 0; }
-#googleBackupRows:empty { display: none; }
+.import-panel { border-top: 1px solid var(--line); padding: 12px 14px; }
+.import-panel textarea { display: block; width: 100%; min-height: 60px; margin: 5px 0; padding: 8px; resize: vertical; font: inherit; color: inherit; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+.import-panel .row { padding: 8px 0 0; min-height: 32px; flex-wrap: wrap; }
+#googleBackupStatus, #mcpImportStatus { overflow-wrap: anywhere; }
+.import-rows { display: grid; gap: 6px; margin: 8px 0 0; }
+.import-rows:empty { display: none; }
 .import-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--field); }
 .import-row .grow { font-weight: 500; }
-.import-row .state { margin-left: auto; font-size: 11px; color: var(--muted); text-align: right; }
+.import-row .state { overflow-wrap: anywhere; margin-left: auto; font-size: 11px; color: var(--muted); text-align: right; }
 .import-row.error { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent); }
 .import-row.error .state { color: var(--danger); }
 .import-row.imported { opacity: .65; }
 
+#proxyUrlRow[hidden] { display: none; }
 .field { justify-content: space-between; gap: 16px; }
 .field input { flex: 0 1 300px; }
 .field select { font: inherit; color: inherit; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--field); outline: none; }
@@ -109,7 +110,23 @@ button.danger { color: var(--danger); }
 #list .efforts > div { position: absolute; z-index: 1; top: 26px; left: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 .5px var(--control-line), 0 6px 20px rgba(0, 0, 0, .18); }
 #list .efforts button { justify-self: start; padding: 0; }
 #list:not(:empty) + #empty { display: none; }
-#siwcEmpty[hidden], #googleEmpty[hidden] { display: none; }
+#siwcEmpty[hidden], #googleEmpty[hidden], #siwcQuotaBar[hidden] { display: none; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.section-head h2 { margin-bottom: 0; }
+.section-actions { display: flex; align-items: center; gap: 4px; }
+.plan-tag { display: inline-block; font-size: 10px; font-weight: 500; padding: 1px 6px; margin-left: 6px; border-radius: 999px; background: var(--field); color: var(--muted); vertical-align: middle; }
+.quota-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.quota-pill { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px 4px; border-radius: 6px; font-size: 11px; background: var(--field); color: var(--text); }
+.quota-pill-lbl { color: var(--muted); font-size: 10px; }
+.quota-pill-reset { color: var(--muted); font-size: 10px; }
+.quota-pill-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: #34c759; }
+.quota-pill[data-tone="warning"] .quota-pill-bar { background: #ff9f0a; }
+.quota-pill[data-tone="critical"] .quota-pill-bar { background: var(--danger); }
+.quota-pill[data-tone="critical"] { color: var(--danger); }
+.quota-local { font-size: 11px; color: var(--muted); }
+.quota-limit { font-size: 11px; font-weight: 500; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.quota-option { min-height: 36px; border-top: 1px solid var(--line); font-size: 12px; }
+.quota-note { font-size: 11px; white-space: nowrap; }
 
 .check { display: flex; align-items: center; gap: 8px; cursor: default; }
 .check input { margin: 0; accent-color: var(--accent); }

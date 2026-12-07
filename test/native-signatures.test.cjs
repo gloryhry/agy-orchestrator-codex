@@ -8,6 +8,7 @@ const test = require('node:test');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { requestFor } = require('../lab/responses.cjs');
 const { withCliLock } = require('../lab/cli-lock.cjs');
+const { CliSignatures } = require('../lab/cli-signatures.cjs');
 
 const scope = { connectionId: 'fixture-connection', sessionId: 'original-session' };
 const connection = { model: 'gpt-6.2-sol', authType: 'siwc' };
@@ -113,7 +114,7 @@ test('Google-mode CLI shares migrated and newer signatures while rejecting ambig
     await store.track(context, contents);
     return requestFor(connection, { contents }).input;
   };
-  const open = () => new SignatureStore(file, { withLock: withCliLock });
+  const open = () => new SignatureStore(file, { cliStore: new CliSignatures(file, withCliLock) });
   const left = open();
   const right = open();
   assert.deepEqual(await Promise.all([input(left, history), input(right, history)]), [originalInput, originalInput]);
@@ -145,8 +146,9 @@ for (const mode of ['google', 'local']) {
   test(`CLI ${mode} preserves the first tool-state prefix after unrelated conversations and restart`, async context => {
     const file = signatureFile(context);
     const local = mode === 'local';
-    const options = local ? { cliDirectory: file + '.references' } : { withLock: withCliLock };
-    const open = () => new SignatureStore(local ? undefined : file, options);
+    const open = () => (local
+      ? new SignatureStore(undefined, { cliDirectory: file + '.references' })
+      : new SignatureStore(file, { cliStore: new CliSignatures(file, withCliLock) }));
     const earlier = open();
     const signatureScope = { ...scope, cliReferences: local };
     const history = [user];

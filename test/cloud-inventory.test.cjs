@@ -2,8 +2,16 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PassThrough } = require('node:stream');
+const { text } = require('node:stream/consumers');
 const zlib = require('node:zlib');
 const { Inventory } = require('../lab/cloud-inventory.cjs');
+const { variantsFor } = require('../lab/native-models.cjs');
+const { createNativeRoute } = require('../lab/native-route.cjs');
+const { SignatureStore } = require('../lab/native-signatures.cjs');
 
 const json = { 'content-type': 'application/json' };
 
@@ -116,12 +124,14 @@ test('outlines a history without its text or arguments', () => {
   assert.doesNotMatch(JSON.stringify(row), /secret/);
 });
 
-test('logs every external call and describes each prefix variant once', t => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
+function temporaryDirectory(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-inventory-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('logs every external call and describes each prefix variant once', t => {
+  const dir = temporaryDirectory(t);
   const calls = path.join(dir, 'external-calls.jsonl');
   fs.writeFileSync(calls, 'stale run\n');
   const inventory = new Inventory(path.join(dir, 'cloud-request-inventory.json'));
@@ -140,6 +150,51 @@ test('logs every external call and describes each prefix variant once', t => {
   assert.equal(lines.at(-1).model, 'agy-ext-test');
   assert.equal(inventory.snapshot()[0].recentCalls.length, 200);
   clearTimeout(inventory.timer);
+});
+
+test('persists a subscription transport failure followed by a successful retry', async t => {
+  const dir = temporaryDirectory(t);
+  const inventoryFile = path.join(dir, 'cloud-request-inventory.json');
+  const connection = { id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'gpt-5.4', authType: 'siwc' };
+  const [variant] = variantsFor(connection);
+  const failure = { stage: 'awaiting_headers', elapsedMs: 0, code: 'ECONNRESET', syscall: 'read', retry: 'read_reset' };
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection, signatures: new SignatureStore(),
+    async generate({ onPost, onTransportFailure, onUsage, onChunk }) {
+      onPost();
+      onTransportFailure({ ...failure, address: 'private-address', message: 'private-error-details' });
+      onPost();
+      onUsage({ promptTokenCount: 100, cachedContentTokenCount: 80 });
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'private-reply' }] } }] });
+    },
+  });
+  const response = new PassThrough();
+  response.writeHead = status => {
+    response.statusCode = status;
+    response.headersSent = true;
+  };
+  const reply = text(response);
+  const model = variant.id;
+  const result = await route.handle({ model, request: {
+    contents: [{ role: 'user', parts: [{ text: 'private-prompt' }] }],
+  } }, response);
+  assert.match(await reply, /private-reply/);
+  const url = '/agy-lab-external/v1internal:streamGenerateContent';
+  const inventory = new Inventory(inventoryFile);
+  inventory.externalCall(url, { ...result, model });
+  inventory.record({ method: 'POST', url, model, status: response.statusCode });
+  inventory.close();
+
+  const summary = fs.readFileSync(inventoryFile, 'utf8');
+  const log = fs.readFileSync(path.join(dir, 'external-calls.jsonl'), 'utf8');
+  const [row] = JSON.parse(summary).requests;
+  const [call] = row.recentCalls;
+  assert.deepEqual(row.statuses, { 200: 1 });
+  assert.deepEqual([call.generations, call.postAttempts, call.usageReports, call.promptTokens], [1, 2, 1, 100]);
+  assert.deepEqual(call.transportFailures, [{ attempt: 1, ...failure }]);
+  assert.ok(Number.isInteger(call.durationMs) && call.durationMs >= 0);
+  assert.deepEqual(JSON.parse(log.trim().split('\n').at(-1)), { path: row.path, ...call });
+  assert.doesNotMatch(summary + log, /private-/);
 });
 
 test('experiment responses keep Orchestrator and routing diagnostics without extra fields', () => {

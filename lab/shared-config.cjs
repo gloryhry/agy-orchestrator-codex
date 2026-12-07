@@ -1,8 +1,8 @@
 'use strict';
 
 // Global rules and Skills carry no account state, so the Lab links them to the original app's
-// copies: edits on either side show up in both. Everything else in the gemini directory
-// (conversations, plugins, config.json, MCP config) stays Lab-only. When the original app has no
+// copies: edits on either side show up in both. History and global MCP have separate opt-in
+// sync settings; plugins and config.json stay Lab-only. When the original app has no
 // copy yet, the Lab seeds it (moving its own copy there, or creating an empty Skills directory),
 // otherwise the two sides would stay apart until the original app happened to create one.
 const fs = require('node:fs');

@@ -189,6 +189,12 @@ test('Google mode hands the official CLI an isolated sign-in and a local split p
   const data = path.join(home, 'data');
   fs.mkdirSync(path.join(product, 'bin'), { recursive: true });
   const report = path.join(home, 'report.json');
+  const overrides = {
+    GEMINI_API_KEY: 'should-not-pass', AGY_ADC_AUTH: '1', USE_AICODE: '1',
+    AICODE_ENDPOINT_URL: 'https://aicode.invalid', AGY_USE_BAIC_FETCH_CONFIG: '1',
+    AGY_ENABLE_SHARED_SERVER: '1', AGY_CDE_SEAMLESS_AUTH: '1',
+  };
+  const strippedKeys = [...Object.keys(overrides), 'TEST_PROVIDER_KEY'];
   // Stands in for the official CLI: records what it was given and calls one Lab model.
   fs.writeFileSync(path.join(product, 'bin', 'agy'), `#!${process.execPath}
 const fs = require('node:fs');
@@ -196,7 +202,7 @@ const body = { model: 'agy-ext-work', project: 'fixture', request: { contents: [
 fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 }).then(reply => reply.text()).then(text => {
-  const keys = ['CLOUD_CODE_URL', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE', 'GEMINI_API_KEY', 'AGY_ADC_AUTH', 'TEST_PROVIDER_KEY'];
+  const keys = ['CLOUD_CODE_URL', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE', ...${JSON.stringify(strippedKeys)}];
   fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({
     args: process.argv.slice(2), env: Object.fromEntries(keys.map(key => [key, process.env[key]])), text,
   }));
@@ -219,7 +225,7 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   fs.writeFileSync(path.join(data, 'connections.json'), JSON.stringify([{ id: 'work', model: 'fixture',
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKeyEnv: 'TEST_PROVIDER_KEY' }]));
   const env = { HOME: home, AGY_LAB_CLI_HOME: data, PATH: process.env.PATH, TEST_PROVIDER_KEY: 'local-only-test',
-    GEMINI_API_KEY: 'should-not-pass', AGY_ADC_AUTH: '1' };
+    ...overrides };
   const launcher = path.resolve(__dirname, '../lab/cli-launcher.cjs');
   const runner = path.join(home, 'run.cjs');
   fs.writeFileSync(runner, `require(${JSON.stringify(launcher)}).main(process.argv.slice(2), ${JSON.stringify(product)})` +
@@ -230,7 +236,7 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   const { args, env: seen, text } = JSON.parse(fs.readFileSync(report, 'utf8'));
   assert.match(seen.CLOUD_CODE_URL, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(seen.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
-  for (const key of ['GEMINI_API_KEY', 'AGY_ADC_AUTH', 'TEST_PROVIDER_KEY']) assert.equal(seen[key], undefined);
+  for (const key of strippedKeys) assert.equal(seen[key], undefined, key);
   assert.deepEqual(args.slice(-4), ['--model', 'agy-ext-work', '-p', 'hello']);
   assert.ok(!args.includes('--settings'));
   assert.match(text, /SPLIT_OK/);

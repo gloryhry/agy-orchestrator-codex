@@ -29,14 +29,16 @@ test('forwardEnv appends without clobbering or duplicating entries', () => {
   assert.equal(lowercase.WSLENV, undefined);
 });
 
-test('passes the NAT model credential only in the WSL language server environment', () => {
-  const original = { WslEnv: 'ONE/p:Http_Proxy/wp:TWO/u', Http_Proxy: 'http://previous.internal' };
+test('forwardEnv leaves the existing WSL proxy configuration intact', () => {
+  const original = {
+    WslEnv: 'ONE/p:Http_Proxy/wp:TWO/u',
+    Http_Proxy: 'http://windows-proxy.test:3128',
+    http_proxy: 'http://linux-proxy.test:3128',
+  };
   const env = { ...original };
-  const temporaryProxy = 'http://lab:fixture@127.0.0.1:42001';
-  forwardEnv(env, temporaryProxy);
-  forwardEnv(env, temporaryProxy);
-  assert.deepEqual(env, { HTTP_PROXY: temporaryProxy, WslEnv: `ONE/p:TWO/u:${forwarded}:HTTP_PROXY/u` });
-  assert.equal(original.Http_Proxy, 'http://previous.internal');
+  forwardEnv(env);
+  forwardEnv(env);
+  assert.deepEqual(env, { ...original, WslEnv: `${original.WslEnv}:${forwarded}` });
 });
 
 test('proxyReachable is true when the command reaches the probe', async () => {

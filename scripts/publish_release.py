@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from release_common import EDITIONS, PACKAGES, PROJECT_ROOT, package_filename, parse_version, sha256_file
-from release_inputs import ADDON_PATCH, validate_addon_revisions
+from release_inputs import ADDON_PATCH, load_manifest, validate_addon_revisions
 
 
 def platform_asset_names(version, target):
@@ -44,7 +44,7 @@ def assemble(directory, version, tag, commit, platform=None):
     if platform is not None and platform not in PACKAGES:
         raise ValueError(f"Unsupported release platform: {platform}")
     directory = Path(directory).resolve(strict=True)
-    manifest = json.loads((PROJECT_ROOT / "scripts/release-inputs.json").read_text(encoding="utf-8"))
+    manifest = load_manifest()
     targets = (platform,) if platform is not None else tuple(PACKAGES)
     records, packages = [], []
     addons = None
@@ -305,7 +305,7 @@ def publish(directory, version, tag, commit, github, platform=None, *,
     paths = assemble(directory, values["version"], tag, commit, platform=platform)
     if github.tag_commit(tag) != commit:
         raise RuntimeError("Remote tag moved or does not point to the built commit")
-    manifest = json.loads((PROJECT_ROOT / "scripts/release-inputs.json").read_text(encoding="utf-8"))
+    manifest = load_manifest()
     if platform is None:
         remote = github.release(tag)
         if remote and not remote["draft"]:

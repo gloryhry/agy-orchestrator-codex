@@ -51,6 +51,14 @@ class CliInstallTest(unittest.TestCase):
         self.assertEqual((self.cli_dir / "bin" / "agy").read_bytes(), original)
         self.assertEqual(self.source.read_bytes(), original)
 
+    def test_records_the_source_version_on_install_and_update(self):
+        for version in ("1.5.16", "1.5.25"):
+            with self.subTest(version=version):
+                self.write_source(version)
+                self.install()
+                metadata = json.loads((self.cli_dir / "install.json").read_text())
+                self.assertEqual(metadata["version"], version)
+
     def test_updates_managed_files_and_keeps_other_cli_data(self):
         self.install()
         session = self.cli_dir / "session"
@@ -70,7 +78,7 @@ class CliInstallTest(unittest.TestCase):
         self.assertFalse(self.cli_dir.exists())
         entry.unlink()
         self.write_source("1.6.0")
-        with self.assertRaisesRegex(RuntimeError, "目前支持 agy 1.5.16"):
+        with self.assertRaisesRegex(RuntimeError, "目前支持 agy 1.5.16 / 1.5.25"):
             self.install()
         self.assertFalse(self.cli_dir.exists())
 
@@ -132,19 +140,26 @@ class PortableGoogleLoginTest(unittest.TestCase):
             self.assertFalse(output.exists())
 
     def test_official_x64_fixtures_build_platform_entries_with_google_mode(self):
-        fixtures = install_cli.PROJECT_ROOT / "build/source/agy-cli-1.5.16"
-        sources = [(fixtures / "windows_amd64/agy.exe", "agy-lab.cmd"), (fixtures / "linux_amd64/agy", "agy-lab")]
-        available = [(source, entry) for source, entry in sources if source.is_file()]
+        fixtures = install_cli.PROJECT_ROOT / "build/source"
+        sources = [
+            (version, fixtures / f"agy-cli-{version}" / relative, entry)
+            for version in ("1.5.16", "1.5.25")
+            for relative, entry in [("windows_amd64/agy.exe", "agy-lab.cmd"), ("linux_amd64/agy", "agy-lab")]
+        ]
+        available = [(version, source, entry) for version, source, entry in sources if source.is_file()]
         if not available:
             self.skipTest("official x64 CLI fixtures not installed")
         node = Path(shutil.which("node"))
-        for source, entry in available:
-            with self.subTest(platform=source.parent.name), tempfile.TemporaryDirectory() as temp:
+        for version, source, entry in available:
+            with self.subTest(version=version, platform=source.parent.name), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 output = root / "portable"
                 command = install_cli.install(source, output, root / "bin", node, portable=True)
                 self.assertEqual(command.name, entry)
                 self.assertTrue((output / "bin" / source.name).is_file())
+                metadata = json.loads((output / "install.json").read_text())
+                self.assertEqual(metadata["version"], version)
+                self.assertIs(metadata["googleLogin"], True)
                 env = {**os.environ, "AGY_LAB_CLI_HOME": str(root / "profile")}
                 result = subprocess.run([node, output / "cli-launcher.cjs", "mode", "google"],
                                         env=env, capture_output=True, encoding="utf-8", check=True)
