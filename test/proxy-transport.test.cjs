@@ -330,12 +330,42 @@ test('successful TLS tunnel handoff releases temporary error listeners before re
         await nextTurn();
         const socket = used.at(-1);
         assert.equal(socket.listenerCount('error'), 1, 'only the Agent idle-socket error listener remains');
+        assert.equal(
+          socket.listeners('newListener').some(fn => fn.name === 'onNewListener'),
+          false,
+          'no handoff hook remains',
+        );
         assert.ok(Object.values(agent.freeSockets).some(sockets => sockets.includes(socket)));
       }
       assert.equal(used[0], used[1]);
       assert.deepEqual(proxy.authorities, [origin.authority]);
     });
   }
+});
+
+test('a deferred socket owner takes over error handling without a gap or leftover guard', TIME_LIMIT, async t => {
+  const proxy = await listening(t, net.createServer(socket => socket.resume()));
+  const agent = createTunnelAgent({ type: 'http', host: LOOPBACK, port: proxy.port }, 'http:', { forward: true });
+  t.after(() => agent.destroy());
+  const socket = await new Promise((resolve, reject) => {
+    agent.createConnection({ hostname: 'origin.invalid', port: 80 }, (error, socket) => {
+      if (error) { reject(error); return; }
+      t.after(() => socket.destroy());
+      try {
+        assert.equal(socket.listenerCount('error'), 1, 'guard covers the synchronous handoff');
+      } catch (error) { reject(error); return; }
+      process.nextTick(() => {
+        try {
+          assert.equal(socket.listenerCount('error'), 1, 'guard stays until the deferred owner attaches');
+          socket.on('error', reject);
+          resolve(socket);
+        } catch (error) { reject(error); }
+      });
+    });
+  });
+  await nextTurn();
+  assert.equal(socket.listenerCount('error'), 1, 'only the deferred owner remains');
+  assert.equal(socket.listenerCount('newListener'), 0, 'the handoff hook is released too');
 });
 
 function onSocketBytes(socket, size, receive) {

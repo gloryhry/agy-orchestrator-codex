@@ -45,6 +45,7 @@ function guardSocket(socket) {
   let active = true;
   let error = null;
   let waitReject = null;
+  let releaseCleanup = null;
 
   function onError(err) {
     if (!error) error = err;
@@ -52,6 +53,15 @@ function guardSocket(socket) {
       const reject = waitReject;
       waitReject = null;
       reject(err);
+    }
+  }
+
+  function detachIfHandedOff() {
+    if (active && !socket.destroyed && socket.listenerCount('error') > 1) {
+      active = false;
+      releaseCleanup?.();
+      releaseCleanup = null;
+      socket.off('error', onError);
     }
   }
 
@@ -73,15 +83,29 @@ function guardSocket(socket) {
       // Keep listening for trailing errors, including TLSSocket.onConnectEnd's ECONNRESET.
       waitReject = null;
       active = false;
+      releaseCleanup?.();
+      releaseCleanup = null;
       socket.destroy();
     },
     release() {
-      // The receiving Agent must install its error listener before this guard is removed.
+      // Node 22's ClientRequest.onSocket installs its error listener on nextTick,
+      // so keep guarding until the receiving owner attaches one.
       waitReject = null;
-      if (active && !socket.destroyed && socket.listenerCount('error') > 1) {
-        active = false;
-        socket.off('error', onError);
+      detachIfHandedOff();
+      if (!active || socket.destroyed || releaseCleanup) return;
+      function onNewListener(event) {
+        if (event === 'error') queueMicrotask(detachIfHandedOff);
       }
+      function onClose() {
+        releaseCleanup?.();
+        releaseCleanup = null;
+      }
+      releaseCleanup = () => {
+        socket.off('newListener', onNewListener);
+        socket.off('close', onClose);
+      };
+      socket.on('newListener', onNewListener);
+      socket.once('close', onClose);
     },
   };
 }
