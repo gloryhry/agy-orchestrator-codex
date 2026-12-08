@@ -111,7 +111,7 @@ In **Orchestrator Settings**, you can choose any native chat model available to 
 
 Orchestrator saves role selections as numbers. Lab keeps numbers assigned to disabled model variants and avoids numbers it has seen in the official catalogue. If the range 1200–1650 is exhausted, new variants are marked as omitted. If you removed connections, hid reasoning levels, or changed speed options in an older build, check both saved roles after upgrading.
 
-A planner picked by name stays with that conversation when you reopen it or restart Lab. The executor follows **Orchestrator Settings**, which also supplies the planner for new conversations. Choosing **Default** in the conversation menu uses the official defaults for both roles. If settings are still loading or a selected model is unavailable, Lab shows a message and holds the send.
+In the model picker's **Orchestrator** menu, you can pick both the planner (**Orchestrator Model**) and the executor (**Executor Model**) for the current conversation; in custom mode, the composer button and menu row display both as `Planner / Executor` (truncated when long, hover for full names). Any role you pick stays with that conversation when you reopen it or restart Lab, while unpicked roles and new conversations follow **Orchestrator Settings**. Choosing **Default (Gemini Pro)** in the menu uses the official defaults for both roles. If settings are still loading or a selected model is unavailable, Lab shows a message and holds the send.
 
 ### Request Routing and Diagnostics
 

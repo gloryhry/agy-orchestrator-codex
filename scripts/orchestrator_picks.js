@@ -1,3 +1,100 @@
+function agyLabParsePick(value) {
+    if (value === 'default') return {isDefault: true, planner: 0, executor: 0};
+    if (typeof value === 'number') {
+        return {isDefault: false, planner: Number.isInteger(value) && value > 0 ? value : 0, executor: 0};
+    }
+    if (typeof value === 'string') {
+        const match = /^(\d+):(\d+)$/.exec(value);
+        if (match) {
+            const planner = Number(match[1]);
+            const executor = Number(match[2]);
+            if (Number.isSafeInteger(planner) && Number.isSafeInteger(executor)) {
+                return {isDefault: false, planner, executor};
+            }
+        }
+    }
+    return {isDefault: false, planner: 0, executor: 0};
+}
+
+function agyLabEncodePick(planner, executor) {
+    const p = Number.isInteger(planner) && planner > 0 ? planner : 0;
+    const e = Number.isInteger(executor) && executor > 0 ? executor : 0;
+    return e ? `${p}:${e}` : p;
+}
+
+function agyLabPickRole(current, role, model) {
+    const picked = agyLabParsePick(current);
+    return role === 'executor'
+        ? agyLabEncodePick(picked.planner, model)
+        : agyLabEncodePick(model, picked.executor);
+}
+
+function agyLabOrchestratorLabel(plannerLabel, executorLabel) {
+    if (plannerLabel && executorLabel) return `${plannerLabel} / ${executorLabel}`;
+    return plannerLabel || executorLabel || '';
+}
+
+function agyLabFormatOption(options, value, fallback, format, index, hideEffort) {
+    if (value < 0) return 'Unavailable';
+    const option = options.find(item => item.value === value) ?? fallback;
+    return option ? format(option, index, hideEffort) : '';
+}
+
+function agyLabRenderRoleMenu(props) {
+    const {
+        React, Sub, Trigger, Popup, Item, Sep, Picker,
+        closeMenu, track, rows, index, selected, defaultModelOption, onPick,
+        defaultOption, collisionBoundary, hideThinkingEffort, veKey, roles,
+    } = props;
+    const roleRow = (testId, title, summary, subProps) => React.createElement(
+        Sub, {title},
+        React.createElement(
+            Trigger, {'data-testid': testId, disabled: subProps.rows.length === 0},
+            React.createElement('span', {className: 'shrink-0 text-sm text-left'}, title),
+            summary && React.createElement('span', {
+                'data-testid': roles.isDefault || summary === 'Unavailable'
+                    ? void 0
+                    : 'model-selector-orchestrator-model',
+                className: 'min-w-0 truncate opacity-70 text-sm',
+            }, summary),
+        ),
+        React.createElement(
+            Popup, {side: 'right', align: 'start', collisionBoundary, className: 'min-w-56'},
+            React.createElement(Picker, {
+                ...subProps,
+                submenuCollisionBoundary: collisionBoundary,
+                hideThinkingEffort,
+                veKey,
+            }),
+        ),
+    );
+    return React.createElement(
+        React.Fragment, null,
+        defaultOption && React.createElement(
+            React.Fragment, null,
+            React.createElement(
+                Item, {
+                    'data-testid': 'orchestrator-picker-default',
+                    selected: defaultOption.selected,
+                    onClick: event => {
+                        track?.('default', event.currentTarget);
+                        defaultOption.onPick();
+                        closeMenu();
+                    },
+                },
+                React.createElement('span', {className: 'truncate'}, 'Default (Gemini Pro)'),
+            ),
+            React.createElement(Sep, null),
+        ),
+        roleRow('orchestrator-picker-planner-role', 'Orchestrator Model', roles.plannerSummary, {
+            rows, index, selected, defaultModelOption, onPick,
+        }),
+        roles.executor && roleRow(
+            'orchestrator-picker-executor-role', 'Executor Model', roles.executorSummary, roles.executor,
+        ),
+    );
+}
+
 async function agyLabRestorePicks(store, pick, storage) {
     const legacyKey = 'agy-lab.orchestratorPicks';
     const prefix = 'agy-lab.orchestratorPick.';

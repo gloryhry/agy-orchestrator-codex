@@ -5,7 +5,11 @@ const {test} = require('node:test');
 const {compileFunction} = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../scripts/orchestrator_picks.js'), 'utf8');
-const load = compileFunction(`${source}\nreturn agyLabRestorePicks;`, ['console']);
+const loadHelpers = compileFunction(
+    `${source}\nreturn {agyLabParsePick, agyLabEncodePick, agyLabPickRole, agyLabOrchestratorLabel, agyLabFormatOption, agyLabRenderRoleMenu, agyLabRestorePicks};`,
+    ['console'],
+);
+const load = report => loadHelpers(report).agyLabRestorePicks;
 
 // The host storage applies incoming patches in order and broadcasts each commit.
 function nativeStorage(initial = {}) {
@@ -125,4 +129,142 @@ test('reports a failed write and keeps the selection in the current window', asy
     window.choose('a', 525);
     assert.equal((await reported.promise)[1], failure);
     assert.equal(window.picks().a, 525);
+});
+
+test('parses, encodes, and updates planner and executor picks independently', () => {
+    const {agyLabParsePick, agyLabEncodePick, agyLabPickRole, agyLabOrchestratorLabel, agyLabFormatOption} = loadHelpers(console);
+
+    assert.deepEqual(agyLabParsePick(undefined), {isDefault: false, planner: 0, executor: 0});
+    assert.deepEqual(agyLabParsePick(0), {isDefault: false, planner: 0, executor: 0});
+    assert.deepEqual(agyLabParsePick('default'), {isDefault: true, planner: 0, executor: 0});
+    assert.deepEqual(agyLabParsePick(525), {isDefault: false, planner: 525, executor: 0});
+    assert.deepEqual(agyLabParsePick('0:1202'), {isDefault: false, planner: 0, executor: 1202});
+    assert.deepEqual(agyLabParsePick('525:1202'), {isDefault: false, planner: 525, executor: 1202});
+    assert.deepEqual(agyLabParsePick('bad'), {isDefault: false, planner: 0, executor: 0});
+
+    assert.equal(agyLabEncodePick(0, 0), 0);
+    assert.equal(agyLabEncodePick(525, 0), 525);
+    assert.equal(agyLabEncodePick(0, 1202), '0:1202');
+    assert.equal(agyLabEncodePick(525, 1202), '525:1202');
+
+    assert.equal(agyLabPickRole(0, 'planner', 525), 525);
+    assert.equal(agyLabPickRole(0, 'executor', 1202), '0:1202');
+    assert.equal(agyLabPickRole(525, 'executor', 1202), '525:1202');
+    assert.equal(agyLabPickRole('525:1202', 'planner', 532), '532:1202');
+    assert.equal(agyLabPickRole('525:1202', 'executor', 1205), '525:1205');
+    assert.equal(agyLabPickRole('default', 'executor', 1202), '0:1202');
+    assert.equal(agyLabPickRole('default', 'planner', 532), 532);
+
+    assert.equal(agyLabOrchestratorLabel('Gemini 4 Neon XHigh', 'GPT-5.4 High'), 'Gemini 4 Neon XHigh / GPT-5.4 High');
+    assert.equal(agyLabOrchestratorLabel('Gemini 4 Neon XHigh', ''), 'Gemini 4 Neon XHigh');
+    assert.equal(agyLabOrchestratorLabel('', 'GPT-5.4 High'), 'GPT-5.4 High');
+    assert.equal(agyLabOrchestratorLabel('', ''), '');
+
+    const options = [{value: 525, label: 'Neon'}, {value: 1202, label: 'GPT-5.4'}];
+    assert.equal(agyLabFormatOption(options, 1202, options[0], opt => opt.label), 'GPT-5.4');
+    assert.equal(agyLabFormatOption(options, 9999, options[0], opt => opt.label), 'Neon');
+    assert.equal(agyLabFormatOption(options, -1, options[0], opt => opt.label), 'Unavailable');
+    assert.equal(agyLabFormatOption(options, 9999, undefined, opt => opt.label), '');
+});
+
+test('persists and syncs per-conversation executor and dual-role picks across windows', async () => {
+    const storage = nativeStorage();
+    const [first, second] = await Promise.all([openWindow(storage), openWindow(storage)]);
+    first.choose('exec-only', '0:1202');
+    second.choose('both', '525:1205');
+    first.choose('both', '532:1205');
+    await storage.settle();
+    const expected = {'exec-only': '0:1202', both: '532:1205'};
+    assert.deepEqual(first.picks(), expected);
+    assert.deepEqual(second.picks(), expected);
+    assert.deepEqual((await openWindow(storage)).picks(), expected);
+});
+
+test('renders symmetric planner and executor submenus with default option and translation guards', () => {
+    const {agyLabRenderRoleMenu} = loadHelpers(console);
+    const React = {
+        Fragment: 'Fragment',
+        createElement: (type, props, ...children) => ({type, props, children}),
+    };
+    const tracked = [];
+    let closed = 0;
+    let defaultPicked = 0;
+    const onPlanPick = () => {};
+    const onExecPick = () => {};
+    const tree = agyLabRenderRoleMenu({
+        React,
+        Sub: 'Sub',
+        Trigger: 'Trigger',
+        Popup: 'Popup',
+        Item: 'Item',
+        Sep: 'Sep',
+        Picker: 'Picker',
+        closeMenu: () => { closed += 1; },
+        track: (kind, target) => tracked.push([kind, target]),
+        rows: ['p-row'],
+        index: 'p-idx',
+        selected: {value: 525},
+        defaultModelOption: {value: 532},
+        onPick: onPlanPick,
+        defaultOption: {selected: false, onPick: () => { defaultPicked += 1; }},
+        collisionBoundary: 'viewport',
+        hideThinkingEffort: false,
+        veKey: 'v211',
+        roles: {
+            isDefault: false,
+            plannerSummary: 'Neon XHigh',
+            executorSummary: 'GPT-5.4 High',
+            executor: {
+                rows: ['e-row'],
+                index: 'e-idx',
+                selected: {value: 1202},
+                defaultModelOption: {value: 525},
+                onPick: onExecPick,
+            },
+        },
+    });
+    assert.equal(tree.type, 'Fragment');
+    const [defaultBlock, plannerSub, executorSub] = tree.children;
+    const defaultItem = defaultBlock.children[0];
+    assert.equal(defaultItem.props['data-testid'], 'orchestrator-picker-default');
+    defaultItem.props.onClick({currentTarget: 'btn'});
+    assert.deepEqual(tracked, [['default', 'btn']]);
+    assert.equal(defaultPicked, 1);
+    assert.equal(closed, 1);
+
+    assert.equal(plannerSub.props.title, 'Orchestrator Model');
+    assert.equal(plannerSub.children[0].props['data-testid'], 'orchestrator-picker-planner-role');
+    assert.equal(plannerSub.children[0].children[1].props['data-testid'], 'model-selector-orchestrator-model');
+    assert.equal(plannerSub.children[0].children[1].children[0], 'Neon XHigh');
+    assert.equal(plannerSub.children[1].children[0].props.onPick, onPlanPick);
+
+    assert.equal(executorSub.props.title, 'Executor Model');
+    assert.equal(executorSub.children[0].props['data-testid'], 'orchestrator-picker-executor-role');
+    assert.equal(executorSub.children[0].children[1].props['data-testid'], 'model-selector-orchestrator-model');
+    assert.equal(executorSub.children[0].children[1].children[0], 'GPT-5.4 High');
+    assert.equal(executorSub.children[1].children[0].props.onPick, onExecPick);
+
+    const defaultTree = agyLabRenderRoleMenu({
+        React,
+        Sub: 'Sub',
+        Trigger: 'Trigger',
+        Popup: 'Popup',
+        Item: 'Item',
+        Sep: 'Sep',
+        Picker: 'Picker',
+        closeMenu: () => {},
+        track: () => {},
+        rows: ['p-row'],
+        index: 'p-idx',
+        selected: undefined,
+        defaultModelOption: {value: 532},
+        onPick: onPlanPick,
+        defaultOption: {selected: true, onPick: () => {}},
+        collisionBoundary: 'viewport',
+        hideThinkingEffort: false,
+        veKey: 'v211',
+        roles: {isDefault: true, plannerSummary: 'Default', executorSummary: 'Default', executor: undefined},
+    });
+    assert.equal(defaultTree.children[1].children[0].children[1].props['data-testid'], undefined);
+    assert.equal(defaultTree.children[2], undefined);
 });

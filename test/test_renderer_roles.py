@@ -20,25 +20,67 @@ NATIVE_PICKER = (
 # The relevant host contracts, with React hooks evaluated synchronously and the
 # coordinator's server-managed default represented by an absent request override.
 NATIVE_REQUEST = """
-const G={Model:{UNSPECIFIED:0}}, F={useMemo:fn=>fn()}, K={}, ic=(_,value)=>value;
-const actions={orchestratorModelPicked:payload=>payload}, pick=actions.orchestratorModelPicked;
+const G={Model:{UNSPECIFIED:0,PLACEHOLDER_M7:7}},K={},ic=(_,value)=>value;
+const F={
+    Fragment:"Fragment",
+    useMemo:fn=>fn(),
+    useContext:ctx=>ctx,
+    useId:()=>"id",
+    useRef:v=>({current:v}),
+    useCallback:fn=>fn,
+    createElement:(type,props,...children)=>({type,props:props??{},children}),
+};
+const actions={orchestratorModelPicked:payload=>payload},pick=actions.orchestratorModelPicked;
 const source={rootProvider:{getState:()=>({userConfig:{userSettings:prefs}})},serverUserConfigReceived:true};
-let prefs={orchestratorModel:525,orchestratorExecutorModel:1202},current=0;
-let catalog=[525,532,1202,1205].map(value=>({value,modelId:String(value)}));
+let prefs={orchestratorModel:525,orchestratorExecutorModel:1202},current=0,selectedModelId="coordinator";
+let catalog=[525,532,1202,1205].map(value=>({value,modelId:String(value),label:`Model ${value}`}));
 const roles={orchestrators:['532'],executors:['525']},read=selector=>selector();
-const localPrefs=new Map();
-function pref(key){const a=source,c=localPrefs;switch(key){
+const localPrefs=new Map(),emptyMap=new Map(),emptyArr=[];
+function pref(key,enabled=true){const a=source,c=localPrefs;if(!enabled&&key.startsWith("orchestrator"))return;switch(key){
 case "contextUsageIndicatorEnabled":return a.rootProvider.getState().userConfig?.userSettings?.contextUsageIndicatorEnabled??c?.get("contextUsageIndicatorEnabled")==="true";
 case "orchestratorModel":return a.rootProvider.getState().userConfig?.userSettings?.orchestratorModel??G.Model.UNSPECIFIED;
 case "orchestratorExecutorModel":return prefs.orchestratorExecutorModel??0;}}
-function choose(option){
-    let x=!!(prefs.orchestratorModel||prefs.orchestratorExecutorModel),v=true,ea={value:prefs.orchestratorModel};
-    let A=model=>current=model,b=()=>{},t,L,label=v?"planner":"The Orchestrator's own planner";L=()=>{A(x?"default":G.Model.UNSPECIFIED);b(t)};
-    let row={onPick:ha=>{ha=ha.value;A((v?x&&ha===ea?.value:ha===ea?.value)?G.Model.UNSPECIFIED:ha);b(t)},submenuCollisionBoundary:"viewport"};
-    if(option==='default')L();else row.onPick({value:option});
-}
-const selected=()=>({modelId:"coordinator"}),host=()=>({settings:{isVisible:()=>true}});
+const selected=()=>({modelId:selectedModelId,value:900,label:"Orchestrator"}),host=()=>({settings:{isVisible:()=>true}});
 const eligible=(id,options)=>options.some(option=>option.value===id)?id:0;
+const isCoord=id=>id==="coordinator",isOrch=opt=>opt?.modelId==="coordinator";
+const pickDef=(opts,role)=>opts.find(o=>o.value===(role==="orchestrator"?532:525))??opts[0];
+const buildIdx=opts=>new Map(opts.map(o=>[o.value,o]));
+const fmtOpt=opt=>opt.label;
+const buildRows=opts=>opts.map(option=>({kind:"model",option}));
+const closeMenuHook=()=>()=>{},Sub="Sub",Trig="Trig",Pop="Pop",Item="Item",Sep="Sep",Radio="Radio",RadioItem="RadioItem";
+let providerCtx=null,lastSelected=null;
+const Provider={Provider:"Provider"},useCtx=()=>providerCtx;
+function renderProvider(){
+    const a={modelOptions:catalog,open:true,orchestratorPick:{model:current,select:v=>{current=v}},setSelectedModel:v=>{lastSelected=v},selectedModel:selected()};
+    var b=a.setSelectedModel,c={},f=!1,g=!1,k=void 0,l=emptyMap,m=!0,n=roles,p=(0,F.useMemo)(()=>m?choices(a.modelOptions,"orchestrator",n):emptyArr,[m,a.modelOptions,n]),q=(0,F.useMemo)(()=>m?choices(a.modelOptions,"executor",n):emptyArr,[m,a.modelOptions,n]),r=p.length>0,t=(0,F.useMemo)(()=>pickDef(p,"orchestrator",n),[p,n]),v=(0,F.useMemo)(()=>p.length>0?buildIdx(p,k):emptyMap,[p,k]),w=[];
+    const el=F.createElement(Provider.Provider,{value:{...a,setSelectedModel:b,customModels:[],supportsCustomModels:!1,showCustomModelHeader:!1,isModelListLoading:!1,groups:w,effortIndex:l,hideThinkingEffort:f,orchestratorPlanners:p,orchestratorExecutors:q,orchestratorPlannerIndex:v,orchestratorDefaultPlanner:t,bestOfNConfig:c}});
+    providerCtx=el.props.value;
+    return providerCtx;
+}
+const emptyRole={defaultPlanner:G.Model.UNSPECIFIED,isSettingsCustom:!1,isServerDefault:!1,planner:G.Model.UNSPECIFIED,setOverride:void 0};
+function gateRole(a){return a!==void 0}
+function useRoleState(a,b,c,d,f){b=gateRole(b?c:void 0);var g=pref("orchestratorModel",b)??G.Model.UNSPECIFIED,h=pref("orchestratorExecutorModel",b&&f&&d.length>0)??G.Model.UNSPECIFIED;if(!b||!c)return emptyRole;b=eligible(g,a);d=f?eligible(h,d):G.Model.UNSPECIFIED;d=b!==G.Model.UNSPECIFIED||d!==G.Model.UNSPECIFIED;h=f&&c.model==="default";a=c.model==="default"?G.Model.UNSPECIFIED:eligible(c.model,a);f=f&&(h||a===G.Model.UNSPECIFIED&&!d);return{defaultPlanner:b,isSettingsCustom:d,isServerDefault:f,planner:f?G.Model.UNSPECIFIED:a!==G.Model.UNSPECIFIED?a:b,setOverride:c.select}}
+var PickerMenu=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l})=>{var m=closeMenuHook();(0,F.useContext)(Provider);var n=t=>{if(l!==void 0)a:switch(t){case "default":break a;case "model":break a;case "effort_level":break a;default:throw Error(`Unhandled orchestrator option kind: ${t}`);}};return F.createElement(F.Fragment,null,g&&F.createElement(F.Fragment,null,F.createElement(Item,{"data-testid":"orchestrator-picker-default",selected:g.selected,onClick:t=>{n("default",t.currentTarget);g.onPick();m()}},F.createElement("span",{className:"truncate"},"Default (Gemini Pro)")),a.length>0&&F.createElement(Sep,null)),a.map(t=>{return F.createElement(Sub,{key:t.option.value,title:t.option.label},F.createElement(Trig,{selected:c?.value===t.option.value,"data-testid":"orchestrator-picker-row","data-model-base":t.option.label,onDesktopClick:()=>{f(t.option);m()}},F.createElement("span",null,t.option.label)),F.createElement(Pop,{side:"right",align:"start",collisionBoundary:h,className:"min-w-40"},F.createElement(Radio,null,F.createElement(RadioItem,null,F.createElement("span",{"data-testid":"orchestrator-picker-effort"},"High")))))}))};
+function renderTrigger(){
+    renderProvider();
+    var {selectedModel:g,bestOfNConfig:h,effortIndex:k,hideThinkingEffort:l,orchestratorPlanners:m,orchestratorExecutors:n,orchestratorPlannerIndex:p,orchestratorDefaultPlanner:q,orchestratorPick:r,contextWindow:t}=useCtx(),v=isOrch(g)&&m.length>0,{isServerDefault:w,planner:x}=useRoleState(m,v,r,n,v&&isCoord(g?.modelId)),{label:I,tooltipContent:L,effortLabel:M,hasEffort:N,plannerLabel:O}=(0,F.useMemo)(()=>{var V=g?.label??"No Model Selected",X="",aa="",Z=!1,Y="",W=[];g&&(v?(V="Orchestrator",Y=w?"Default (Gemini Pro)":(Y=m.find(T=>T.value===x)??q)?fmtOpt(Y,p,l):""):(V=g.label));return{label:V,tooltipContent:X,effortLabel:aa,hasEffort:Z,plannerLabel:Y}},[g,h,k,l,v,m,p,q,w,x]);
+    return {label:I,tooltipContent:L,plannerLabel:O};
+}
+function renderOrchestratorRow(){
+    renderProvider();
+    var a=selected(),{setSelectedModel:b,selectedModel:c,bestOfNConfig:d,effortIndex:f,hideThinkingEffort:g,orchestratorPlanners:h,orchestratorExecutors:k,orchestratorPlannerIndex:l,orchestratorDefaultPlanner:m,orchestratorPick:n,contextWindow:p}=useCtx(),q=isOrch(a)&&h.length>0,r=isOrch(c),t=r&&c&&!c.disabled?c:a,v=q&&isCoord(t.modelId),{defaultPlanner:w,isSettingsCustom:x,isServerDefault:y,planner:z,setOverride:A}=useRoleState(h,q,n,k,v),B=(0,F.useMemo)(()=>q?buildRows(h,l):[],[q,h,l]);
+    if(q&&A){var J,I,L;let ea=h.find(ha=>ha.value===w)??m;J=y?void 0:h.find(ha=>ha.value===z)??ea;I=y?"Default (Gemini Pro)":J?fmtOpt(J,l,g):"The Orchestrator's own planner";L=()=>{A(x?"default":G.Model.UNSPECIFIED);b(t)};return F.createElement(Sub,{title:"Orchestrator"},F.createElement(Trig,{selected:r,"data-testid":"model-selector-orchestrator","data-model-label":"Orchestrator",onDesktopClick:()=>{b(t)}},F.createElement("span",null,"Orchestrator"),F.createElement("span",{"data-testid":"model-selector-orchestrator-model",className:"min-w-0"},I),F.createElement("span",null,"New")),F.createElement(Pop,{side:"right",align:"start",className:"min-w-56"},F.createElement(PickerMenu,{rows:B,index:l,selected:r?J:void 0,defaultOption:v?{selected:r&&y,onPick:L}:void 0,defaultModelOption:ea,onPick:ha=>{ha=ha.value;A((v?x&&ha===ea?.value:ha===ea?.value)?G.Model.UNSPECIFIED:ha);b(t)},submenuCollisionBoundary:"viewport",hideThinkingEffort:g,veKey:"v211"})))}
+}
+function findSubmenuProps(){
+    const row=renderOrchestratorRow();
+    return row.children[1].children[0].props;
+}
+function choose(option,role="planner"){
+    const props=findSubmenuProps();
+    if(option==="default"){props.defaultOption.onPick();return;}
+    if(role==="executor"){props.agyLabRoles.executor.onPick({value:option});return;}
+    props.onPick({value:option});
+}
 function pair(d,{planner,executor,defaultPlanner,defaultExecutor}){
     if(!planner&&!executor)return;
     planner=planner||defaultPlanner;executor=executor||defaultExecutor;
@@ -110,11 +152,10 @@ class RendererRolesTest(unittest.TestCase):
             const reset=send();
             console.log(JSON.stringify({pin,initial,cold,next,missing,reset}));
         """
-        # v0.9.0 and Claude's change have the same outgoing role resolution.
         baseline = replace_one(source, ROLE_FILTER, r"\1", "role filter")
         old = run_renderer(baseline, scenario)
         self.assertEqual(old["pin"], 0)
-        self.assertEqual(old["cold"][0], {"planModel": 900})  # coordinator: server fills Neon/Hydrogen
+        self.assertEqual(old["cold"][0], {"planModel": 900})
         fixed = run_renderer(patch_source(source), scenario)
         self.assertEqual(fixed["pin"], 525)
         self.assertEqual(fixed["initial"], {"planModel": 525, "planExecuteConfig": {"executionModel": 1202}})
@@ -122,6 +163,114 @@ class RendererRolesTest(unittest.TestCase):
         for message in fixed["cold"] + fixed["missing"]:
             self.assertIn("Orchestrator Settings", message)
         self.assertEqual(fixed["reset"], {"planModel": 900})
+
+    def test_per_conversation_executor_pick_and_dual_role_display(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
+            // Start from Default global settings and pick only a per-conversation executor.
+            prefs={};
+            const initialTrigger=renderTrigger();
+            const initialRow=renderOrchestratorRow();
+            choose(1202,'executor');
+            const execOnlyPick=current;
+            const execOnlySend=send();
+            const execOnlyTrigger=renderTrigger();
+            const execOnlyMenu=PickerMenu(findSubmenuProps());
+
+            // Now pick a planner too; executor stays pinned, and changing global settings does not hijack either.
+            choose(525,'planner');
+            const bothPick=current;
+            prefs={orchestratorModel:532,orchestratorExecutorModel:1205};
+            const bothSend=send();
+            const bothTrigger=renderTrigger();
+            const bothRowText=renderOrchestratorRow().children[0].children[1].children[0];
+
+            // Picking the same model for both roles keeps only planModel in CascadeConfig.
+            choose(525,'executor');
+            const sameSend=send();
+
+            // Switching to Default clears both overrides and restores server-managed defaults.
+            choose('default');
+            const resetPick=current;
+            const resetSend=send();
+            const resetTrigger=renderTrigger();
+            console.log(JSON.stringify({
+                initialTrigger,
+                initialRowText: initialRow.children[0].children[1].children[0],
+                execOnlyPick,
+                execOnlySend,
+                execOnlyTrigger,
+                menuTitles: execOnlyMenu.children.slice(1).map(node=>node.props.title),
+                menuSummaries: execOnlyMenu.children.slice(1).map(node=>node.children[0].children[1].children[0]),
+                bothPick,
+                bothSend,
+                bothTrigger,
+                bothRowText,
+                sameSend,
+                resetPick,
+                resetSend,
+                resetTrigger,
+            }));
+        """)
+        self.assertEqual(result["initialTrigger"], {"label": "Orchestrator", "tooltipContent": "", "plannerLabel": "Default (Gemini Pro)"})
+        self.assertEqual(result["initialRowText"], "Default (Gemini Pro)")
+        self.assertEqual(result["execOnlyPick"], "0:1202")
+        self.assertEqual(result["execOnlySend"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1202}})
+        self.assertEqual(result["execOnlyTrigger"], {
+            "label": "Orchestrator",
+            "tooltipContent": "Model 532 / Model 1202",
+            "plannerLabel": "Model 532 / Model 1202",
+        })
+        self.assertEqual(result["menuTitles"], ["Orchestrator Model", "Executor Model"])
+        self.assertEqual(result["menuSummaries"], ["Model 532", "Model 1202"])
+        self.assertEqual(result["bothPick"], "525:1202")
+        self.assertEqual(result["bothSend"], {"planModel": 525, "planExecuteConfig": {"executionModel": 1202}})
+        self.assertEqual(result["bothTrigger"]["plannerLabel"], "Model 525 / Model 1202")
+        self.assertEqual(result["bothRowText"], "Model 525 / Model 1202")
+        self.assertEqual(result["sameSend"], {"planModel": 525})
+        self.assertEqual(result["resetPick"], "default")
+        self.assertEqual(result["resetSend"], {"planModel": 900})
+        self.assertEqual(result["resetTrigger"], {"label": "Orchestrator", "tooltipContent": "", "plannerLabel": "Default (Gemini Pro)"})
+
+    def test_explicit_executor_pin_survives_global_change_and_guards_missing_models(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
+            function attempt(fn){try{return fn()}catch(error){return error.message}}
+            // Explicitly picking the same executor as global Settings still pins it to this conversation.
+            choose(1202,'executor');
+            const pinned=current;
+            // Even if global executor becomes unavailable, this conversation's valid executor can still send.
+            prefs={orchestratorModel:532,orchestratorExecutorModel:9999};
+            const validSend=send();
+            // If this conversation's pinned executor is removed from the catalog, send is blocked and UI marks it Unavailable with no false checkmark.
+            prefs={};
+            catalog=catalog.filter(model=>model.value!==1202);
+            const blocked=[attempt(send),attempt(feedback),composer('c1').reason];
+            const triggerWhenMissing=renderTrigger();
+            const missingMenuProps=findSubmenuProps();
+            const missingRowText=renderOrchestratorRow().children[0].children[1].children[0];
+            // Also check a missing global executor when no conversation override is set.
+            current=0;
+            prefs={orchestratorModel:0,orchestratorExecutorModel:9999};
+            const missingGlobalTrigger=renderTrigger();
+            console.log(JSON.stringify({
+                pinned,
+                validSend,
+                blocked,
+                triggerWhenMissing,
+                missingRowText,
+                missingExecSelected: missingMenuProps.agyLabRoles.executor.selected ?? null,
+                missingExecSummary: missingMenuProps.agyLabRoles.executorSummary,
+                missingGlobalTrigger,
+            }));
+        """)
+        self.assertEqual(result["pinned"], "0:1202")
+        self.assertEqual(result["validSend"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1202}})
+        for message in result["blocked"]:
+            self.assertIn("Orchestrator Settings", message)
+        self.assertEqual(result["triggerWhenMissing"]["plannerLabel"], "Model 532 / Unavailable")
+        self.assertEqual(result["missingRowText"], "Model 532 / Unavailable")
+        self.assertIsNone(result["missingExecSelected"])
+        self.assertEqual(result["missingExecSummary"], "Unavailable")
+        self.assertEqual(result["missingGlobalTrigger"]["plannerLabel"], "Model 532 / Unavailable")
 
     def test_default_selected_before_settings_change_stays_server_managed(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
@@ -131,6 +280,25 @@ class RendererRolesTest(unittest.TestCase):
             console.log(JSON.stringify([current,send()]));
         """)
         self.assertEqual(result, ["default", {"planModel": 900}])
+
+    def test_empty_catalog_keeps_pinned_or_configured_roles_visible_and_recoverable(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
+            prefs={orchestratorExecutorModel:1202};
+            catalog=[];
+            const configured=renderTrigger().plannerLabel;
+            current="525:1202";
+            const pinned=renderTrigger().plannerLabel;
+            const reason=composer('c1').reason;
+            const menu=PickerMenu(findSubmenuProps());
+            const disabled=menu.children.slice(1).map(row=>row.children[0].props.disabled);
+            choose('default');
+            console.log(JSON.stringify({configured,pinned,reason,disabled,reset:send()}));
+        """)
+        self.assertEqual(result["configured"], "Unavailable")
+        self.assertEqual(result["pinned"], "Unavailable / Unavailable")
+        self.assertIn("Orchestrator Settings", result["reason"])
+        self.assertEqual(result["disabled"], [True, True])
+        self.assertEqual(result["reset"], {"planModel": 900})
 
     def test_unknown_selection_persistence_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "Unsupported runtime"):
