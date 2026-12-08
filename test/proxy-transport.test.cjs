@@ -15,6 +15,7 @@ const { promisify } = require('node:util');
 const { brotliCompressSync, gzipSync } = require('node:zlib');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { createProxyRequestPool, proxyFetch } = require('../lab/proxy-transport.cjs');
+const { createTunnelAgent } = require('../lab/proxy-tunnel.cjs');
 const { postStream } = require('../lab/provider-transport.cjs');
 
 const LOOPBACK = '127.0.0.1';
@@ -189,6 +190,150 @@ test('HTTP and HTTPS CONNECT carry HTTPS requests, with tunnel reuse and TLS ver
       if (type === 'https') assert.deepEqual(proxy.authorities, [origin.authority]);
       await assert.rejects(proxyFetch(`https://localhost:${origin.port}/generated`, {}, trusted),
         fetchFailsWith('ERR_TLS_CERT_ALTNAME_INVALID'));
+    });
+  }
+});
+
+// Run the failing handshake in its own process: an unhandled socket error must
+// crash the child, rather than being hidden by a test-only uncaughtException handler.
+const tlsDisconnectScript = String.raw`
+  const assert = require('node:assert/strict');
+  const http = require('node:http');
+  const net = require('node:net');
+  const { once } = require('node:events');
+  const { setImmediate: nextTurn } = require('node:timers/promises');
+  const { createProxyRequestPool, proxyFetch } = require(process.argv[1]);
+  const type = process.argv[2];
+  const mode = process.argv[3];
+
+  async function main() {
+    const controller = new AbortController();
+    const sockets = new Set();
+    function disconnect(socket) {
+      if (mode.endsWith('rst')) socket.resetAndDestroy();
+      else socket.end();
+    }
+    const server = type === 'https' ? net.createServer(socket => {
+      if (mode === 'fin') socket.end();
+      else setTimeout(() => disconnect(socket), 20);
+    }) : http.createServer();
+    if (type === 'http') server.on('connect', (_request, socket) => {
+      if (mode === 'fin') {
+        socket.end('HTTP/1.1 200 Connection Established\r\n\r\n');
+        return;
+      }
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (mode.startsWith('abort-')) {
+        // Observe the TLS ClientHello so cancellation happens during origin TLS.
+        socket.once('data', () => {
+          controller.abort();
+          disconnect(socket);
+        });
+      } else {
+        setTimeout(() => disconnect(socket), 20);
+      }
+    });
+    server.on('connection', socket => {
+      sockets.add(socket);
+      socket.on('error', () => {}).once('close', () => sockets.delete(socket));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const resolver = () => ({ type, url: type + '://127.0.0.1:' + server.address().port });
+    const pool = createProxyRequestPool({ resolveProxy: resolver, allowLoopback: true });
+    try {
+      await assert.rejects(proxyFetch('https://origin.invalid/never', {
+        signal: controller.signal,
+      }, { pool, resolver }), mode.startsWith('abort-') ? { name: 'AbortError' } : error => (
+        error instanceof TypeError && error.cause?.code === 'ECONNRESET'
+      ));
+      // Allow trailing TLSSocket.onConnectEnd errors to be dispatched too.
+      await nextTurn();
+      await nextTurn();
+    } finally {
+      pool.destroy();
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => server.close(resolve));
+    }
+    console.log('handled ' + type + ' ' + mode);
+  }
+  main().catch(error => { console.error(error); process.exitCode = 1; });
+`;
+
+for (const type of ['http', 'https']) {
+  test(`${type} proxy handshake disconnects reject without an unhandled TLS error`, TIME_LIMIT, async t => {
+    const modes = type === 'http'
+      ? ['fin', 'delayed-fin', 'rst', 'abort-fin', 'abort-rst']
+      : ['fin', 'delayed-fin', 'rst'];
+    for (const mode of modes) {
+      await t.test(mode, TIME_LIMIT, async () => {
+        const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+          '-e', tlsDisconnectScript, require.resolve('../lab/proxy-transport.cjs'), type, mode,
+        ], { timeout: 3000 });
+        assert.equal(stdout.trim(), `handled ${type} ${mode}`);
+        assert.equal(stderr, '');
+      });
+    }
+  });
+}
+
+test('timeout and agent destruction tear down an in-progress TLS handshake safely', TIME_LIMIT, async t => {
+  for (const mode of ['timeout', 'destroy']) {
+    await t.test(mode, TIME_LIMIT, async t => {
+      const pending = Promise.withResolvers();
+      const closed = Promise.withResolvers();
+      const server = http.createServer();
+      server.once('connect', (_request, socket) => {
+        socket.once('close', closed.resolve);
+        socket.once('end', () => socket.end());
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        socket.once('data', pending.resolve);
+      });
+      const proxy = await listening(t, server);
+      const agent = createTunnelAgent({ type: 'http', host: LOOPBACK, port: proxy.port }, 'https:', {
+        timeoutMs: mode === 'timeout' ? 100 : 1000,
+      });
+      t.after(() => agent.destroy());
+      const failed = assert.rejects(new Promise((resolve, reject) => {
+        const request = https.request('https://origin.invalid/never', { agent }, resolve);
+        request.once('error', reject);
+        request.end();
+      }), { code: mode === 'timeout' ? 'ETIMEDOUT' : 'ECONNABORTED' });
+      await Promise.race([pending.promise, failed]);
+      if (mode === 'destroy') agent.destroy();
+      await Promise.all([failed, closed.promise]);
+      await nextTurn();
+    });
+  }
+});
+
+test('successful TLS tunnel handoff releases temporary error listeners before reuse', TIME_LIMIT, async t => {
+  const credentials = createTestCertificate(t);
+  if (!credentials) return;
+  const origin = await listening(t, https.createServer(credentials, (_req, res) => res.end('secure fixture')));
+  for (const type of ['http', 'https']) {
+    await t.test(type, TIME_LIMIT, async t => {
+      const proxy = await connectingProxy(t, origin, type === 'https' ? credentials : undefined);
+      const agent = createTunnelAgent({ type, host: LOOPBACK, port: proxy.port }, 'https:', {
+        tlsOptions: { ca: credentials.cert },
+      });
+      t.after(() => agent.destroy());
+      const used = [];
+      for (let i = 0; i < 2; i++) {
+        const response = await new Promise((resolve, reject) => {
+          const request = https.request(`https://${origin.authority}/fixture`, { agent }, resolve);
+          request.once('socket', socket => used.push(socket));
+          request.once('error', reject);
+          request.end();
+        });
+        assert.equal(await bodyText(response), 'secure fixture');
+        await nextTurn();
+        const socket = used.at(-1);
+        assert.equal(socket.listenerCount('error'), 1, 'only the Agent idle-socket error listener remains');
+        assert.ok(Object.values(agent.freeSockets).some(sockets => sockets.includes(socket)));
+      }
+      assert.equal(used[0], used[1]);
+      assert.deepEqual(proxy.authorities, [origin.authority]);
     });
   }
 });
