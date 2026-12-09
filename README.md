@@ -39,7 +39,7 @@ sudo apt remove agy-lab
 
 ### 构建与发布流程
 
-完整客户端构建仅由 `v*` tag 推送或手动 `Native release` 工作流触发；普通 main 推送与 PR 继续只运行测试。工作流须先进入默认分支，才可从 Actions 页面手动运行；可选填 `version`（留空使用 `package.json` 的版本）和目标平台 `platform`（`all`、`linux`、`windows`、`macos`，默认 `all`）。手动运行只保存对应平台的 `release-packages-<platform>` 及验证日志，保留 14 天，不创建 Release。
+完整客户端构建由 `v*` tag、手动 `Native release` 工作流，或标题以 `[native-check]` 开头的本仓库分支 PR 触发；普通 main 推送与其他 PR 只运行测试。PR 验收执行三平台构建和安装检查，仅保存 Actions 产物，不创建 Release。工作流须先进入默认分支，才可从 Actions 页面手动运行；可选填 `version`（留空使用 `package.json` 的版本）和目标平台 `platform`（`all`、`linux`、`windows`、`macos`，默认 `all`）。手动运行只保存对应平台的 `release-packages-<platform>` 及验证日志，保留 14 天，不创建 Release。
 
 tag 必须是 `vX.Y.Z`，可带 SemVer 预发布和构建后缀，例如 `v0.3.0-rc.1`；不合法的 `v*` tag 在下载前失败。以下为正式发布命令示例，请选择实际准备发布的版本：
 
