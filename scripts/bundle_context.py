@@ -18,6 +18,7 @@ MACOS_CAP_OFFSETS = {
     "2.36.0": 0x157B254,
     "2.37.0": 0x157C714,
     "2.38.0": 0x15B3544,
+    "2.39.0": 0x1517F04,
 }
 MACOS_CAP_CODE = bytes.fromhex("04009dd26400a0f27f00046b04009dd26400a0f26330849a")
 ARM64_NOP = bytes.fromhex("1f2003d5")
@@ -78,6 +79,12 @@ WINDOWS_X64_CAP_PATCHES = {
         sequence_rva=0x1A1579E,
         sequence_hex=WINDOWS_CAP_SEQUENCE,
         cap_rva=0x1A157AD,
+        original_hex=WINDOWS_CAP_ORIGINAL,
+    ),
+    "2.39.0": X64ContextCapPatch(
+        sequence_rva=0x195299E,
+        sequence_hex=WINDOWS_CAP_SEQUENCE,
+        cap_rva=0x19529AD,
         original_hex=WINDOWS_CAP_ORIGINAL,
     ),
 }

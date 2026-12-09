@@ -1,6 +1,5 @@
 'use strict';
 
-const { once } = require('node:events');
 const http = require('node:http');
 const https = require('node:https');
 const { pipeline, Readable } = require('node:stream');
@@ -61,20 +60,72 @@ async function resolveProxyForUrl(target, options) {
   return route;
 }
 
+function guardRequest(request) {
+  let failed;
+  const onError = error => { failed ??= error; };
+  request.on('error', onError);
+  return {
+    get error() { return failed; },
+    release() { request.off('error', onError); },
+  };
+}
+
+function waitForAssignedSocket(request, guard) {
+  return new Promise((resolve, reject) => {
+    function finish(error) {
+      request.off('socket', onSocket);
+      request.off('error', onError);
+      request.off('close', onClose);
+      if (error) reject(error);
+      else resolve();
+    }
+    function onSocket() { finish(); }
+    function onError(error) { finish(error); }
+    function onClose() {
+      finish(guard.error || Object.assign(new Error('Request closed before socket assignment'), { code: 'ECONNRESET' }));
+    }
+    request.once('socket', onSocket);
+    request.once('error', onError);
+    request.once('close', onClose);
+    if (guard.error) onError(guard.error);
+    else if (request.socket) onSocket();
+    else if (request.destroyed) onClose();
+  });
+}
+
+function handoffRequest(request, guard) {
+  if (guard.error) {
+    request.destroy();
+    throw guard.error;
+  }
+  function onListener(event) {
+    if (event !== 'error') return;
+    request.off('newListener', onListener);
+    guard.release();
+    // newListener fires before the handler is registered; deliver any buffered error afterward.
+    if (guard.error) process.nextTick(() => {
+      if (request.listenerCount('error')) request.emit('error', guard.error);
+    });
+  }
+  request.on('newListener', onListener);
+  return request;
+}
+
 async function openRoutedRequest(open, target, routes, options, callback) {
   for (const [index, route] of routes.entries()) {
     const request = open(target, route, options, callback);
-    if (index === routes.length - 1) return request;
+    const guard = guardRequest(request);
+    if (index === routes.length - 1) return handoffRequest(request, guard);
     try {
-      // The proxy agent does not assign a socket until its TCP/TLS or tunnel handshake finishes.
-      // No caller can write or end this request while we try candidates.
-      await once(request, 'socket');
-      return request;
+      // A tunnel is assigned only after its handshake; the caller cannot send anything yet.
+      await waitForAssignedSocket(request, guard);
     } catch (error) {
       request.destroy();
       options.signal?.throwIfAborted();
       if (!isProxyConnectFailure(error)) throw error;
+      continue;
     }
+    return handoffRequest(request, guard);
   }
 }
 
@@ -217,7 +268,7 @@ function sendRequest(target, routes, pool, init) {
         reject(httpResponseError(error, incoming.statusCode));
       }
     }).then(req => {
-      req.once('error', reject);
+      req.on('error', reject);
       req.end(body);
     }).catch(reject);
   });

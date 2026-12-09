@@ -19,7 +19,7 @@ NATIVE_PICKER = (
 
 # The relevant host contracts, with React hooks evaluated synchronously and the
 # coordinator's server-managed default represented by an absent request override.
-NATIVE_REQUEST = """
+NATIVE_REQUEST_CORE = """
 const G={Model:{UNSPECIFIED:0,PLACEHOLDER_M7:7}},K={},ic=(_,value)=>value;
 const F={
     Fragment:"Fragment",
@@ -90,6 +90,9 @@ function request(a,b=!0,c){var d=selected(a,c)?.modelId,f=host().settings?.isVis
     var m=b&&f,n=current,p=pref("orchestratorModel",m)??G.Model.UNSPECIFIED,
     q=pref("orchestratorExecutorModel",m)??G.Model.UNSPECIFIED,r=read(()=>catalog),t=roles;b=(0,F.useMemo)(()=>{
     if(m){{let y=choices(r,"orchestrator",t),z=choices(r,"executor",t),A=532,B=525;if(n==="default")var x={planner:G.Model.UNSPECIFIED,executor:G.Model.UNSPECIFIED,defaultPlanner:A,defaultExecutor:B};else x=eligible(n,y),x={planner:x!==G.Model.UNSPECIFIED?x:eligible(p,y),executor:eligible(q,z),defaultPlanner:A,defaultExecutor:B}}x=pair(d,x)}else x=void 0;return x},[m,d,r,n,p,q,t]);var v=b?.planModel,w=b?.executionModel;return(0,F.useMemo)(()=>v===void 0?void 0:w===void 0?{planModel:v}:{planModel:v,executionModel:w},[v,w])}
+"""
+
+NATIVE_REQUEST = NATIVE_REQUEST_CORE + """
 function config(a,{orchestratorModels:b=true}={}){
     const l=request(a,b),t=true;
     return (0,F.useMemo)(()=>{if(t)return ic(K.CascadeConfigSchema,{plannerConfig:ic(K.CascadePlannerConfigSchema,{
@@ -101,6 +104,32 @@ function composer(a){
     return {reason};
 }
 function send(){const c=config();if(!c)throw Error("No base config available");return c.plannerConfig}
+function feedback(){const n=config(),get=()=>n||ic(K.CascadeConfigSchema,{plannerConfig:ic(K.CascadePlannerConfigSchema,{planModel:G.Model.PLACEHOLDER_M7,plannerTypeConfig:{}})});return get().plannerConfig}
+async function start(B,U,m){U.features.storageService&&!m&&(B.dispatch(startNative(U.features.storageService)))}
+"""
+
+
+# 2.39 keeps the cached config, role request and the live configuration getter together.
+MODERN_REQUEST = NATIVE_REQUEST_CORE + """
+let revision=1,settingsAvailable=true,missingWorkspace=false,machineLoading=false;
+function buildConfig(revision,roles){
+    return {revision,planModel:roles?.planModel??900,executionModel:roles?.executionModel};
+}
+function resolveConfig(a,{orchestratorModels:b=true}={}){
+    const pair=request(a,b),ready=settingsAvailable,snapshot=revision;
+    var cached=(0,F.useMemo)(()=>{if(ready)return buildConfig(snapshot,pair)},[snapshot,ready,pair]),live=(0,F.useCallback)(()=>{if(cached&&ready){let fresh=revision;return buildConfig(fresh,pair)}},[cached,ready,pair]),roleRequest=b?pair:void 0;return(0,F.useMemo)(()=>({config:cached,orchestratorRequest:roleRequest,getLiveConfig:live}),[cached,roleRequest,live]);
+}
+var config=(a,b)=>resolveConfig(a,b).config;
+function composer(a){
+    const workspaceReason=missingWorkspace?`The selected project can't be found.`:void 0;
+    const on=true,h=undefined,cc=config(a,{orchestratorModels:on,fallbackConversationId:h}),
+    restricted=false,otherReason=void 0,
+    reason=restricted?otherReason:workspaceReason??(machineLoading?"The models of this machine are still loading.":void 0);
+    return {reason};
+}
+function send({config:c,getLiveConfig:f}){
+    var m=f?f():c;if(!m)throw Error("No base config available");return m;
+}
 function feedback(){const n=config(),get=()=>n||ic(K.CascadeConfigSchema,{plannerConfig:ic(K.CascadePlannerConfigSchema,{planModel:G.Model.PLACEHOLDER_M7,plannerTypeConfig:{}})});return get().plannerConfig}
 async function start(B,U,m){U.features.storageService&&!m&&(B.dispatch(startNative(U.features.storageService)))}
 """
@@ -163,6 +192,42 @@ class RendererRolesTest(unittest.TestCase):
         for message in fixed["cold"] + fixed["missing"]:
             self.assertIn("Orchestrator Settings", message)
         self.assertEqual(fixed["reset"], {"planModel": 900})
+
+    def test_modern_live_and_cached_configs_preserve_blocked_roles(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            choose(525);
+            const state=resolveConfig('conversation');
+            revision=2;
+            const normal=[state.config,send(state)];
+            machineLoading=true;
+            const loading=composer('conversation').reason;
+            missingWorkspace=true;
+            const workspace=composer('conversation').reason;
+
+            source.serverUserConfigReceived=false;
+            const cold=resolveConfig('conversation');
+            function attempt(fn){try{return fn()}catch(error){return error.message}}
+            const blocked=[cold.config===null,cold.getLiveConfig()===null,cold.orchestratorRequest===null];
+            const reasons=[composer('conversation').reason,attempt(()=>send(cold)),
+                           attempt(()=>send({config:cold.config})),attempt(feedback)];
+
+            source.serverUserConfigReceived=true;prefs.orchestratorExecutorModel=1205;
+            const resumed=send(resolveConfig('conversation'));
+            settingsAvailable=false;
+            const noBaseConfig=attempt(()=>send(resolveConfig('conversation')));
+            console.log(JSON.stringify({normal,loading,workspace,blocked,reasons,resumed,noBaseConfig}));
+        """)
+        self.assertEqual(result["normal"], [
+            {"revision": 1, "planModel": 525, "executionModel": 1202},
+            {"revision": 2, "planModel": 525, "executionModel": 1202},
+        ])
+        self.assertEqual(result["loading"], "The models of this machine are still loading.")
+        self.assertEqual(result["workspace"], "The selected project can't be found.")
+        self.assertEqual(result["blocked"], [True, True, True])
+        self.assertIn("Orchestrator Settings", result["reasons"][0])
+        self.assertEqual(result["reasons"], [result["reasons"][0]] * 4)
+        self.assertEqual(result["resumed"], {"revision": 2, "planModel": 525, "executionModel": 1205})
+        self.assertEqual(result["noBaseConfig"], "No base config available")
 
     def test_per_conversation_executor_pick_and_dual_role_display(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """

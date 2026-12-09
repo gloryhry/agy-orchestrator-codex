@@ -211,10 +211,27 @@ class WindowsPEPatchTest(unittest.TestCase):
                     self.assertEqual(immediate, 7)
 
     def test_cli_layouts_cover_context_and_storage_names(self):
+        self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), {"1.5.16", "1.5.25", "1.5.26"})
         self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), set(WINDOWS_CLI_LAYOUTS))
-        layout = WINDOWS_CLI_LAYOUTS["1.5.25"]
-        self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
-        self.assertEqual({patch.literal for patch in layout.loads}, {"account", "fallback", "plugin", "unified"})
+
+    def test_modern_desktop_and_cli_layouts_isolate_unified_storage(self):
+        fallback_paths = {
+            "codeassistclient.DefaultKeyringMarkerPath",
+            "codeassistclient.DefaultUnifiedSessionFlagPath",
+            "codeassistclient.DefaultTokenFilePath",
+        }
+        for version, layout in (
+            ("2.39.0", WINDOWS_X64_LAYOUTS["2.39.0"]),
+            ("1.5.25", WINDOWS_CLI_LAYOUTS["1.5.25"]),
+            ("1.5.26", WINDOWS_CLI_LAYOUTS["1.5.26"]),
+        ):
+            with self.subTest(version=version):
+                self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
+                self.assertEqual({patch.literal for patch in layout.loads}, {"account", "fallback", "plugin", "unified"})
+                unified, = (patch for patch in layout.loads if patch.literal == "unified")
+                self.assertTrue(unified.function.startswith("authclient.NewAuthClient"))
+                self.assertEqual({patch.function for patch in layout.loads if patch.literal == "fallback"}, fallback_paths)
+                self.assertEqual({patch.function for patch in layout.length_loads}, fallback_paths)
 
     def strip_in_dist(self, data):
         dist = Path(__file__).resolve().parent.parent / "dist"

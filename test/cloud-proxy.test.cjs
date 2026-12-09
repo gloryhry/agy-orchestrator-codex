@@ -116,6 +116,25 @@ test('reports an unreachable endpoint without retrying', async context => {
   assert.deepEqual(proxy.inventory.snapshot()[0].statuses, { 'upstream-error': 1 });
 });
 
+test('reports a rejected external generation and keeps serving requests', { timeout: 2000 }, async context => {
+  const external = {
+    matches: model => model === 'fixture',
+    async handle() { throw new Error('fixture generation failed'); },
+  };
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream fixture'), external);
+  const failed = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"model":"fixture","request":{}}',
+  });
+  assert.equal(failed.status, 502);
+  assert.equal((await failed.json()).error.code, 502);
+  assert.equal(received.length, 0);
+
+  const forwarded = await fetch(proxy.url + '/after-external-failure');
+  assert.equal(forwarded.status, 200);
+  assert.equal(await forwarded.text(), 'upstream fixture');
+  assert.deepEqual(received.map(({ url }) => url), ['/after-external-failure']);
+});
+
 test('stops the upstream request when the client disconnects', async context => {
   let upstreamClosed;
   const closedUpstream = new Promise(resolve => { upstreamClosed = resolve; });

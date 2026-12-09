@@ -4,7 +4,7 @@ The CLI embeds the same Go auth code as the desktop language server. Without the
 patches its Google credentials share the original CLI's keychain entries and fallback
 files. The launcher additionally sets AGY_CLI_FORCE_FILE_TOKEN_STORAGE so the main
 token lives in the Lab profile. Linux and Windows layouts are tied to the exact
-executables from Google's 1.5.16 and 1.5.25 release archives.
+executables from the registered official release archives.
 """
 
 from __future__ import annotations
@@ -87,9 +87,43 @@ MACOS_CLI_1_5_25 = MacLayout(
     ),
 )
 
+MACOS_CLI_1_5_26 = MacLayout(
+    cave_offset=0xB19B300,
+    native_account_offset=0x4464C3E,
+    native_fallback_offset=0x43FF184,
+    native_plugin_offset=0x451BBF0,
+    native_byok_offset=0x44DFEC9,
+    native_unified_offset=0x451B37A,
+    loads=(
+        MacLoad(0xBCE0C4, "61ca01b021c02f91620280d2", 1, "plugin"),        # authstore.keychainAvailable
+        MacLoad(0xBCE474, "a3c401d063f83091640180d2", 3, "account"),       # authstore.pluginFallbackPath
+        MacLoad(0xBCE954, "a3c401d063f83091640180d2", 3, "account"),       # authstore.geminiAPIKeyFallbackPath
+        MacLoad(0xBCFA18, "a3c401b063f83091640180d2", 3, "account"),       # authstore.scopeFilePath
+        MacLoad(0xE4D468, "a3b001f063f83091640180d2", 3, "account"),       # sandboxproxy.defaultNeedsAuthCachePath
+        # authclient.NewAuthClient: unified flag, keyring marker, regular and unified accounts.
+        MacLoad(0x1FF9004, "402301f000f83091610180d2", 0, "account"),
+        MacLoad(0x1FF91C0, "402301f000f83091610180d2", 0, "account"),
+        MacLoad(0x1FF91F0, "422301f042f83091630180d2", 2, "account"),
+        MacLoad(0x1FF9308, "082901d008e90d91690280d2", 8, "unified"),
+        MacLoad(0x2024174, "0322019063f83091610180d2", 3, "account"),      # cli/backend/auth.defaultTokenStorage
+        MacLoad(0x2FA5184, "e4a500f084f830916310849a", 4, "account"),      # cli/acp/auth.NewBackendTokenStore
+        MacLoad(0x1F53390, "65250190a5100691e60b40b2", 5, "fallback", 6),  # DefaultKeyringMarkerPath
+        MacLoad(0x1F87B88, "c5230190a5100691e60b40b2", 5, "fallback", 6),  # DefaultUnifiedSessionFlagPath
+        MacLoad(0x1F8CDF4, "832301f063100691e40b40b2", 3, "fallback", 4),  # DefaultTokenFilePath
+    ),
+    pointers=(
+        MacPointer(0xB1AD5A0, "plugin"),
+        MacPointer(0xB1AD5B0, "byok"),
+    ),
+)
+
 # utils.GetCheckpointConfig, the same code as the desktop server (bundle_context.MACOS_CAP_CODE).
-MACOS_CLI_CAP_OFFSETS = {"1.5.16": 0x13F9BE4, "1.5.25": 0x14C30D4}
-MACOS_CLI_LAYOUTS = {"1.5.16": MACOS_CLI_1_5_16, "1.5.25": MACOS_CLI_1_5_25}
+MACOS_CLI_CAP_OFFSETS = {"1.5.16": 0x13F9BE4, "1.5.25": 0x14C30D4, "1.5.26": 0x140BB84}
+MACOS_CLI_LAYOUTS = {
+    "1.5.16": MACOS_CLI_1_5_16,
+    "1.5.25": MACOS_CLI_1_5_25,
+    "1.5.26": MACOS_CLI_1_5_26,
+}
 
 
 # Executables extracted from Google's digest-verified agy_cli_{windows,linux}_x64 archives.
@@ -98,6 +132,8 @@ X64_INPUT_SHA256 = {
     ("linux", "1.5.16"): "05245f4346d16b679fd059a73081af0161607a76b4a164642bd007430934e785",
     ("win32", "1.5.25"): "c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954",
     ("linux", "1.5.25"): "f3eb9b40b736feb411c086e41f2bb314af91470c60d4fe1973125482f983e449",
+    ("win32", "1.5.26"): "e138fae489e8a44b1ea1f77f6c2f33de0b30c5223580ab099f9f657445497ae1",
+    ("linux", "1.5.26"): "e3750a6a1ff2fe9270e1ba85fecb3299e425aea6c372b8cc3ae4781803c83d82",
 }
 
 

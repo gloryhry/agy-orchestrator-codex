@@ -130,6 +130,14 @@ def build_manifest(
     if len(powertools_versions) > 1:
         raise RuntimeError("同一发布的桌面安装包必须全部关闭 Powertools，或使用相同的 Powertools 资源版本。")
     pt_version = next(iter(powertools_versions), None)
+    if desktop_bundles:
+        bundled_zh = desktop_bundles[0].get("zh_compatible")
+        if any(bundle.get("zh_compatible") != bundled_zh for bundle in desktop_bundles):
+            raise RuntimeError("桌面安装包的中文界面兼容版本不一致。")
+        if bundled_zh is not None:
+            if zh_compatible is not None and set(zh_compatible) != set(bundled_zh):
+                raise RuntimeError("更新清单的中文界面兼容版本与安装包不一致。")
+            zh_compatible = bundled_zh
     if desktop_bundles and not pt_version and powertools_compatible:
         raise RuntimeError("桌面安装包未包含 Powertools，不能声明兼容版本。")
     ssh_version = next((bundle["ssh_server_version"] for bundle in desktop_bundles

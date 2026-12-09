@@ -23,12 +23,12 @@ LINUX_X64_SERVER_SHA256 = {
     "2.36.0": "d76a6d8b8d798799f4e4cf0a99bc6a39352f4e929b649271acb3e3efd76a902d",
     "2.37.0": "1c572c0fdcf24d5d85d9a9daf97f631ed7265b4b8af3d9702fdf62041cb2369b",
     "2.38.0": "d1bd1a7b41e6e55a0680a2a4fd967307510a014046456b8ed0d6fe30ffed1607",
+    "2.39.0": "eefcc4027dabe3b080568c72503b76db6fd07fd90dcbbb47955b76dc54227432",
 }
 
 
-# Each cave sits in linker trap padding before a .text page boundary:
-# 0x910D000 in 2.36.0, 0x9180000 in 2.37.0 and 0x9567000 in 2.38.0. The 2.38.0 service
-# name headers are filled by R_X86_64_RELATIVE relocations (see ElfX64Image).
+# Each cave sits in linker trap padding before a .text page boundary.
+# Since 2.38.0, service-name headers use R_X86_64_RELATIVE relocations (see ElfX64Image).
 LINUX_X64_LAYOUTS = {
     "2.36.0": X64Layout(
         cave_rva=0x910CD00,
@@ -132,6 +132,42 @@ LINUX_X64_LAYOUTS = {
             X64Pointer(0x9E3A6F0, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.39.0": X64Layout(
+        cave_rva=0x97FFD00,
+        account_rva=0x97FFD00,
+        fallback_rva=0x97FFD0C,
+        plugin_rva=0x97FFD15,
+        byok_rva=0x97FFD29,
+        unified_rva=0x97FFD3A,
+        original_account_rva=0x524478F,
+        original_fallback_rva=0x51E474D,
+        original_plugin_rva=0x52EE60C,
+        original_byok_rva=0x52B7004,
+        original_unified_rva=0x52EECCD,
+        loads=(
+            X64LeaPatch(0x8E15039, "488d054ff742fc", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x8E152C5, "488d05c3f442fc", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x8E15309, "488d0d7ff442fc", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x8E154A0, "488d1526984dfc", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0x6CBE906, "488d15825e58fe", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x6CBEE06, "488d15825958fe", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x6CC0071, "488d15174758fe", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x6F4B971, "488d15178e2ffe", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x8894EE0, "488d1566f894fc", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x88D3F0A, "488d153c0891fc", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x88D9D66, "488d15e0a990fc", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0x6CBE559, "488d1dac0063fe", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x8894ED7, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x88D3F01, "48c744244007000000", 5, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x88D9D5D, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0xA0D3F10, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0xA0D3F20, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 LINUX_X64_CAP_PATCHES = {
@@ -151,6 +187,12 @@ LINUX_X64_CAP_PATCHES = {
         sequence_rva=0x734B1DE,
         sequence_hex=WINDOWS_CAP_SEQUENCE,
         cap_rva=0x734B1ED,
+        original_hex=WINDOWS_CAP_ORIGINAL,
+    ),
+    "2.39.0": X64ContextCapPatch(
+        sequence_rva=0x73E79FE,
+        sequence_hex=WINDOWS_CAP_SEQUENCE,
+        cap_rva=0x73E7A0D,
         original_hex=WINDOWS_CAP_ORIGINAL,
     ),
 }
@@ -176,7 +218,7 @@ def write_linux_server_metadata(server, app_root):
     metadata_file.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
 
 
-def bundle_linux_server(source_server, version, resources, app_root):
+def bundle_linux_server(source_server, version, resources, app_root, *, powertools_scope_bridge=False):
     """Ships a patched copy of the official Linux x64 server beside a desktop build's own."""
     if version not in LINUX_X64_SERVER_SHA256:
         raise RuntimeError(f"No Linux x64 language server is registered for Antigravity {version}")
@@ -187,5 +229,5 @@ def bundle_linux_server(source_server, version, resources, app_root):
     target = resources / "bin" / BUNDLED_SERVER_NAME
     shutil.copy2(source_server, target)
     patch_linux_server(target, version)
-    patch_renderer(target)
+    patch_renderer(target, powertools_scope_bridge=powertools_scope_bridge)
     write_linux_server_metadata(target, app_root)

@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from release_common import EDITIONS, PACKAGES, PROJECT_ROOT, package_filename, parse_version, sha256_file
-from release_inputs import ADDON_PATCH, load_manifest, validate_addon_revisions
+from release_inputs import ADDON_PATCH, load_manifest, resolve_addon_revisions, validate_addon_revisions
 
 
 def platform_asset_names(version, target):
@@ -47,7 +47,6 @@ def assemble(directory, version, tag, commit, platform=None):
     manifest = load_manifest()
     targets = (platform,) if platform is not None else tuple(PACKAGES)
     records, packages = [], []
-    addons = None
     for target, edition in ((target, edition) for target in targets for edition in EDITIONS):
         arch = PACKAGES[target][0]
         record_file = directory / f"build-info-{target}-{edition}.json"
@@ -63,12 +62,13 @@ def assemble(directory, version, tag, commit, platform=None):
             raise ValueError(f"{target}/{edition} build provenance does not match the release")
         if edition == 'enhanced':
             revisions = validate_addon_revisions(record.get('addons'))
-            if addons is not None and addons != revisions:
-                raise ValueError('Enhanced packages were built from different addon commits')
-            addons = revisions
+            if revisions != resolve_addon_revisions(manifest):
+                raise ValueError('Enhanced addon commits do not match the release manifest')
+            if record.get('powertools_version') != manifest['addons']['powertools_version']:
+                raise ValueError('Enhanced Powertools version does not match the release manifest')
             if record.get('context_speed_patch_sha256') != sha256_file(ADDON_PATCH):
                 raise ValueError('Context & Speed Lab patch does not match the release')
-        elif record.get('addons') != {}:
+        elif record.get('addons') != {} or 'powertools_version' in record:
             raise ValueError('Basic packages must not contain addon provenance')
         package = directory / expected["filename"]
         if (package.is_symlink() or not package.is_file()

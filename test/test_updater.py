@@ -259,12 +259,13 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual(manifest["labVersion"], "0.10.0")
             # Legacy clients only accept the exact value of cliSupportedVersion, not the version list.
             self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
-            self.assertEqual(manifest["cliSupportedVersions"], ["1.5.16", "1.5.25"])
-            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.25")
+            self.assertEqual(manifest["cliSupportedVersions"], ["1.5.16", "1.5.25", "1.5.26"])
+            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.26")
             self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
             self.assertEqual(manifest["zhCompatible"], ["2.38.0"])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])
+            self.assertIn("2.39.0", manifest["supportedAntigravity"]["darwin-arm64"])
             self.assertEqual(
                 manifest["assets"][lite.name]["sha256"],
                 hashlib.sha256(lite.read_bytes()).hexdigest(),

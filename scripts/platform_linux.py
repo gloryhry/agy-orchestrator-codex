@@ -12,7 +12,7 @@ from bundle_base import (PROJECT_ROOT, DISPLAY_NAME, DEFAULT_CHECKSUMS, find_asa
                          extract_zip_safely, verified_electron_archive, sha256_file, install_lab, run,
                          bundle_chinese, bundle_context_speed, update_file, replace_once, assert_ui_exclusive,
                          bundle_powertools, patch_preload_powertools, write_build_info,
-                         ANTIGRAVITY_2380_ASAR_SHA256,
+                         ANTIGRAVITY_2380_ASAR_SHA256, ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
                          ANTIGRAVITY_UNPACKED_TREE_SHA256, tree_sha256 as normalized_tree_sha256)
 from bundle_source_check import source_asar_hash_hint, source_component_hash_hint
 from bundle_linux import VERSIONS, ELF64Image
@@ -28,6 +28,12 @@ EXPECTED_ELECTRON_VERSION = '44.9.1'
 LINUX_APP_SHA256 = {
     **{version: entry['files']['app.asar'] for version, entry in VERSIONS.items()},
     '2.38.0': ANTIGRAVITY_2380_ASAR_SHA256,
+    '2.39.0': ANTIGRAVITY_2390_ASAR_SHA256,
+}
+LINUX_UNPACKED_TREE_SHA256 = {
+    **{version: entry['unpacked_sha256'] for version, entry in VERSIONS.items()},
+    '2.38.0': ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    '2.39.0': ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -72,7 +78,7 @@ def identify_verified_source(source):
     entry = VERSIONS.get(version, {
         'files': {'app.asar': LINUX_APP_SHA256.get(version),
                   'bin/language_server': LINUX_X64_SERVER_SHA256.get(version)},
-        'unpacked_sha256': ANTIGRAVITY_UNPACKED_TREE_SHA256,
+        'unpacked_sha256': LINUX_UNPACKED_TREE_SHA256.get(version),
     })
     for name, expected in entry['files'].items():
         path = resources / name
@@ -124,8 +130,8 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     if edition not in ('basic', 'enhanced'):
         raise ValueError('edition must be basic or enhanced')
-    if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
-        raise ValueError('enhanced Linux builds require Chinese UI and context-speed sources')
+    if edition == 'enhanced' and (context_speed_project is None or (zh_project is None and powertools_project is None)):
+        raise ValueError('enhanced Linux builds require context-speed and either Chinese UI or Powertools sources')
     if platform.machine().lower() not in ('x86_64', 'amd64'):
         raise RuntimeError('Linux builds currently require x86_64')
     source = (source or discover_source()).resolve(strict=True)
@@ -174,7 +180,7 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
             patch_context_cap(server, platform='linux', arch='x64', version=version)
         else:
             patch_linux_server(server, version)
-        renderer = patch_renderer(server)
+        renderer = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
         if ssh_enabled:
             write_linux_server_metadata(server, app_root)
         if zh_project:

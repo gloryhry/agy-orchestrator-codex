@@ -15,7 +15,8 @@ from bundled_resources import (
 )
 
 
-def package_installer(output, google_import=False, ssh_server=None, zh_project=None, ssh=True, powertools_project=None):
+def package_installer(output, google_import=False, ssh_server=None, zh_project=None, ssh=True, powertools_project=None,
+                      *, zh_compatible=None):
     powertools = None
     if powertools_project is not None:
         powertools = verified_powertools_payload(
@@ -51,6 +52,8 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
             if zh_project is not None:
                 for source, relative in zh_files(zh_project):
                     archive.write(source, prefix + relative.as_posix())
+                if zh_compatible is not None:
+                    manifest["zh_compatible"] = sorted(set(zh_compatible))
             if powertools is not None:
                 requirements = prefix + "scripts/" + POWERTOOLS_REQUIREMENTS_PATH.name
                 if requirements not in archive.namelist() or archive.read(requirements) != POWERTOOLS_REQUIREMENTS_PATH.read_bytes():
@@ -89,6 +92,7 @@ if __name__ == "__main__":
     parser.add_argument("--linux-server", type=Path, help="Linux x64 language server to embed for SSH")
     parser.add_argument("--no-ssh", action="store_true", help="build a slim package without SSH support or its language server")
     parser.add_argument("--zh-project", type=Path, help="antigravity-zh checkout to embed for the Chinese UI")
+    parser.add_argument("--zh-compatible", nargs="*", help="Host versions verified with the bundled Chinese UI")
     parser.add_argument("--powertools-project", type=Path, help="agy-powertools checkout to embed for Agy Powertools")
     parser.add_argument("--no-powertools", action="store_true", help="omit Agy Powertools from the installer package")
     args = parser.parse_args()
@@ -100,6 +104,7 @@ if __name__ == "__main__":
         package_installer(
             args.output, google_import=args.google_import, ssh_server=ssh_server,
             zh_project=zh_project, ssh=not args.no_ssh, powertools_project=powertools_project,
+            zh_compatible=args.zh_compatible,
         )
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

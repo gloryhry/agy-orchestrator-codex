@@ -35,12 +35,18 @@ def write_asar(path, files):
 class InstalledPayloadTest(unittest.TestCase):
     def create_payload(self, app, edition='basic'):
         root = Path(__file__).resolve().parents[1]
-        (app / '.agy-lab-release.json').write_text(json.dumps({'edition': edition}))
+        identity = {'edition': edition}
+        if edition == 'enhanced':
+            identity['powertools_version'] = '2.20.0'
+        (app / '.agy-lab-release.json').write_text(json.dumps(identity))
         files = {'dist/lab/' + name: (root / 'lab' / name).read_bytes() for name in CORE_MODULES}
         if edition == 'enhanced':
-            files['dist/lab/main.cjs'] += (b"\nrequire('./zh.cjs').enableChinese();\n"
-                                           b"require('./context-speed.cjs').install();\n")
-            for name in ('zh.cjs', 'zh-runtime.js', 'antigravity-zh-LICENSE.txt', 'context-speed.cjs',
+            files['dist/lab/main.cjs'] += b"\nrequire('./context-speed.cjs').install();\n"
+            files['dist/preload.js'] = b'// AGY Lab Powertools IPC bridge (no CDP port).'
+            files['dist/lab/powertools/package.json'] = b'{"version":"2.20.0"}'
+            files['dist/lab/powertools/declared-names.json'] = b'{"powertoolsVersion":"2.20.0","names":["Hub"]}'
+            for name in ('powertools/LICENSE', 'powertools/lib/native-host.mjs',
+                         'powertools/lib/session-parser.mjs', 'powertools/lib/native-cache.mjs', 'context-speed.cjs',
                          'context-speed-payload/plugin.json', 'context-speed-payload/sidecars/monitor/main.mjs',
                          'context-speed-payload/sidecars/monitor/sidecar.json',
                          'context-speed-payload/sidecars/monitor/lab-bootstrap.mjs',
@@ -78,6 +84,23 @@ class InstalledPayloadTest(unittest.TestCase):
                 files = self.create_payload(app, edition)
                 write_asar(app / 'resources/app.asar', files)
                 self.assertEqual(verify_payload(app, edition)['edition'], edition)
+
+    def test_rejects_missing_or_wrong_powertools_in_enhanced_and_leaks_into_basic(self):
+        for edition, path, data in (
+            ('enhanced', 'dist/lab/powertools/lib/native-host.mjs', None),
+            ('enhanced', 'dist/lab/powertools/package.json', b'{"version":"9.9.9"}'),
+            ('basic', 'dist/lab/powertools/LICENSE', b'Unexpected bundled Powertools'),
+        ):
+            with self.subTest(edition=edition, path=path), tempfile.TemporaryDirectory() as temporary:
+                app = Path(temporary)
+                files = self.create_payload(app, edition)
+                if data is None:
+                    del files[path]
+                else:
+                    files[path] = data
+                write_asar(app / 'resources/app.asar', files)
+                with self.assertRaisesRegex(ValueError, 'powertools|Powertools'):
+                    verify_payload(app, edition)
 
 
 class InstalledStartupTest(unittest.TestCase):

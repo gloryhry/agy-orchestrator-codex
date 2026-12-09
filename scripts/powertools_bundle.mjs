@@ -47,7 +47,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   macAutoRelaunch: false,
   autoCheckUpdates: false,
   autoInstallUpdates: false,
-  bundledRules: false,
   externalSubagents: false,
   stageUpdates: false,
   efficientIO: false,
@@ -69,6 +68,26 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   betaAiModel: '',
   betaAiTranslateModel: '',
   betaAiPredictModel: '',
+  betaPromptEnhance: false,
+  betaAiEnhanceModel: '',
+  trustedCompanionAdapters: [],
+  includeCliUsage: false,
+  includeSafetyMonitor: false,
+  includeT3Acp: false,
+  includeOrcaAcp: false,
+  includeExternalAcp: false,
+  extraAcpDirs: [],
+  disabledAcpSourceIds: [],
+  sessionContextLimit: false,
+  localHtmlPreview: false,
+  webdavEnabled: false,
+  webdavUrl: '',
+  webdavUsername: '',
+  webdavRemoteDir: '',
+  webdavSyncSettings: false,
+  webdavSyncThemes: false,
+  webdavSyncI18n: false,
+  webdavSyncAccountMeta: false,
 });
 
 const LAB_DISABLED_SETTINGS_JS = JSON.stringify(LAB_DISABLED_SETTINGS);
@@ -156,8 +175,8 @@ async function adaptBackendModules(libDir) {
 
   await patchFile(path.join(libDir, 'proxy.mjs'), src => replaceOnce(
     src,
-    "    const settingsPath = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools', 'settings.json');\n    if (existsSync(settingsPath)) {",
-    "    const settingsPath = globalThis.__agyLabPowertoolsPaths ? '' : join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools', 'settings.json');\n    if (settingsPath && existsSync(settingsPath)) {",
+    '    config = readCachedSettingsProxy(settingsPath);',
+    '    config = globalThis.__agyLabPowertoolsPaths ? null : readCachedSettingsProxy(settingsPath);',
     'proxy.mjs resolveEffectiveProxyConfig',
   ));
 
@@ -171,14 +190,29 @@ async function adaptBackendModules(libDir) {
     );
     src = replaceOnce(
       src,
-      "    get() {\n      try { return normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}); }\n      catch { return normalizeSettings({}); }\n    },",
-      `    get() {\n      ${enforce}\n      try { return labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {})); }\n      catch { return labSafe(normalizeSettings({})); }\n    },`,
+      `  let current = DEFAULT_SETTINGS;
+  return {
+    peek() { return { ...current }; },
+    get() {
+      try {
+        current = existsSync(path) ? normalizeSettings(JSON.parse(readFileSync(path, 'utf8'))) : normalizeSettings({});
+      }
+      catch { current = normalizeSettings({}); }`,
+      `  ${enforce}
+  let current = labSafe(DEFAULT_SETTINGS);
+  return {
+    peek() { return { ...current }; },
+    get() {
+      try {
+        current = labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}));
+      }
+      catch { current = labSafe(normalizeSettings({})); }`,
       'settings.mjs get',
     );
     return replaceOnce(
       src,
-      '      const value = normalizeSettings({ ...this.get(), ...patch });',
-      `      ${enforce}\n      const value = labSafe(normalizeSettings({ ...this.get(), ...patch }));`,
+      '      const value = normalizeSettings({ ...existing, ...syncedPatch });',
+      '      const value = labSafe(normalizeSettings({ ...existing, ...syncedPatch }));',
       'settings.mjs set',
     );
   });
@@ -192,8 +226,8 @@ async function adaptBackendModules(libDir) {
     );
     src = replaceOnce(
       src,
-      "export function startNativeIntegration({ parseSessionData, portFile, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady, connect=connectCdp,discover=nativeDeclarations,",
-      "export function startNativeIntegration({ parseSessionData, portFile, listTargets, labMode = false, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady, connect=connectCdp,discover=nativeDeclarations,",
+      "export function startNativeIntegration({ parseSessionData = defaultParseSessionData, portFile, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady, connect=connectCdp,discover=nativeDeclarations,",
+      "export function startNativeIntegration({ parseSessionData = defaultParseSessionData, portFile, listTargets, labMode = false, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady, connect=connectCdp,discover=nativeDeclarations,",
       'native-host.mjs startNativeIntegration signature',
     );
     src = replaceOnce(
@@ -214,7 +248,13 @@ async function adaptBackendModules(libDir) {
       '  function pollCodexWorkerCompletion() {\n    if (labMode || !codexQuotaEnabled() || isRemoteSshEnvironment({ platform, env, wsl })) {',
       'native-host.mjs pollCodexWorkerCompletion',
     );
-    const labRpcGuard = `        if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow|sync)\\./.test(request.method)) {
+    src = replaceOnce(
+      src,
+      'delete globalThis.__agyCompatibilityError;try{delete globalThis.__agyScopeExports;}catch{}',
+      'delete globalThis.__agyCompatibilityError;if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}',
+      'native-host.mjs keep build-time scope bindings on reinjection',
+    );
+    const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow|sync)\\./.test(request.method)) {
           if (request.method === 'update.check' || request.method === 'update.autoCheck') reply = { status: 'current', version: pluginVersion, labManaged: true };
           else if (request.method === 'update.status') reply = { status: 'idle', labManaged: true };
           else if (request.method === 'update.dismiss' || request.method === 'update.localizeNotes') reply = { ok: true, notes: '', labManaged: true };
@@ -233,7 +273,16 @@ async function adaptBackendModules(libDir) {
         else if (labMode && request.method === 'codexQuota.read') {
           reply = { codexQuota: null, labManaged: true };
         }
-        else if (labMode && ['beta.ensureLoaded', 'beta.translateThinking', 'beta.translateBatch', 'beta.abortTranslate', 'beta.clearTranslateCache'].includes(request.method)) {
+        else if (labMode && request.method === 'acpSources.list') {
+          reply = { ok: true, sources: [], labManaged: true };
+        }
+        else if (labMode && request.method === 'mods.list') {
+          reply = { ok: true, mods: [], catalog: [], labManaged: true };
+        }
+        else if (labMode && request.method === 'htmlPreview.register') {
+          throw new Error('AGY Lab 暂不支持本地 HTML 预览服务');
+        }
+        else if (labMode && ['beta.ensureLoaded', 'beta.translateThinking', 'beta.translateBatch', 'beta.abortTranslate', 'beta.clearTranslateCache', 'beta.enhancePrompt', 'beta.abortEnhance', 'beta.retitleConversation'].includes(request.method)) {
           reply = { ok: false, code: 'disabled', labManaged: true, error: 'AGY Lab 不向外部服务发送会话内容用于翻译' };
         }
         else if (labMode && ['beta.providersList', 'beta.providerSave', 'beta.providerDelete', 'beta.aiListModels', 'beta.aiTest', 'beta.predictIntent', 'beta.abortPredict'].includes(request.method)) {
@@ -242,7 +291,10 @@ async function adaptBackendModules(libDir) {
             : { ok: false, suggestion: '', skipped: true, labManaged: true, error: '自定义 AI 供应商已由 AGY Lab 原生模型连接管理替代' };
         }
         else if (request.method === 'state') {`;
-    src = replaceOnce(src, "        if (request.method === 'state') {", labRpcGuard, 'native-host.mjs labMode RPC guard');
+    src = replaceOnce(src, "        else if (request.method === 'state') {", labRpcGuard, 'native-host.mjs labMode RPC guard');
+    src = replaceOnce(src, '        if (webdavRequest) {', `        if (labMode && webdavRequest) {
+          reply = { ok: false, enabled: false, labManaged: true, error: 'AGY Lab 已停用 WebDAV 同步' };
+        } else if (webdavRequest) {`, 'native-host.mjs Lab WebDAV guard');
     src = replaceOnce(
       src,
       `      const port = Number(readFileSync(activePortFile, 'utf8').split('\\n')[0]);
@@ -280,20 +332,26 @@ async function adaptFrontendModules(libDir) {
   await patchFile(path.join(libDir, 'native-client.js'), src => {
     src = replaceOnce(
       src,
-      '  function configureRequest(base) {\n    const config=tc(I.CascadeConfigSchema,base);',
-      '  function configureRequest(base) {\n    if(globalThis.__agyLabManaged)return base;\n    const config=tc(I.CascadeConfigSchema,base);',
+      'const forceRefresh = Boolean(opts?.forceRefresh);',
+      'const forceRefresh = !globalThis.__agyLabManaged && Boolean(opts?.forceRefresh);',
+      'native-client.js disable forced cloud quota refresh',
+    );
+    src = replaceOnce(
+      src,
+      "  function configureRequest(base,cascadeId='') {\n    const config=tc(I.CascadeConfigSchema,base);",
+      "  function configureRequest(base,cascadeId='') {\n    if(globalThis.__agyLabManaged)return base;\n    const config=tc(I.CascadeConfigSchema,base);",
       'native-client.js configureRequest guard',
     );
     src = replaceOnce(
       src,
-      '    const hasConfigOverride=contextLimit>0||stageUpdatesEnabled||efficientIOEnabled;',
-      '    const hasConfigOverride=!globalThis.__agyLabManaged&&(contextLimit>0||stageUpdatesEnabled||efficientIOEnabled);',
+      '    const hasConfigOverride=contextLimit>0||sessionContextLimits.size>0||stageUpdatesEnabled||efficientIOEnabled;',
+      '    const hasConfigOverride=!globalThis.__agyLabManaged&&(contextLimit>0||sessionContextLimits.size>0||stageUpdatesEnabled||efficientIOEnabled);',
       'native-client.js hasConfigOverride guard',
     );
     src = replaceOnce(
       src,
-      '        const activeConfigOverride=runtimeEnabled&&(contextLimit>0||stageUpdatesEnabled||efficientIOEnabled);',
-      '        const activeConfigOverride=!globalThis.__agyLabManaged&&runtimeEnabled&&(contextLimit>0||stageUpdatesEnabled||efficientIOEnabled);',
+      '        const activeConfigOverride=runtimeEnabled&&(contextLimit>0||(cid&&sessionContextLimits.has(cid))||stageUpdatesEnabled||efficientIOEnabled);',
+      '        const activeConfigOverride=!globalThis.__agyLabManaged&&runtimeEnabled&&(contextLimit>0||(cid&&sessionContextLimits.has(cid))||stageUpdatesEnabled||efficientIOEnabled);',
       'native-client.js activeConfigOverride guard',
     );
     src = replaceOnce(
@@ -302,6 +360,9 @@ async function adaptFrontendModules(libDir) {
       '  function setStageUpdates(enabled){\n    stageUpdatesEnabled=!globalThis.__agyLabManaged&&enabled===true;installRequestOverrides();',
       'native-client.js setStageUpdates guard',
     );
+    src = replaceOnce(src, '  function setSessionContextLimit(cascadeId,limit){',
+      '  function setSessionContextLimit(cascadeId,limit){\n    if(globalThis.__agyLabManaged)return 0;',
+      'native-client.js setSessionContextLimit guard');
     return replaceOnce(
       src,
       '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {',
@@ -340,7 +401,7 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       '      for(const sec of sections){\n        if(!trimmedQuery&&sec.category!==activeCat)continue;',
-      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&(sec.category==='beta'||labHiddenSections.has(sec.id)))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
+      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync','system-webdav']);\n      const labHiddenItems=new Set(['externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota','extraUsageSources','localHtmlPreview','sessionContextLimit']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&(sec.category==='beta'||labHiddenSections.has(sec.id)))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
       'native-panels.js hide conflicting sections',
     );
     src = replaceOnce(
@@ -390,27 +451,25 @@ async function adaptFrontendModules(libDir) {
     );
     src = replaceOnce(
       src,
-      "        const targetPath=cssPath||'~/.gemini/antigravity/plugin_data/agy-powertools/custom.css';",
-      "        const targetPath=cssPath||text('AGY Lab 数据目录中的 powertools/custom.css','powertools/custom.css in the AGY Lab data folder');",
-      'native-panels.js customCss targetPath fallback',
+      `      const fallbackPath=isDefaultTheme
+        ?'~/.gemini/antigravity/plugin_data/agy-powertools/custom.css'
+        :\`~/.gemini/antigravity/plugin_data/agy-powertools/themes/\${activeTheme}.css\`;`,
+      `      const fallbackPath=isDefaultTheme
+        ?text('AGY Lab 数据目录中的 powertools/custom.css','powertools/custom.css in the AGY Lab data folder')
+        :text(\`AGY Lab 数据目录中的 powertools/themes/\${activeTheme}.css\`,\`powertools/themes/\${activeTheme}.css in the AGY Lab data folder\`);`,
+      'native-panels.js customCss path fallback',
     );
     src = replaceOnce(
       src,
-      "            'Reference guide (stable DOM selectors & recipes): ~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',\n",
+      "            'Reference guide (stable DOM selectors, body[data-agy-theme] & --onyx-* variables): ~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',\n",
       '',
       'native-panels.js customCss en prompt guide',
     );
-    src = replaceOnce(
-      src,
-      "          '选择器速查与参考文档：~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',\n",
-      '',
-      'native-panels.js customCss zh prompt guide',
-    );
     return replaceOnce(
       src,
-      "            text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 Powertools 数据目录中的 custom.css，或通过 Sidecar 关闭恢复。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete custom.css in the Powertools data folder, or disable via Sidecar.')))",
-      "            text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 AGY Lab 数据目录中的 powertools/custom.css。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete powertools/custom.css in the AGY Lab data folder.')))",
-      'native-panels.js customCss safety hint',
+      "          '选择器速查、主题变量与参考文档：~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',\n",
+      '',
+      'native-panels.js customCss zh prompt guide',
     );
   });
 
@@ -428,12 +487,15 @@ async function adaptFrontendModules(libDir) {
       '    function needsBackgroundQuotaSync() {\n      if (globalThis.__agyLabManaged) return false;',
       'native-ui.js disable background quota polling',
     );
-    src = replaceOnce(
-      src,
-      '        .then(() => adapter.service().retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {}))',
-      '        .then(() => adapter.service().retrieveUserQuotaSummary(!globalThis.__agyLabManaged && isForce ? { forceRefresh: true } : {}))',
-      'native-ui.js disable forced cloud quota refresh',
-    );
+    for (const [service, args] of [
+      ['svc', 'isForce ? { forceRefresh: true } : {}'],
+      ['adapter', 'isForce ? { forceRefresh: true } : {}'],
+      ['ccs', 'Boolean(isForce)'],
+    ]) {
+      const call = `return ${service}.retrieveUserQuotaSummary(`;
+      src = replaceOnce(src, `${call}${args});`, `${call}!globalThis.__agyLabManaged && ${args});`,
+        `native-ui.js disable forced cloud quota refresh (${service})`);
+    }
     src = replaceOnce(
       src,
       '    function loadProxyStatus() {',
@@ -475,14 +537,14 @@ async function adaptFrontendModules(libDir) {
       src,
       `      return h(R.Fragment, null,
         h('div', { className: 'flex flex-col px-2 pt-1.5 pb-1', 'data-testid': 'agy-context-breakdown' },
-          h('div', { className: 'flex items-center justify-between gap-2 mb-1.5', 'data-pt-tip': sectionTip },`,
+          showSessionLimitControl && h('div', { className: 'agy-ctx-limit-box', 'data-testid': 'agy-session-context-limit-box' },`,
       `      const showStepCache = !cw.compactedPending && stepTotalIn > 0;
       return h(R.Fragment, null,
         (!extrasOnly || showStepCache) && h(R.Fragment, null,
           extrasOnly && separator('step-cache-separator'),
           h('div', { className: extrasOnly ? 'flex flex-col px-2 pt-1 pb-1.5' : 'flex flex-col px-2 pt-1.5 pb-1', 'data-testid': 'agy-context-breakdown' },
             !extrasOnly && h(R.Fragment, null,
-              h('div', { className: 'flex items-center justify-between gap-2 mb-1.5', 'data-pt-tip': sectionTip },`,
+              showSessionLimitControl && h('div', { className: 'agy-ctx-limit-box', 'data-testid': 'agy-session-context-limit-box' },`,
       'native-ui.js ContextDetails extrasOnly open',
     );
     src = replaceOnce(

@@ -7,8 +7,11 @@ import path from 'node:path';
 function patchSettings(src, replaceOnce) {
   return replaceOnce(
     src,
-    '      try { return labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, \'utf8\')) : {})); }',
-    '      try { const raw = existsSync(path) ? JSON.parse(readFileSync(path, \'utf8\')) : {}; const seeded = (globalThis.__agyLabPowertoolsPaths && raw && typeof raw === \'object\' && !Object.hasOwn(raw, \'overviewCodexQuota\')) ? { overviewCodexQuota: true, ...raw } : raw; return labSafe(normalizeSettings(seeded)); }',
+    "        current = labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}));",
+    `        const raw = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+        const seeded = globalThis.__agyLabPowertoolsPaths && raw && typeof raw === 'object' && !Object.hasOwn(raw, 'overviewCodexQuota')
+          ? { overviewCodexQuota: true, ...raw } : raw;
+        current = labSafe(normalizeSettings(seeded));`,
     'settings.mjs default overviewCodexQuota on in Lab',
   );
 }
@@ -16,8 +19,8 @@ function patchSettings(src, replaceOnce) {
 function patchHost(src, replaceOnce) {
   src = replaceOnce(
     src,
-    'export function startNativeIntegration({ parseSessionData, portFile, listTargets, labMode = false,',
-    'export function startNativeIntegration({ parseSessionData, portFile, listTargets, labMode = false, labChatgptQuota = null,',
+    'portFile, listTargets, labMode = false,',
+    'portFile, listTargets, labMode = false, labChatgptQuota = null,',
     'native-host.mjs labChatgptQuota param',
   );
   src = replaceOnce(
@@ -28,24 +31,22 @@ function patchHost(src, replaceOnce) {
   );
   src = replaceOnce(
     src,
-    `          const activeEmail = typeof request.accountKey === 'string' ? request.accountKey.trim().toLowerCase() : '';
-          if (!sshHost && activeEmail && accounts.canRecordQuota(activeEmail, { multiAccountEnabled: settings.get().multiAccount })) {`,
-    `          const activeEmail = typeof request.accountKey === 'string' ? request.accountKey.trim().toLowerCase() : '';
-          const labGoogleEmails = (!sshHost && labMode && typeof labChatgptQuota?.readGoogleEmails === 'function')
+    '          if (!sshHost && activeEmail && accounts.canRecordQuota(activeEmail, { multiAccountEnabled: multiAccount })) {',
+    `          const labGoogleEmails = (!sshHost && labMode && typeof labChatgptQuota?.readGoogleEmails === 'function')
             ? await Promise.resolve(labChatgptQuota.readGoogleEmails()).catch(() => [])
             : [];
           if (!sshHost && labMode && Array.isArray(labGoogleEmails)) cachedLabGoogleCount = labGoogleEmails.length;
-          if (!sshHost && activeEmail && accounts.canRecordQuota(activeEmail, { multiAccountEnabled: settings.get().multiAccount })) {`,
+          if (!sshHost && activeEmail && accounts.canRecordQuota(activeEmail, { multiAccountEnabled: multiAccount })) {`,
     'native-host.mjs dashboard prefetch Lab Google emails',
   );
   src = replaceOnce(
     src,
-    `          const accountEmails = sshHost
-            ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
-            : [...new Set([...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
-    `          const accountEmails = sshHost
-            ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
-            : [...new Set([...(Array.isArray(labGoogleEmails) ? labGoogleEmails : []), ...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
+    `            const accountEmails = sshHost
+              ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
+              : [...new Set([...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
+    `            const accountEmails = sshHost
+              ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
+              : [...new Set([...(Array.isArray(labGoogleEmails) ? labGoogleEmails : []), ...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
     'native-host.mjs dashboard saved Google accountEmails',
   );
   src = replaceOnce(
@@ -82,7 +83,7 @@ function patchHost(src, replaceOnce) {
   );
   src = replaceOnce(
     src,
-    '  const broadcastCustomCss = (css, { settingsObj = settings.get(), revision = customCssRevision } = {}) => {',
+    '  const broadcastCustomCss = ',
     `  const unsubscribeLabChatgptQuota = labMode && typeof labChatgptQuota?.subscribe === 'function'
     ? labChatgptQuota.subscribe(event => {
       if (stopped) return;
@@ -100,7 +101,7 @@ function patchHost(src, replaceOnce) {
         if (!client.sshHost && client.sshKind !== 'ssh') void client.send('Runtime.evaluate', { expression }).catch(() => {});
       }
     }) : null;
-  const broadcastCustomCss = (css, { settingsObj = settings.get(), revision = customCssRevision } = {}) => {`,
+  const broadcastCustomCss = `,
     'native-host.mjs labQuota subscribe',
   );
   return replaceOnce(
@@ -257,7 +258,14 @@ function patchPanels(src, replaceOnce) {
   );
   src = replaceOnce(
     src,
-    '      return h(\'div\',{className:\'pt-stack\'},\n        section(opts.multiAccount?text(\'当前账号额度\',\'Current account quota\'):text(\'订阅\',\'Subscription\'),h(TP,null,h(UP,{label:currentLabel,\'data-testid\':\'agy-setting-row-current-plan\',rightElement:h(PlanBadge)}))),',
+    '          env.capabilities?.()?.email,env.isRemoteSsh?.()];',
+    '          env.capabilities?.()?.email,env.isRemoteSsh?.(),env.labQuota?.()];',
+    'native-panels.js Quotas tracks Lab quota updates',
+  );
+  src = replaceOnce(
+    src,
+    `      return h('div',{className:'pt-stack'},
+        section(opts.multiAccount?text('当前账号额度','Current account quota'):text('订阅','Subscription'),h(TP,null,h(UP,{label:currentLabel,'data-testid':'agy-setting-row-current-plan',`,
     `      const labQuota=globalThis.__agyLabManaged&&!isRemoteSsh?env.labQuota?.():null;
       R.useEffect?.(()=>{
         if(globalThis.__agyLabManaged&&!isRemoteSsh)void env.refreshLabQuota?.(false);
@@ -417,10 +425,10 @@ function patchPanels(src, replaceOnce) {
         ?text('当前 Google 账号','Current Google account')
         :(opts.multiAccount?text('当前账号额度','Current account quota'):text('订阅','Subscription'));
       const labPlanLabel=globalThis.__agyLabManaged&&!isRemoteSsh&&!opts.multiAccount&&labGoogleAccounts.length>1&&cap.email
-        ?h('span',{style:{fontWeight:'var(--agy-fw-medium,500)'}},cap.email)
+        ?h('span',{style:{fontWeight:'var(--agy-fw-medium,500)'}},shownAccountEmail(cap.email,privacyMode))
         :currentLabel;
       return h('div',{className:'pt-stack'},
-        section(labSectionTitle,h(TP,null,h(UP,{label:labPlanLabel,'data-testid':'agy-setting-row-current-plan',rightElement:h(PlanBadge)}))),`,
+        section(labSectionTitle,h(TP,null,h(UP,{label:labPlanLabel,'data-testid':'agy-setting-row-current-plan',`,
     'native-panels.js Quotas Lab Google & ChatGPT cards setup',
   );
   src = replaceOnce(
@@ -432,14 +440,22 @@ function patchPanels(src, replaceOnce) {
   // Wire Page and QuickPopover to pass dashboard into Quotas, fetch dashboard on quota tab, and refresh labQuota on manual refresh.
   src = replaceOnce(
     src,
+    "      const tracksDashboard=enabled&&viewMode==='main'&&['overview','requests','errors','pricing'].includes(tab);",
+    `      const needsDashboard=['overview','requests','errors','pricing'].includes(tab)||(globalThis.__agyLabManaged&&tab==='quota');
+      const tracksDashboard=enabled&&viewMode==='main'&&needsDashboard;`,
+    'native-panels.js Page tracks dashboard updates on quota tab',
+  );
+  src = replaceOnce(
+    src,
     '        try{await env.loadDashboard(force);setError(\'\');}',
     '        try{await Promise.all([env.loadDashboard(force),globalThis.__agyLabManaged?Promise.resolve(env.refreshLabQuota?.(force)).catch(()=>{}):Promise.resolve()]);setError(\'\');}',
     'native-panels.js Page load refreshes labQuota',
   );
   src = replaceOnce(
     src,
-    '        const needsDashboard=tab===\'overview\'||tab===\'requests\'||tab===\'errors\'||tab===\'pricing\';',
-    '        const needsDashboard=tab===\'overview\'||tab===\'requests\'||tab===\'errors\'||tab===\'pricing\'||(globalThis.__agyLabManaged&&tab===\'quota\');',
+    `        const needsDashboard=tab==='overview'||tab==='requests'||tab==='errors'||tab==='pricing';
+        if(!enabled||!needsDashboard||viewMode==='subagents')return;`,
+    '        if(!enabled||!needsDashboard||viewMode===\'subagents\')return;',
     'native-panels.js Page needsDashboard on quota tab',
   );
   src = replaceOnce(

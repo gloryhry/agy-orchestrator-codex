@@ -16,12 +16,20 @@ MANIFEST = BUNDLED_ROOT / "manifest.json"
 ZH_SUBDIRS = ("src", "runtime", "locales")
 POWERTOOLS_REQUIREMENTS_PATH = Path(__file__).with_name("powertools-required.json")
 POWERTOOLS_REQUIRED = frozenset(json.loads(POWERTOOLS_REQUIREMENTS_PATH.read_text(encoding="utf-8")))
-# WhiteBr1ck/agy-powertools 2.19.15, reviewed local release snapshot. Pin both the
-# file names (before reading unknown additions) and the exact bytes that go in the ZIP.
+# Reviewed WhiteBr1ck/agy-powertools release snapshot. Pin both the file names
+# (before reading unknown additions) and the exact bytes that go in the ZIP.
 POWERTOOLS_RELEASE_SHA256 = {
-    "2.19.15": (
-        "78617148070b1eea240a8df5797ead2862e5462c92eecd9c21201c92520a014f",
-        "b62b06dff7bbe5684077c44b2a66bb0f4bf556ae02c67b7a1fd1de29bdaab464",
+    "2.20.0": (
+        "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
+        "37a660567731c655a15a992bb51e95fefdd9d9b175d30ecd8db032e024b4ce64",
+    ),
+}
+# Exact LF checkout bytes of WhiteBr1ck/agy-powertools v2.20.0 (34128f2).
+# The upstream release ZIP uses CRLF for many of the same reviewed files.
+POWERTOOLS_GIT_RELEASE_SHA256 = {
+    "2.20.0": (
+        "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
+        "0eb2010e6caebdfee25e60290666ea6d4e66a79538fbb80f55dbcf89962b1889",
     ),
 }
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"
@@ -126,7 +134,7 @@ def powertools_payload_sha256(payload):
     return digest.hexdigest()
 
 
-def verified_powertools_payload(names, read_file):
+def verified_powertools_payload(names, read_file, *, git_checkout=False):
     """Return the version and vetted bytes from a source tree or an installer ZIP."""
     missing = POWERTOOLS_REQUIRED.difference(names)
     if missing:
@@ -137,7 +145,8 @@ def verified_powertools_payload(names, read_file):
     except ValueError as error:
         raise RuntimeError("Agy Powertools package.json 无效。") from error
     version = data.get("version") if isinstance(data, dict) else None
-    pin = POWERTOOLS_RELEASE_SHA256.get(version) if isinstance(version, str) else None
+    pins = POWERTOOLS_GIT_RELEASE_SHA256 if git_checkout else POWERTOOLS_RELEASE_SHA256
+    pin = pins.get(version) if isinstance(version, str) else None
     if pin is None:
         raise RuntimeError("Agy Powertools 版本未登记，无法打包发布。")
     if powertools_inventory_sha256(names) != pin[0]:

@@ -71,7 +71,7 @@ function requestExchange(endpoints, send) {
   }
 
   async function reply(id, call, response) {
-    response.once('error', error => { void fail(id, error); });
+    response.on('error', error => { void fail(id, error); });
     try {
       await send({ op: 'headers', id, status: response.statusCode, headers: response.headers });
       for await (const bytes of response) {
@@ -98,7 +98,7 @@ function requestExchange(endpoints, send) {
       hostname: target.hostname, port: target.port, agent, method, path, headers,
     }, response => { void reply(id, call, response); });
     call.request = request;
-    request.once('error', error => { void fail(id, error); });
+    request.on('error', error => { void fail(id, error); });
     for (const chunk of call.body) request.write(chunk);
     call.body = undefined;
     request.end();

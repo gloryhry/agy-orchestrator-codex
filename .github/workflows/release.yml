@@ -3,6 +3,8 @@ name: Native release
 on:
   push:
     tags: ['v*']
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
   workflow_dispatch:
     inputs:
       version:
@@ -37,6 +39,12 @@ env:
 
 jobs:
   prepare:
+    # Same-repository PRs may opt into the full native acceptance matrix.
+    # Real publication remains restricted to v* tag pushes.
+    if: >-
+      ${{ github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
+           startsWith(github.event.pull_request.title, '[native-check]')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -57,7 +65,7 @@ jobs:
           if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
           python3 scripts/release.py "${args[@]}"
       - id: addons
-        name: Resolve current default-branch addon revisions
+        name: Read pinned enhanced addon revisions
         run: python3 scripts/release_inputs.py --resolve-addons --github-output "$GITHUB_OUTPUT"
 
   tests:

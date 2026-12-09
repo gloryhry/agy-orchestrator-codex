@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from bundle_login import STORAGE_LITERALS, literal_block, patch_x64_layout  # noqa: E402
+from bundle_login import STORAGE_LITERALS, _x64_originals, literal_block, patch_x64_layout  # noqa: E402
 from bundle_macos_x64 import MACOS_X64_CAP_PATCHES, MACOS_X64_LAYOUTS, MachOX64Image  # noqa: E402
 from platform_macos import macho_arch  # noqa: E402
 from test_bundle_wsl import FlatImage, populated_flat  # noqa: E402
@@ -27,11 +27,7 @@ def make_macho(vmaddr=0x100000000, fileoff=0, filesz=0x80):
 class MacOSX64LayoutTest(unittest.TestCase):
     def test_instruction_templates_target_native_literals(self):
         for layout in MACOS_X64_LAYOUTS.values():
-            targets = {
-                "account": layout.original_account_rva,
-                "fallback": layout.original_fallback_rva,
-                "plugin": layout.original_plugin_rva,
-            }
+            targets = _x64_originals(layout)
             for patch in layout.loads:
                 with self.subTest(rva=hex(patch.rva), function=patch.function):
                     expected = bytes.fromhex(patch.expected_hex)

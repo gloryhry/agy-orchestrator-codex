@@ -7,16 +7,17 @@
 import path from 'node:path';
 
 function patchUi(src, replaceOnce) {
+  const consumeRequestedTab = "    const consumeRequestedTab=()=>{const next=requestedTab;requestedTab='';return next;};";
   src = replaceOnce(
     src,
-    '    const openManagementTab=tabName=>{requestedTab=tabName;emit();void adapter.router?.()?.navigate?.({to:\'/powertools\'});};',
-    `    const openManagementTab=tabName=>{requestedTab=tabName;emit();void adapter.router?.()?.navigate?.({to:'/powertools'});};
-    const offLabOpenPanel=globalThis.__agyLabManaged&&typeof globalThis.__agyLabBridge?.on==='function'
+    consumeRequestedTab,
+    `    const offLabOpenPanel=globalThis.__agyLabManaged&&typeof globalThis.__agyLabBridge?.on==='function'
       ?globalThis.__agyLabBridge.on('open-panel',payload=>{
         if(disposed)return;
         const tab=payload?.tab==='models'?'models':(payload?.tab==='settings'||payload?.tab==='env'?'settings':'quota');
         openManagementTab(tab);
-      }):null;`,
+      }):null;
+${consumeRequestedTab}`,
     'native-ui.js Lab open-panel listener',
   );
   return replaceOnce(
@@ -112,8 +113,8 @@ function patchPanels(src, replaceOnce) {
 
   src = replaceOnce(
     src,
-    '      return h(\'div\',{className:\'pt-stack\'},\n        section(labSectionTitle,h(TP,null,h(UP,{label:labPlanLabel,\'data-testid\':\'agy-setting-row-current-plan\',rightElement:h(PlanBadge)}))),',
-    `      const labGoogleOverlay=R.useMemo(()=>({
+    '      const labSectionTitle=',
+    `      const labGoogleOverlay=useMemo(()=>({
         byEmail:new Map(labGoogleAccounts.map(a=>[String(a.email||'').trim().toLowerCase(),a])),
         liveGroups,
         capEmail,
@@ -121,8 +122,7 @@ function patchPanels(src, replaceOnce) {
         usageByEmail:labUsageByGoogleEmail,
         formatMoney:money
       }),[labQuota,groups,capEmail,cap.plan,quotaDashboard]);
-      return h('div',{className:'pt-stack'},
-        section(labSectionTitle,h(TP,null,h(UP,{label:labPlanLabel,'data-testid':'agy-setting-row-current-plan',rightElement:h(PlanBadge)}))),`,
+      const labSectionTitle=`,
     'native-panels.js Quotas memoize labGoogleOverlay unconditionally',
   );
   src = replaceOnce(

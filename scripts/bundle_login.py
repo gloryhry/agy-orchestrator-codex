@@ -154,12 +154,40 @@ MACOS_2_38 = MacLayout(
     ),
 )
 
+MACOS_2_39 = MacLayout(
+    cave_offset=0x80C9000,
+    native_account_offset=0x37EE30F,
+    native_fallback_offset=0x378E731,
+    native_plugin_offset=0x3897C2A,
+    native_byok_offset=0x3860A13,
+    native_unified_offset=0x389834A,
+    loads=(
+        MacLoad(0x2B416A4, "606500b0003c0c91610180d2", 0, "account"),      # authclient.NewAuthClient (unified flag)
+        MacLoad(0x2B41860, "606500b0003c0c91610180d2", 0, "account"),      # authclient.NewAuthClient (keyring marker)
+        MacLoad(0x2B41890, "626500b0423c0c91630180d2", 2, "account"),      # authclient.NewAuthClient
+        MacLoad(0x2B419A8, "a86a00f008290d91690280d2", 8, "unified"),      # authclient.NewAuthClient (unified)
+        MacLoad(0x2673BD0, "c58800f0a5c41c91e60b40b2", 5, "fallback", 6),  # codeassistclient.DefaultKeyringMarkerPath
+        MacLoad(0x26A83B8, "258700d0a5c41c91e60b40b2", 5, "fallback", 6),  # codeassistclient.DefaultUnifiedSessionFlagPath
+        MacLoad(0x26AD624, "038700b063c41c91e40b40b2", 3, "fallback", 4),  # codeassistclient.DefaultTokenFilePath
+        MacLoad(0xEEA014, "23480190633c0c91640180d2", 3, "account"),       # authstore.pluginFallbackPath
+        MacLoad(0xEEA4F4, "23480190633c0c91640180d2", 3, "account"),       # authstore.geminiAPIKeyFallbackPath
+        MacLoad(0xEEB5B8, "034801f0633c0c91640180d2", 3, "account"),       # authstore.scopeFilePath
+        MacLoad(0x1130ED8, "e33501d0633c0c91640180d2", 3, "account"),      # sandboxproxy.defaultNeedsAuthCachePath
+        MacLoad(0xEE9C64, "614d01d021a83091620280d2", 1, "plugin"),        # authstore.keychainAvailable
+    ),
+    pointers=(
+        MacPointer(0x80DC060, "plugin"),  # keychainStore of authstore.newUnscopedPluginAuthStore
+        MacPointer(0x80DC070, "byok"),    # keychainStore of authstore.NewGeminiAPIKeyStore
+    ),
+)
+
 MACOS_LAYOUTS = {
     "2.35.1": MACOS_2_35,
     "2.35.2": MACOS_2_35,
     "2.36.0": MACOS_2_36,
     "2.37.0": MACOS_2_37,
     "2.38.0": MACOS_2_38,
+    "2.39.0": MACOS_2_39,
 }
 
 
@@ -355,6 +383,42 @@ WINDOWS_X64_LAYOUTS = {
         pointers=(
             X64Pointer(0x4C4D180, "plugin", "authstore.newUnscopedPluginAuthStore"),
             X64Pointer(0x4C4D190, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
+    "2.39.0": X64Layout(
+        cave_rva=0x400,
+        account_rva=0x400,
+        fallback_rva=0x40C,
+        plugin_rva=0x415,
+        byok_rva=0x429,
+        unified_rva=0x43A,
+        original_account_rva=0x4356377,
+        original_fallback_rva=0x42F64AA,
+        original_plugin_rva=0x44017FD,
+        original_byok_rva=0x43C97B0,
+        original_unified_rva=0x4401FEE,
+        loads=(
+            X64LeaPatch(0x3450419, "488d05575ff000", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x34506A5, "488d05cb5cf000", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x34506E9, "488d0d875cf000", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x3450880, "488d156717fb00", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0x1225006, "488d156a131303", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x1225506, "488d156a0e1303", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x1226751, "488d151ffc1203", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x14B2951, "488d151f3aea02", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x2E641D9, "488d15ca224901", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x2EA3164, "488d153f334501", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x2EA8FA6, "488d15fdd44401", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0x1224C59, "488d1d9dcb1d03", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x2E641CD, "48c78424b000000007000000", 8, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2EA3158, "48c784248000000007000000", 8, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x2EA8F9D, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0x4DA6D90, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x4DA6DA0, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
 }

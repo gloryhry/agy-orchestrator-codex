@@ -242,7 +242,7 @@ function assertExternalProgress(readProgress, dataDir) {
   const execution = { conversationId, status: 2, turnStartStepIndex: 0,
     live: { lastCase: 'userInput', lastActivityAtMs: 1500 } };
   const activity = { phaseStartedAtMs: 98000, lastActivityAtMs: 99000 };
-  const read = (signal, state = execution) => readProgress(dataDir, conversationId, [latest], steps, 100000, null, state, signal);
+  const read = (signal, state = execution) => readProgress(dataDir, conversationId, [latest], steps, 100000, null, state, undefined, signal);
   const waiting = read(null);
   assert.equal(waiting.phaseDetail, 'waiting-model');
   for (const [signal, phase, detail] of [
