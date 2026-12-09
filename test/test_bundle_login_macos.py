@@ -69,18 +69,26 @@ class MacLayoutTest(unittest.TestCase):
                 continue
             self.assertEqual(sum(load.literal == "plugin" for load in layout.loads), 7)
 
-    def test_static_service_names_point_to_lab_names(self):
-        layout = MACOS_LAYOUTS["2.38.0"]
-        self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
-        with tempfile.TemporaryFile() as stream:
-            write_fixture(stream, layout)
-            patch_macos_layout(stream, layout)
-            names = {"plugin": b"agy-lab-001.plugins", "byok": b"agy-lab-001.byok"}
-            for pointer in layout.pointers:
-                stream.seek(pointer.offset)
-                address, length = struct.unpack("<QQ", stream.read(16))
-                stream.seek(address - IMAGE_BASE)
-                self.assertEqual(stream.read(length + 1), names[pointer.literal] + b"\0")
+    def test_static_service_and_unified_account_names_point_to_lab_names(self):
+        names = {"plugin": b"agy-lab-001.plugins", "byok": b"agy-lab-001.byok"}
+        for version, unified_count in (("2.38.0", 0), ("2.39.0", 1)):
+            layout = MACOS_LAYOUTS[version]
+            with self.subTest(version=version), tempfile.TemporaryFile() as stream:
+                self.assertEqual({pointer.literal for pointer in layout.pointers}, set(names))
+                unified_loads = [load for load in layout.loads if load.literal == "unified"]
+                self.assertEqual(len(unified_loads), unified_count)
+                write_fixture(stream, layout)
+                patch_macos_layout(stream, layout)
+                for pointer in layout.pointers:
+                    stream.seek(pointer.offset)
+                    address, length = struct.unpack("<QQ", stream.read(16))
+                    stream.seek(address - IMAGE_BASE)
+                    self.assertEqual(stream.read(length + 1), names[pointer.literal] + b"\0")
+                for load in unified_loads:
+                    stream.seek(load.offset)
+                    adrp, add = struct.unpack("<II", stream.read(8))
+                    stream.seek(adrp_add_target(IMAGE_BASE + load.offset, adrp, add) - IMAGE_BASE)
+                    self.assertEqual(stream.read(20), b"agy-lab-001-unified\0")
 
     def test_refuses_a_binary_with_an_unlisted_service_name_header(self):
         layout = MACOS_LAYOUTS["2.38.0"]
@@ -113,6 +121,7 @@ class MacLayoutTest(unittest.TestCase):
         blocks = {
             "1.5.16": literal_block(CLI_STORAGE_LITERALS, set())[0],
             "1.5.25": CLI_STORAGE_LITERALS,
+            "1.5.26": CLI_STORAGE_LITERALS,
         }
         for version, block in blocks.items():
             layout = MACOS_CLI_LAYOUTS[version]
@@ -138,15 +147,16 @@ class MacLayoutTest(unittest.TestCase):
                     patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
 
     def test_refuses_an_unlisted_unified_cli_load(self):
-        layout = MACOS_CLI_LAYOUTS["1.5.25"]
-        unified, = (load for load in layout.loads if load.literal == "unified")
-        self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
-        self.assertEqual(sum(load.length_register is not None for load in layout.loads), 3)
-        incomplete = replace(layout, loads=tuple(load for load in layout.loads if load != unified))
-        with tempfile.TemporaryFile() as stream:
-            write_fixture(stream, layout)
-            with self.assertRaisesRegex(ValueError, f"unified storage name.*{unified.offset:#x}"):
-                patch_macos_layout(stream, incomplete, CLI_STORAGE_LITERALS)
+        for version in ("1.5.25", "1.5.26"):
+            layout = MACOS_CLI_LAYOUTS[version]
+            with self.subTest(version=version), tempfile.TemporaryFile() as stream:
+                unified, = (load for load in layout.loads if load.literal == "unified")
+                self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
+                self.assertEqual(sum(load.length_register is not None for load in layout.loads), 3)
+                incomplete = replace(layout, loads=tuple(load for load in layout.loads if load != unified))
+                write_fixture(stream, layout)
+                with self.assertRaisesRegex(ValueError, f"unified storage name.*{unified.offset:#x}"):
+                    patch_macos_layout(stream, incomplete, CLI_STORAGE_LITERALS)
 
 
 if __name__ == "__main__":

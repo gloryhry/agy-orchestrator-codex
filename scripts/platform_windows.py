@@ -13,7 +13,7 @@ from pathlib import Path
 
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
-    ANTIGRAVITY_UNPACKED_TREE_SHA256, WSL_HELPER_FILES, assert_ui_exclusive, bundle_powertools,
+    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256, WSL_HELPER_FILES, assert_ui_exclusive, bundle_powertools,
     patch_preload_powertools, write_build_info,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, bundle_context_speed, extract_zip_safely,
     find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive,
@@ -54,6 +54,10 @@ WINDOWS_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2380_ASAR_SHA256,
         "bin/language_server.exe": "4faa9277c25164c81036012c6aa1c8ebfa49e1aa482f51a0ba64cd5ef0bf9fd4",
     },
+    "2.39.0": {
+        "app.asar": ANTIGRAVITY_2390_ASAR_SHA256,
+        "bin/language_server.exe": "967e455eb334c50c37c213663dd805c78ddbf530f46c47c3ab16931541927f7c",
+    },
 }
 WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.35.1": ANTIGRAVITY_UNPACKED_TREE_SHA256,
@@ -61,6 +65,7 @@ WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.36.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.37.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.38.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    "2.39.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -188,8 +193,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     if edition not in ('basic', 'enhanced'):
         raise ValueError('edition must be basic or enhanced')
-    if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
-        raise ValueError('enhanced Windows builds require Chinese UI and context-speed sources')
+    if edition == 'enhanced' and (context_speed_project is None or (zh_project is None and powertools_project is None)):
+        raise ValueError('enhanced Windows builds require context-speed and either Chinese UI or Powertools sources')
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
@@ -257,7 +262,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
                     context_speed=context_speed_project is not None, ssh=ssh,
                     wsl_nat=wsl_nat)
         if wsl_server is not None:
-            bundle_linux_server(wsl_server, version, resources, app_root)
+            bundle_linux_server(wsl_server, version, resources, app_root,
+                                powertools_scope_bridge=powertools_project is not None)
         package_file = app_root / "package.json"
         package = json.loads(package_file.read_text(encoding="utf-8"))
         package["productName"] = "AGY Lab"
@@ -266,7 +272,7 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
         server = resources / "bin" / "language_server.exe"
         patch_login(server, platform="windows", arch="x64", version=version)
         patch_context_cap(server, platform="windows", arch="x64", version=version)
-        renderer_source = patch_renderer(server)
+        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         if context_speed_project is not None:
@@ -287,7 +293,9 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
             wsl=wsl_nat and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES),
             google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
         )
-        run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
+        unpack_icon = ("--unpack", "icon.ico") if (app_root / "icon.ico").is_file() else ()
+        run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp",
+            *unpack_icon)
         staged.rename(output)
     print(f"Built {output}")
 

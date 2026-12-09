@@ -52,7 +52,9 @@ class CliInstallTest(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), original)
 
     def test_records_the_source_version_on_install_and_update(self):
-        for version in ("1.5.16", "1.5.25"):
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSIONS, ("1.5.16", "1.5.25", "1.5.26"))
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.26")
+        for version in install_cli.SUPPORTED_CLI_VERSIONS:
             with self.subTest(version=version):
                 self.write_source(version)
                 self.install()
@@ -78,7 +80,7 @@ class CliInstallTest(unittest.TestCase):
         self.assertFalse(self.cli_dir.exists())
         entry.unlink()
         self.write_source("1.6.0")
-        with self.assertRaisesRegex(RuntimeError, "目前支持 agy 1.5.16 / 1.5.25"):
+        with self.assertRaisesRegex(RuntimeError, r"目前支持 agy 1\.5\.16 / 1\.5\.25 / 1\.5\.26，"):
             self.install()
         self.assertFalse(self.cli_dir.exists())
 
@@ -141,10 +143,15 @@ class PortableGoogleLoginTest(unittest.TestCase):
 
     def test_official_x64_fixtures_build_platform_entries_with_google_mode(self):
         fixtures = install_cli.PROJECT_ROOT / "build/source"
+        names = {
+            "1.5.16": ("agy.exe", "agy"),
+            "1.5.25": ("agy.exe", "agy"),
+            "1.5.26": ("cli_windows_x64.exe", "antigravity"),
+        }
         sources = [
-            (version, fixtures / f"agy-cli-{version}" / relative, entry)
-            for version in ("1.5.16", "1.5.25")
-            for relative, entry in [("windows_amd64/agy.exe", "agy-lab.cmd"), ("linux_amd64/agy", "agy-lab")]
+            (version, fixtures / f"agy-cli-{version}" / platform / binary, entry)
+            for version, (windows, linux) in names.items()
+            for platform, binary, entry in (("windows_amd64", windows, "agy-lab.cmd"), ("linux_amd64", linux, "agy-lab"))
         ]
         available = [(version, source, entry) for version, source, entry in sources if source.is_file()]
         if not available:
@@ -156,7 +163,8 @@ class PortableGoogleLoginTest(unittest.TestCase):
                 output = root / "portable"
                 command = install_cli.install(source, output, root / "bin", node, portable=True)
                 self.assertEqual(command.name, entry)
-                self.assertTrue((output / "bin" / source.name).is_file())
+                installed_binary = "agy.exe" if entry.endswith(".cmd") else "agy"
+                self.assertTrue((output / "bin" / installed_binary).is_file())
                 metadata = json.loads((output / "install.json").read_text())
                 self.assertEqual(metadata["version"], version)
                 self.assertIs(metadata["googleLogin"], True)

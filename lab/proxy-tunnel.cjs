@@ -138,13 +138,14 @@ function waitForSocket(socket, guard, signal, event, read = () => socket) {
     function onAbort() { onError(abortError(signal)); }
 
     socket.on(event, onReady);
-    socket.once('end', onClose);
+    const waitingForTls = event === 'secureConnect';
+    if (!waitingForTls) socket.once('end', onClose);
     socket.once('close', onClose);
     signal.addEventListener('abort', onAbort, { once: true });
     detachError = guard.attach(onError);
     if (settled) return;
     if (signal.aborted) onAbort();
-    else if (socket.destroyed || socket.readableEnded) onClose();
+    else if (socket.destroyed || (!waitingForTls && socket.readableEnded)) onClose();
     else if (event === 'readable') onReady();
   });
 }
@@ -258,6 +259,9 @@ async function connectOriginTls(target, proxyConnection, tlsOptions, signal) {
   let tlsGuard;
   try {
     if (proxyGuard.error) throw proxyGuard.error;
+    if (socket.destroyed || socket.readableEnded) {
+      throw connectionError('Proxy tunnel closed during establishment', 'ECONNRESET');
+    }
     const secureSocket = connectTls(target, socket, tlsOptions);
     tlsGuard = guardSocket(secureSocket);
     await waitForSocket(secureSocket, tlsGuard, signal, 'secureConnect');
@@ -295,9 +299,10 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
       };
       connect().then(({ socket, guards }) => {
         const lateError = guards.find(guard => guard.error)?.error;
-        if (signal.aborted || lateError) {
+        const closedError = socket.destroyed ? connectionError('Proxy tunnel closed during establishment', 'ECONNRESET') : null;
+        if (signal.aborted || lateError || closedError) {
           for (const guard of guards) guard.destroy();
-          callback(signal.aborted ? abortError(signal) : lateError);
+          callback(signal.aborted ? abortError(signal) : (lateError || closedError));
         } else {
           callback(null, socket);
           for (const guard of guards) guard.release();

@@ -84,7 +84,8 @@ def build_release(version, output, tag=None, addon_revisions=None):
             if target == "windows":
                 command.extend(["--installer", str(prepared["installer"])])
             if edition == 'enhanced':
-                command.extend(['--zh', addons['zh_project'], '--context-speed', addons['context_speed_project']])
+                command.extend(['--powertools', addons['powertools_project'],
+                                '--context-speed', addons['context_speed_project']])
             subprocess.run(command, cwd=PROJECT_ROOT, check=True)
             identity = {"schema_version": 2, "version": values["version"], "tag": tag,
                         "commit": commit, "source_dirty": dirty, "platform": target, "arch": arch,
@@ -92,6 +93,7 @@ def build_release(version, output, tag=None, addon_revisions=None):
                         "antigravity_version": manifest["antigravity_version"],
                         "electron_version": manifest["electron_version"]}
             if edition == 'enhanced':
+                identity['powertools_version'] = addons['powertools_version']
                 identity['context_speed_patch_sha256'] = addons['context_speed_patch_sha256']
             resources = app / "Contents/Resources" if target == "macos" else app
             (resources / ".agy-lab-release.json").write_text(
@@ -123,7 +125,7 @@ def main():
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "dist/release")
     parser.add_argument("--validate-only", action="store_true")
     parser.add_argument("--github-output", type=Path)
-    parser.add_argument('--addon-revisions', help='JSON mapping resolved default-branch addon commit SHAs')
+    parser.add_argument('--addon-revisions', help='JSON mapping pinned addon commit SHAs from release-inputs.json')
     args = parser.parse_args()
     try:
         from release_inputs import load_manifest

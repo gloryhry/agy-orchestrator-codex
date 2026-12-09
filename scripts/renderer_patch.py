@@ -2,20 +2,37 @@
 
 import mmap
 import re
+import shutil
 import struct
+import subprocess
 import zlib
 from pathlib import Path
 
 from renderer_roles import patch_source as patch_orchestrator, replace_one
 
 
-def patch_source(source):
+def inject_powertools_scope_bridge(source):
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("Node.js is required to build the Powertools renderer bridge")
+    result = subprocess.run(
+        [node, str(Path(__file__).with_name("powertools_scope_bridge.mjs"))],
+        input=source.encode("utf-8"), capture_output=True,
+    )
+    if result.returncode:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Powertools renderer bridge failed: {detail or result.returncode}")
+    return result.stdout.decode("utf-8")
+
+
+def patch_source(source, *, powertools_scope_bridge=False):
     source = patch_orchestrator(source)
     # Keep the native account preference and local switch; only default an absent value to on.
-    return replace_one(
+    source = replace_one(
         source, r'(?<![\w$])([\w$]+\?\.get\("contextUsageIndicatorEnabled"\))==="true"',
         r'(\1??"true")==="true"', "context and quota indicator default",
     )
+    return inject_powertools_scope_bridge(source) if powertools_scope_bridge else source
 
 
 def find_renderer(binary):
@@ -54,13 +71,13 @@ def find_renderer(binary):
     return local, central, data_start, size
 
 
-def patch_renderer(binary_path):
+def patch_renderer(binary_path, *, powertools_scope_bridge=False):
     """Patch the embedded renderer in place and return the patched source."""
     with Path(binary_path).open("r+b") as stream:
         with mmap.mmap(stream.fileno(), 0) as binary:
             local, central, data_start, size = find_renderer(binary)
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
-            patched = patch_source(source)
+            patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge)
             updated = patched.encode("utf-8")
             compressor = zlib.compressobj(level=9, wbits=-15)
             compressed = compressor.compress(updated) + compressor.flush()

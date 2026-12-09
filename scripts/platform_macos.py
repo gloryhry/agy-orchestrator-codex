@@ -147,8 +147,8 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     if edition not in ('basic', 'enhanced'):
         raise ValueError('edition must be basic or enhanced')
-    if edition == 'enhanced' and (zh_project is None or context_speed_project is None):
-        raise ValueError('enhanced macOS builds require Chinese UI and context-speed sources')
+    if edition == 'enhanced' and ((zh_project is None and powertools_project is None) or context_speed_project is None):
+        raise ValueError('enhanced macOS builds require a UI addon and context-speed sources')
     if linux_server is not None and not ssh:
         raise RuntimeError("--linux-server is only used for SSH hosts on macOS; drop it or --no-ssh")
     source = source.resolve(strict=True)
@@ -208,7 +208,8 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None,
                     context_speed=context_speed_project is not None, ssh=ssh)
         if linux_server is not None:
-            bundle_linux_server(linux_server, version, resources, app_root)
+            bundle_linux_server(linux_server, version, resources, app_root,
+                                powertools_scope_bridge=powertools_project is not None)
         make_launcher(staged, version, arch)
         server = resources / "bin" / "language_server"
         if arch == "x64":
@@ -216,7 +217,7 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         else:
             patch_login(server)
             patch_context_cap(server)
-        renderer_source = patch_renderer(server)
+        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         if context_speed_project is not None:

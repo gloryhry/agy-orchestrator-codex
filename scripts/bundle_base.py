@@ -21,7 +21,9 @@ DEFAULT_CHECKSUMS = PROJECT_ROOT / "build" / "source" / "electron-44.9.1-SHASUMS
 ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571"
 ANTIGRAVITY_2370_ASAR_SHA256 = "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f"
 ANTIGRAVITY_2380_ASAR_SHA256 = "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192"
+ANTIGRAVITY_2390_ASAR_SHA256 = "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
+ANTIGRAVITY_2390_UNPACKED_TREE_SHA256 = "0c0da4f744eac2a9fa844fd0515382d325f276d5186c4e12b243de85f6b9df89"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
 DISPLAY_NAME = "Antigravity Lab"
 BUNDLE_ID = "com.local.agy-lab"
@@ -370,12 +372,22 @@ try {
                 anchor + "\n    if (!url && !HEADLESS && require('./lab/main.cjs').linuxDesktopAction.handle(commandLine)) return;",
                 "Linux second-instance arguments",
             )
-        return replace_once(
-            source,
-            "        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "        });\n" + tray_setup + "\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "tray insertion point",
-        )
+        tray_call = "require('./lab/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);"
+        if not linux_desktop:
+            tray_call = 'if (process.platform === "win32") ' + tray_call
+        tray_comment = "// The app menu bar isn't reachable on Windows (hidden title bar), so"
+        dynamic_tray = f"                }});\n                {tray_comment}"
+        if linux_desktop and dynamic_tray in source:
+            sync_init = "        if (!traySettingChangedDuringInit) {\n            syncTray(initialRunInBackground);\n        }"
+            source = replace_once(
+                source, sync_init,
+                sync_init + "\n        require('./lab/main.cjs').linuxDesktopAction.ready();",
+                "Linux desktop action readiness after tray initialization",
+            )
+        return replace_variant(source, (
+            (f"        }});\n        {tray_comment}", f"        }});\n{tray_setup}\n        {tray_comment}"),
+            (dynamic_tray, f"                }});\n                {tray_call}\n                {tray_comment}"),
+        ), "tray insertion point")
 
     update_file(path, transform)
 

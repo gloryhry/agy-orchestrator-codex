@@ -310,32 +310,32 @@ def prepare_inputs(platform_key, directory):
         raise
 
 
-ADDON_KEYS = ('antigravity-zh', 'agy-context-speed')
+ADDON_KEYS = ('agy-powertools', 'agy-context-speed')
 
 
-def addon_sources():
-    addons = load_manifest()['addons']
-    return dict(zip(ADDON_KEYS, (addons['antigravity_zh_url'], addons['context_speed_url'])))
+def addon_sources(manifest):
+    addons = manifest['addons']
+    return {
+        'agy-powertools': addons['powertools_url'],
+        'agy-context-speed': addons['context_speed_url'],
+    }
 
 
 def validate_addon_revisions(revisions):
     if (not isinstance(revisions, dict) or set(revisions) != set(ADDON_KEYS)
             or any(not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{40}', value)
                    or value == '0' * 40 for value in revisions.values())):
-        raise ValueError('Expected exact antigravity-zh and agy-context-speed commit SHAs')
+        raise ValueError('Expected exact agy-powertools and agy-context-speed commit SHAs')
     return revisions
 
 
-def resolve_addon_revisions():
-    """Resolve latest default branches once per workflow, shared by all platforms."""
-    revisions = {}
-    for name, url in addon_sources().items():
-        result = subprocess.check_output(['git', 'ls-remote', '--exit-code', url, 'HEAD'],
-                                         text=True, timeout=90).splitlines()
-        if len(result) != 1:
-            raise RuntimeError(f'Expected one default-branch HEAD for {name}')
-        revisions[name] = result[0].split()[0]
-    return validate_addon_revisions(revisions)
+def resolve_addon_revisions(manifest=None):
+    """Use the same reviewed source commits on branches, tags, and every platform."""
+    addons = (load_manifest() if manifest is None else manifest)['addons']
+    return validate_addon_revisions({
+        'agy-powertools': addons['powertools_commit'],
+        'agy-context-speed': addons['context_speed_commit'],
+    })
 
 
 def _git_checkout(url, destination, revision):
@@ -351,24 +351,33 @@ def _git_checkout(url, destination, revision):
                    cwd=destination, check=True, timeout=90)
     actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=destination, text=True).strip()
     if actual != revision:
-        raise RuntimeError('Addon checkout differs from the resolved default-branch commit')
+        raise RuntimeError('Addon checkout differs from the pinned commit')
 
 
 def prepare_addons(directory, revisions=None):
-    """Fetch the current run's addon revisions and apply the Lab patch strictly."""
-    revisions = validate_addon_revisions(revisions) if revisions is not None else resolve_addon_revisions()
+    """Fetch the two pinned addons; reject unexpected source bytes and patch drift."""
+    from bundled_resources import powertools_source_paths, verified_powertools_payload
+
+    manifest = load_manifest()
+    pinned = resolve_addon_revisions(manifest)
+    if revisions is not None and validate_addon_revisions(revisions) != pinned:
+        raise ValueError('Addon commits must match the release manifest')
     directory = Path(directory).resolve()
-    for name, url in addon_sources().items():
-        _git_checkout(url, directory / name, revisions[name])
-    zh, context = directory / 'antigravity-zh', directory / 'agy-context-speed'
+    for name, url in addon_sources(manifest).items():
+        _git_checkout(url, directory / name, pinned[name])
+    powertools = directory / 'agy-powertools'
+    context = directory / 'agy-context-speed'
+    version, _ = verified_powertools_payload(
+        set(powertools_source_paths(powertools)), lambda name: (powertools / name).read_bytes(), git_checkout=True)
+    if version != manifest['addons']['powertools_version']:
+        raise ValueError('Powertools version must match the release manifest')
     subprocess.run(['git', 'apply', '--check', str(ADDON_PATCH)], cwd=context, check=True)
     subprocess.run(['git', 'apply', str(ADDON_PATCH)], cwd=context, check=True)
-    for path in (zh / 'src' / 'ui-compatibility.mjs', zh / 'src' / 'runtime-script.mjs',
-                 zh / 'src' / 'app-page.mjs', zh / 'LICENSE', context / 'plugin.json',
-                 context / 'README.md', context / 'sidecars/monitor/sidecar.json'):
+    for path in (context / 'plugin.json', context / 'README.md', context / 'sidecars/monitor/sidecar.json'):
         if not path.is_file() or path.is_symlink():
             raise RuntimeError(f'Addon checkout is missing a safe required path: {path}')
-    return {'zh_project': str(zh), 'context_speed_project': str(context), 'commits': revisions,
+    return {'powertools_project': str(powertools), 'powertools_version': version,
+            'context_speed_project': str(context), 'commits': pinned,
             'context_speed_patch_sha256': sha256_file(ADDON_PATCH)}
 
 

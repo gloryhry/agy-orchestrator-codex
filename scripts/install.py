@@ -130,12 +130,13 @@ def publish(built, target):
         staged.rename(target)
 
 
-def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, powertools=None):
+def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, powertools=None, *, version=None):
     assert_ui_exclusive(zh is not None, powertools is not None)
     if PROJECT_ROOT.is_relative_to(source):
         raise RuntimeError("请将安装器解压到原版 Antigravity 应用目录之外。")
     target = destination_for(source, parent)
-    version = source_version(source)
+    if version is None:
+        version = source_version(source)
     print(f"原版：Antigravity {version}（{source}）\n安装位置：{target}", flush=True)
     if ssh and linux_server is None and read_manifest().get("ssh_disabled"):
         ssh = False
@@ -241,7 +242,7 @@ def ask_ui_choice(*, has_zh, has_powertools):
         print("请输入 1、2 或 3。")
 
 
-def resolve_ui_selection(args):
+def resolve_ui_selection(args, version=None):
     """Resolve mutually exclusive (zh, powertools) paths from CLI args and bundled resources."""
     zh = args.zh
     powertools = args.powertools
@@ -254,6 +255,11 @@ def resolve_ui_selection(args):
     if zh is None and powertools is None:
         zh_dir = None if args.no_zh else bundled_zh()
         pt_dir = None if args.no_powertools else bundled_powertools()
+        compatible = read_manifest().get("zh_compatible") if zh_dir and version else None
+        if compatible is not None and version not in compatible:
+            if sys.stdin.isatty():
+                print(f"内置独立汉化尚未适配 Antigravity {version}。")
+            zh_dir = None
         choice = ask_ui_choice(has_zh=zh_dir is not None, has_powertools=pt_dir is not None)
         if choice == "zh":
             zh = zh_dir
@@ -282,15 +288,17 @@ def main():
         parser.exit(1, f"不支持的平台：{sys.platform}\n")
     if args.linux_server and sys.platform == "linux":
         parser.error("Linux 桌面版已经包含语言服务。")
+    source = find_source(args.source)
+    version = source_version(source)
     try:
-        zh, powertools = resolve_ui_selection(args)
+        zh, powertools = resolve_ui_selection(args, version)
     except ValueError as error:
         parser.error(str(error))
     parent = args.install_dir or install_parent()
     if sys.platform == "darwin" and not args.install_dir and (Path("/Applications") / f"{DISPLAY_NAME}.app").exists():
         parent = Path("/Applications")
     executable = install_standalone(
-        find_source(args.source), parent, zh, args.linux_server, not args.no_ssh, powertools=powertools,
+        source, parent, zh, args.linux_server, not args.no_ssh, powertools=powertools, version=version,
     )
     if sys.stdin.isatty():
         reveal_installed(executable)

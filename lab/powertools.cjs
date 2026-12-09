@@ -235,6 +235,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
       onStatus: message => logStatus(message),
     });
     stopHost = stop;
+    logStatus('Powertools host initialized');
     const runCoalescedCheck = () => {
       if (quitRequested || !stopHost) return;
       if (checkInFlight) {

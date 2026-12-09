@@ -9,15 +9,13 @@ export async function adaptExternalModelBackend(libDir, { patchFile, replaceOnce
   await patchFile(path.join(libDir, 'dashboard.mjs'), src => {
     src = replaceOnce(
       src,
-      `export function modelIdentity(label='') {
-  const raw=String(label||'').trim();
+      `function computeModelIdentity(raw) {
   const effort=raw.match(/\\((low|medium|high|xhigh|extra\\s+high|max|minimal|thinking)\\)|[-_\\s](low|medium|high|xhigh|extra\\s+high|max|minimal)$/i);
   const depth=(effort?.[1]||effort?.[2]||'').toLowerCase().replace(/^extra\\s+high$/,'xhigh');`,
       `function isLabExternalModel(label='') {
   return /^(?:agy-ext-|MODEL_PLACEHOLDER_)|·/i.test(String(label || ''));
 }
-export function modelIdentity(label='') {
-  const raw=String(label||'').trim();
+function computeModelIdentity(raw) {
   const effort=raw.match(/\\((none|low|medium|high|xhigh|extra\\s+high|max|minimal|thinking)\\)|[-_\\s](none|low|medium|high|xhigh|extra\\s+high|max|minimal)$/i);
   const depth=(effort?.[1]||effort?.[2]||'').toLowerCase().replace(/^extra\\s+high$/,'xhigh');
   if(raw.includes('·')){
@@ -158,63 +156,39 @@ export function modelIdentity(label='') {
   ));
 
   await patchFile(path.join(libDir, 'analytics.mjs'), src => {
-    src = replaceOnce(
-      src,
-      '  if (options?.includeCli !== false) {',
-      '  if (options?.includeCli !== false && !globalThis.__agyLabPowertoolsPaths) {',
-      'analytics.mjs disable external CLI dir scan in Lab',
-    );
-    src = replaceOnce(
-      src,
-      `function loadDbEventsCache(dataDir, convDir) {
-  if (loadedDiskDirs.has(dataDir)) return;
-  loadedDiskDirs.add(dataDir);
-  const cachePath = join(dataDir, 'plugin_data', 'agy-powertools', 'db-events-cache.json');`,
-      `function normalizePathKey(target) {
-  const resolved = resolve(target);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function powertoolsCacheDir(dataDir) {
+    src = replaceOnce(src, '  const includeCli = options?.includeCli !== false;',
+      '  const includeCli = options?.includeCli !== false && !globalThis.__agyLabPowertoolsPaths;',
+      'analytics.mjs disable external CLI dir scan in Lab');
+    src = replaceOnce(src, '  if (Array.isArray(options?.extraDirs)) {',
+      '  if (!globalThis.__agyLabPowertoolsPaths && Array.isArray(options?.extraDirs)) {',
+      'analytics.mjs disable extra directories in Lab');
+    src = replaceOnce(src,
+      '  if (!primaryDir || (!includeT3Acp && !includeOrcaAcp && !includeExternalAcp)) return [];',
+      '  if (globalThis.__agyLabPowertoolsPaths || !primaryDir || (!includeT3Acp && !includeOrcaAcp && !includeExternalAcp)) return [];',
+      'analytics.mjs disable archived external ACP sources in Lab');
+    src = replaceOnce(src, 'function usageCacheDir(entry, primaryDir) {',
+      `function powertoolsCacheDir(dataDir) {
   const lab = globalThis.__agyLabPowertoolsPaths;
-  if (lab?.dataDir && lab?.appDataDir && normalizePathKey(dataDir) === normalizePathKey(lab.appDataDir)) return lab.dataDir;
+  if (lab?.dataDir && lab?.appDataDir && usageDirKey(resolve(dataDir)) === usageDirKey(resolve(lab.appDataDir))) {
+    return lab.dataDir;
+  }
   return join(dataDir, 'plugin_data', 'agy-powertools');
 }
 
-function loadDbEventsCache(dataDir, convDir) {
-  if (loadedDiskDirs.has(dataDir)) return;
-  loadedDiskDirs.add(dataDir);
-  const cachePath = join(powertoolsCacheDir(dataDir), 'db-events-cache.json');`,
-      'analytics.mjs loadDbEventsCache dataDir',
-    );
-    src = replaceOnce(
-      src,
-      `function saveDbEventsCache(dataDir, convDir, activeFileNames) {
-  const directory = join(dataDir, 'plugin_data', 'agy-powertools');`,
-      `function saveDbEventsCache(dataDir, convDir, activeFileNames) {
-  const directory = powertoolsCacheDir(dataDir);`,
-      'analytics.mjs saveDbEventsCache dataDir',
-    );
-    src = replaceOnce(
-      src,
-      `function mergeUsageArchive(dataDir, parsedIds, liveEvents, now) {
-  const directory = join(dataDir, 'plugin_data', 'agy-powertools');`,
-      `function mergeUsageArchive(dataDir, parsedIds, liveEvents, now) {
-  const directory = powertoolsCacheDir(dataDir);`,
-      'analytics.mjs mergeUsageArchive dataDir',
-    );
-    src = replaceOnce(
-      src,
-      "    const archivePath = join(dataDir, 'plugin_data', 'agy-powertools', 'usage-history-cache.json');",
-      "    const archivePath = join(powertoolsCacheDir(dataDir), 'usage-history-cache.json');",
-      'analytics.mjs usageDashboard archivePath',
-    );
-    return replaceOnce(
-      src,
-      "    const dbCachePath = join(dataDir, 'plugin_data', 'agy-powertools', 'db-events-cache.json');",
-      "    const dbCachePath = join(powertoolsCacheDir(dataDir), 'db-events-cache.json');",
-      'analytics.mjs usageDashboard dbCachePath',
-    );
+function usageCacheDir(entry, primaryDir) {`, 'analytics.mjs Lab cache directory');
+    src = replaceOnce(src, "    return join(entry.dataDir, 'plugin_data', 'agy-powertools');",
+      '    return powertoolsCacheDir(entry.dataDir);', 'analytics.mjs dashboard cache directory');
+    for (const [name, signature] of [
+      ['loadDbEventsCache', 'dataDir, convDir, source'],
+      ['saveDbEventsCache', 'dataDir, convDir, activeFileNames'],
+      ['scheduleDbEventsCacheWriteAsync', 'dataDir, snapshot, capturedDirtySeq = dbDirtySeq.get(dataDir)'],
+    ]) {
+      const prefix = `function ${name}(${signature}, cacheDir = `;
+      src = replaceOnce(src, `${prefix}join(dataDir, 'plugin_data', 'agy-powertools')`,
+        `${prefix}powertoolsCacheDir(dataDir)`, `analytics.mjs ${name} cache directory`);
+    }
+    return replaceOnce(src, "  const directory = join(dataDir, 'plugin_data', 'agy-powertools');",
+      '  const directory = powertoolsCacheDir(dataDir);', 'analytics.mjs archive cache directory');
   });
 
   await patchFile(path.join(libDir, 'native-host.mjs'), src => replaceOnce(

@@ -57,7 +57,7 @@ jobs:
           if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
           python3 scripts/release.py "${args[@]}"
       - id: addons
-        name: Resolve current default-branch addon revisions
+        name: Read pinned enhanced addon revisions
         run: python3 scripts/release_inputs.py --resolve-addons --github-output "$GITHUB_OUTPUT"
 
   tests:

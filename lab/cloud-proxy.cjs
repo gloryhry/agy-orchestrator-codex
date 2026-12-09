@@ -72,7 +72,7 @@ async function fetchExperimentCatalogue({ upstream, transport, inventory }, requ
   try {
     const incoming = await new Promise((resolve, reject) => {
       transport.request(target, { method: 'POST', headers, signal }, resolve).then(outgoing => {
-        outgoing.once('error', reject);
+        outgoing.on('error', reject);
         outgoing.end(body);
       }, reject);
     });
@@ -278,7 +278,18 @@ async function startCloudProxy({ upstream, inventoryFile, external, resolveProxy
       response.end(JSON.stringify({ error: { code: 403, message: 'Only local language servers may use this proxy' } }));
       return undefined;
     }
-    return handle(request, response);
+    return handle(request, response).catch(error => {
+      const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code)
+        ? error.code : 'INTERNAL_ERROR';
+      console.error(`[agy-lab] Local cloud proxy request failed (${code})`);
+      if (response.writableEnded || response.destroyed) return;
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      response.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ error: { code: 502, message: 'Local cloud proxy error' } }));
+    });
   });
   // Generation responses are long-lived streams.
   server.requestTimeout = 0;

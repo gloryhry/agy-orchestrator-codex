@@ -173,7 +173,7 @@ function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
     contents.once('destroyed', onDestroyed);
     return Promise.resolve({
       socket,
-      onEvent() {},
+      onEvent() { return () => {}; },
       send(method, params = {}) {
         if (socket.readyState !== 1 || contents.isDestroyed?.()) {
           return Promise.reject(new Error('Swarm iframe target closed'));
@@ -289,6 +289,7 @@ function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
       socket,
       onEvent(listener) {
         if (typeof listener === 'function') listeners.add(listener);
+        return () => { listeners.delete(listener); };
       },
       send(method, params = {}) {
         if (socket.readyState !== 1 || contents.isDestroyed?.()) {

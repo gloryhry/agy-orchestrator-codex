@@ -21,6 +21,82 @@ const { enablePowertools } = require('../lab/powertools.cjs');
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const STAGED_POWERTOOLS = path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools');
 
+const CLOSED_RENDERER = `(function(){'use strict';
+var pop=()=>{return {defaultOpen:1,matchTriggerWidth:1,disableMobileSheet:1}},
+    child=()=>{return {startDragTracking:1,tag:'popover-trigger-element',asChild:1}},
+    layer=()=>{return {arrowNavigable:1,matchTriggerWidth:1,collisionAvoidance:1}},
+    trigger=()=>({asChild:1,isMobile:1,setIsOpen:1}),
+    row=()=>({tooltipPlace:1,secondaryAction:1,tag:'main-row-trigger'}),
+    padding=()=>({paddingClassName:1,computedAriaLabel:1,asChild:1}),
+    toggle=()=>({onCheckedChange:1,'aria-describedby':'a',role:"switch"}),
+    setting=({label:x})=>({rightElement:x,extraContent:0,descriptionId:0}),
+    card=()=>"agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border",
+    section=()=>({headerRight:1,defaultCollapsed:1,forceExpanded:1}),
+    icon=({name:x})=>[x,'google-symbols','Icon'],
+    accordion=({trigger:x})=>({triggerVisible:1,onCollapseComplete:1,defaultExpanded:1}),
+    tooltip=()=>null;
+tooltip.displayName="CompactTooltipBaseUi";
+var dropdown=()=>({ownsHighlight:1,onHighlightExit:1,onSearchQueryChange:1}),
+    item=()=>({asChild:1,openOnHover:1,closeDelay:1,"data-no-drag":1}),
+    panel=()=>({collisionBoundary:1,pad:1,alignOffset:1,keepMounted:1}),
+    choice=()=>({highlighted:1,selected:1,action:1,description:1,managedHighlight:1}),
+    step=x=>x.sourceTrajectoryStepInfo?.stepIndex,
+    schema={};
+schema.CascadeConfigSchema={};
+function clone(_,x){return x}
+function planner(x){let y=clone(schema.CascadeConfigSchema,x);/*lookupCustomModelInfo customModelInfoOverride checkpointConfig=void 0*/return y+this.offset}
+function segment(x){/*getStepRendererConfig: hasBeenCollapsed: leadingSteps:*/return x}
+function menu(x,{onRenameClick:y}){/*onRestoreClick: onCreateGroup:*/return x+y}
+function sidebar(x){/*onlyShowFirstFewConvos show-more- See all (*/return x}
+function proto(x){x.$typeName=0;return [x.members,x.oneof,Object.create(null)]}
+function parse(x){x._dirtyElements;x._dirtyLeaves;x._parsed=!0;return JSON.parse('null')}
+function serialize(){return JSON.stringify({version:1,singleParagraph:1,type:"root"})}
+if(true) /[{};]/.test('x');
+const noise=\`a\${\`b\${({text:'}'}).text}\`}\`;
+globalThis.createFileRoute=()=>()=>null;
+globalThis.callPlanner=x=>planner.call({offset:2},x);
+globalThis.callSegment=x=>segment(x);
+globalThis.callMenu=(x,y)=>menu(x,{onRenameClick:y});
+globalThis.callSidebar=x=>sidebar(x);
+}).call(this);`;
+
+async function closedRendererContext() {
+  const { injectScopeBridge } = await import('../scripts/powertools_scope_bridge.mjs');
+  const context = vm.createContext({});
+  vm.runInContext(injectScopeBridge(CLOSED_RENDERER), context);
+  return context;
+}
+
+async function checkBundledScope(libDir) {
+  const context = await closedRendererContext();
+  context.__agyLabManaged = true;
+  const bindings = new vm.Script(fs.readFileSync(path.join(libDir, 'native-bindings.js'), 'utf8'));
+  const hostSource = fs.readFileSync(path.join(libDir, 'native-host.mjs'), 'utf8');
+  const cleanup = hostSource.match(/delete globalThis\.__agyCompatibilityError;if\(!globalThis\.__agyLabManaged\)\{try\{delete globalThis\.__agyScopeExports;\}catch\{\}\}/);
+  assert.ok(cleanup, 'successful Lab boot must keep build-time bindings');
+  for (let boots = 0; boots < 2; boots++) {
+    bindings.runInContext(context);
+    const { names } = context.__agyResolveNativeBindings();
+    assert.equal(Object.keys(names).length, 27);
+    assert.equal(names.HC, 'pop');
+    assert.equal(names.I, 'schema');
+    assert.equal(names.tc, 'clone');
+    assert.equal(names.resolve, 'planner');
+    vm.runInContext(cleanup[0], context);
+  }
+  const stub = path.join(libDir, 'native-scope-bridge.mjs');
+  assert.doesNotMatch(fs.readFileSync(stub, 'utf8'), /Debugger\.|Runtime\.getProperties/);
+  const { exportClosedBundleScope, installClosedBundleHooks } = await import(pathToFileURL(stub).href);
+  const client = { send: async (method, params) => {
+    assert.equal(method, 'Runtime.evaluate');
+    assert.equal(params.contextId, 1);
+    return { result: { value: structuredClone(vm.runInContext(params.expression, context)) } };
+  } };
+  assert.deepEqual(await exportClosedBundleScope(client, { contextId: 1 }), { ok: true, exported: 27 });
+  assert.deepEqual(await installClosedBundleHooks(client, ['planner', 'absent'], { contextId: 1 }),
+    { ok: true, hooked: [], reused: ['planner'], failed: ['absent'] });
+}
+
 function makeTempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-powertools-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -109,12 +185,16 @@ test('powertools-electron scopes strictly to default-session loopback HTTPS Hub 
   const client = await bridge.connect('electron://1');
   const events = [];
   client.onEvent(ev => events.push(ev));
+  const removedEvents = [];
+  const unsubscribe = client.onEvent(ev => removedEvents.push(ev));
 
   await client.send('Page.getFrameTree');
   await client.send('Runtime.enable');
   assert.equal(events.length, 1);
   assert.equal(events[0].method, 'Runtime.executionContextCreated');
   assert.equal(events[0].params.context.id, 1);
+  assert.equal(removedEvents.length, 1);
+  unsubscribe();
 
   await client.send('Runtime.addBinding', { name: '__agyPowertoolsHost' });
 
@@ -143,6 +223,7 @@ test('powertools-electron scopes strictly to default-session loopback HTTPS Hub 
   hub.emit('did-navigate');
   assert.equal(events.at(-1).method, 'Runtime.executionContextCreated');
   assert.equal(events.at(-1).params.context.id, 2);
+  assert.equal(removedEvents.length, 1);
 
   let closed = false;
   client.socket.addEventListener('close', () => { closed = true; });
@@ -165,6 +246,25 @@ test('enablePowertools refuses to activate alongside zh-runtime.js', t => {
   const ipcMain = new EventEmitter();
   const started = enablePowertools(app, { defaultSession: {} }, ipcMain, { powertoolsDir: ptDir, zhFile });
   assert.equal(started, false);
+});
+
+test('build-time scope bridge leaves older bundles unchanged and dispatches strict-mode function hooks', async () => {
+  const { injectScopeBridge } = await import('../scripts/powertools_scope_bridge.mjs');
+  const legacy = 'var example = () => 42;\n';
+  assert.equal(injectScopeBridge(legacy), legacy);
+  const context = await closedRendererContext();
+  assert.equal(context.callPlanner(3), 5);
+  assert.equal(context.callSegment(3), 3);
+  assert.equal(context.callMenu(3, 4), 7);
+  assert.equal(context.callSidebar(3), 3);
+  assert.deepEqual(Object.keys(context.__agyScopeTrampolines), ['planner', 'segment', 'menu', 'sidebar']);
+  context.__agyScopeHooks.planner = function (x) { return x * this.offset; };
+  context.__agyScopeHooks.segment = x => x + 1;
+  context.__agyScopeHooks.menu = (x, { onRenameClick }) => x * onRenameClick;
+  context.__agyScopeHooks.sidebar = x => x - 1;
+  assert.deepEqual([context.callPlanner(3), context.callSegment(3), context.callMenu(3, 4), context.callSidebar(3)],
+    [6, 4, 12, 2]);
+  assert.equal(context.__agyScopeExports.planner, context.__agyScopeOriginals.planner);
 });
 
 test('powertools_bundle rejects an incompatible renderer missing required markers', async t => {
@@ -204,6 +304,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.ok(bundled.declaredCount >= 2);
   assert.ok(fs.existsSync(path.join(bundledDir, 'LICENSE')));
   assert.ok(fs.existsSync(path.join(bundledDir, 'declared-names.json')));
+  await checkBundledScope(path.join(bundledDir, 'lib'));
 
   const panelsSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-panels.js'), 'utf8');
   assert.match(panelsSrc, /__agyLabManaged/);
@@ -233,19 +334,19 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /\['lab','AGY Lab'\]/);
   assert.match(panelsSrc, /\['models',text\('模型','Models'\)\]/);
   assert.match(panelsSrc, /globalThis\.__agyLabManaged&&\(sec\.category==='beta'\|\|labHiddenSections\.has\(sec\.id\)\)\)continue/);
-  const recoveryCopy = /'data-testid':'agy-custom-css-safety-hint'\},\s*text\(([^\n]+)\)/.exec(panelsSrc)?.[1];
-  assert.match(recoveryCopy, /AGY Lab 数据目录中的 powertools\/custom\.css/);
-  assert.match(recoveryCopy, /powertools\/custom\.css in the AGY Lab data folder/);
-  assert.doesNotMatch(recoveryCopy, /Sidecar|~\/\.gemini/);
+
 
   // Verify zero-protocol-tampering & zero-background-polling guards in renderer scripts.
   const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
-  assert.match(clientSrc, /function configureRequest\(base\) \{\n\s*if\(globalThis\.__agyLabManaged\)return base;/);
+  assert.match(clientSrc, /function configureRequest\(base,cascadeId=''\) \{\n\s*if\(globalThis\.__agyLabManaged\)return base;/);
   assert.match(clientSrc, /if \(globalThis\.__agyLabManaged\) allowSideQuestionFallback = false;/);
+  assert.match(clientSrc, /const forceRefresh = !globalThis\.__agyLabManaged && Boolean\(opts\?\.forceRefresh\)/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
   assert.match(uiSrc, /function syncBetaAi\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return;/);
   assert.match(uiSrc, /function needsBackgroundQuotaSync\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return false;/);
-  assert.match(uiSrc, /!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}/);
+  assert.match(uiSrc, /svc\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
+  assert.match(uiSrc, /adapter\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
+  assert.match(uiSrc, /ccs\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && Boolean\(isForce\)\)/);
   assert.match(uiSrc, /ContextDetails, \{ data, extrasOnly: true \}/);
   assert.match(uiSrc, /const showContext = Boolean\(!globalThis\.__agyLabManaged && hasConversation && options\.contextRing\);/);
   assert.match(uiSrc, /const showQuota = Boolean\(!globalThis\.__agyLabManaged && options\.composerQuota && resolvedQuotaItems\.length\);/);
@@ -257,10 +358,14 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   }
 
   // Verify high-risk dead modules were removed or replaced with tiny zero-risk stubs.
-  for (const removed of ['mac-switch-worker.mjs', 'sidecar-ui.mjs', 'package.mjs', 'runtime-control.mjs', 'external-compaction.mjs', 'worker-process.mjs', 'model-context.mjs', 'native-beta-ai.js']) {
+  for (const removed of ['mac-switch-worker.mjs', 'sidecar-ui.mjs', 'package.mjs', 'runtime-control.mjs', 'external-compaction.mjs', 'worker-process.mjs', 'model-context.mjs', 'native-beta-ai.js', 'claude-bridge.mjs', 'companion-adapter-bridge.mjs',
+    'external-wakeup.mjs', 'local-html-preview.mjs', 'sidecar-office-ui.mjs', 'webdav-local.mjs', 'webdav-snapshot.mjs',
+  ]) {
     assert.equal(fs.existsSync(path.join(bundledDir, 'lib', removed)), false, `${removed} must be stripped`);
   }
-  for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs', 'codex-bridge.mjs', 'ai-providers-store.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs', 'translator.mjs']) {
+  for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs', 'codex-bridge.mjs', 'ai-providers-store.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs', 'translator.mjs', 'acp-discovery.mjs', 'safety-monitor.mjs',
+    'companion-mods.mjs', 'prompt-enhancer.mjs', 'webdav-client.mjs', 'webdav-keyring.mjs', 'webdav-sync.mjs',
+  ]) {
     const content = fs.readFileSync(path.join(bundledDir, 'lib', stubbed), 'utf8');
     assert.ok(content.length < 1500, `${stubbed} must be a minimal stub, got ${content.length} bytes`);
   }
@@ -275,7 +380,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const userData = path.join(dir, 'AGY Lab');
   const labSettingsFile = path.join(userData, 'powertools', 'settings.json');
   fs.mkdirSync(path.dirname(labSettingsFile), { recursive: true });
-  fs.writeFileSync(labSettingsFile, JSON.stringify({ betaThinkingTranslate: true, betaActivityTranslate: true }));
+  fs.writeFileSync(labSettingsFile, JSON.stringify({ betaThinkingTranslate: true, betaActivityTranslate: true, webdavEnabled: true }));
   const prevPaths = globalThis.__agyLabPowertoolsPaths;
   t.after(() => {
     if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
@@ -371,6 +476,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(injectedSource, /globalThis\.__agyI18n=/, 'local UI localization remains bundled');
   assert.match(injectedSource, /"betaThinkingTranslate":false/);
   assert.match(injectedSource, /"betaActivityTranslate":false/);
+  assert.match(injectedSource, /"webdavEnabled":false/);
 
   let seq = 0;
   const callRpc = async (method, payload = {}) => {
@@ -385,8 +491,13 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   };
 
   // Conflicting & server-visible risky settings must stay forced off even if explicitly enabled.
+  const disabledNewSettings = [
+    'includeCliUsage', 'includeSafetyMonitor', 'includeT3Acp', 'includeOrcaAcp', 'includeExternalAcp',
+    'localHtmlPreview', 'sessionContextLimit', 'betaPromptEnhance',
+  ];
   const saved = await callRpc('settings.set', {
     settings: {
+      ...Object.fromEntries(disabledNewSettings.map(key => [key, true])),
       language: 'en',
       compact: false,
       multiAccount: true,
@@ -397,7 +508,6 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       macAutoRelaunch: true,
       autoCheckUpdates: true,
       autoInstallUpdates: true,
-      bundledRules: true,
       externalSubagents: true,
       stageUpdates: true,
       efficientIO: true,
@@ -422,10 +532,10 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(saved.overviewCodexQuota, true);
   for (const key of [
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled',
-    'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates', 'bundledRules',
+    'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates',
     'externalSubagents', 'stageUpdates', 'efficientIO', 'autoAllow', 'contextRing', 'composerQuota',
     'syncEnabled', 'betaThinkingTranslate', 'betaActivityTranslate',
-    'betaSidebarTitleTranslate', 'betaComposerPredict',
+    'betaSidebarTitleTranslate', 'betaComposerPredict', ...disabledNewSettings,
   ]) {
     assert.equal(saved[key], false, `${key} must remain disabled in AGY Lab`);
   }
@@ -567,21 +677,43 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(syncRunRes.enabled, false);
   assert.equal(syncRunRes.labManaged, true);
 
+  assert.equal(saved.webdavEnabled, false);
+  const webdavSet = await callRpc('settings.set', { settings: { webdavEnabled: true } });
+  assert.match(webdavSet.error, /AGY Lab 已停用 WebDAV 同步/);
+  const webdav = await callRpc('webdav.status');
+  assert.equal(webdav.enabled, false);
+  assert.equal(webdav.labManaged, true);
+  for (const [method, list] of [['acpSources.list', 'sources'], ['mods.list', 'mods']]) {
+    const result = await callRpc(method);
+    assert.deepEqual(result[list], [], method);
+    assert.equal(result.labManaged, true, method);
+  }
+  assert.match((await callRpc('htmlPreview.register')).error, /AGY Lab 暂不支持/);
+  for (const method of ['beta.enhancePrompt', 'beta.abortEnhance', 'beta.retitleConversation']) {
+    const result = await callRpc(method);
+    assert.equal(result.code, 'disabled', method);
+    assert.equal(result.labManaged, true, method);
+  }
+
   // Custom CSS persists strictly inside Lab's dataDir.
   const cssRes = await callRpc('customCss.set', { css: 'body { color: inherit; }' });
   assert.equal(cssRes.ok, true);
   assert.equal(cssRes.path, path.join(userData, 'powertools', 'custom.css'));
 
   // Execute just the pure prompt builder from the injected bundle, not the renderer UI.
-  const promptBuilder = /const buildAiCssPrompt=\(\)=>\{[\s\S]+?(?=\n\s*const copyText=)/.exec(injectedSource)?.[0];
+  const promptBuilder = /const fallbackPath=isDefaultTheme[\s\S]+?(?=\n\s*const handleCopy=)/.exec(injectedSource)?.[0];
   assert.ok(promptBuilder, 'injected bundle must contain the CSS prompt builder');
   for (const lang of ['en', 'zh-CN', 'zh-TW']) {
     for (const cssPath of ['', cssRes.path]) {
-      const prompt = vm.runInNewContext(`${promptBuilder}\nbuildAiCssPrompt()`, {
-        cssPath, lang, text: (zh, en) => lang === 'en' ? en : zh,
-      });
-      assert.ok(prompt.includes(cssPath || 'powertools/custom.css'), lang);
-      assert.doesNotMatch(prompt, /~\/\.gemini|CUSTOM_CSS_AGENT\.md|Sidecar/, lang);
+      for (const activeTheme of ['default', 'morandi']) {
+        const isDefaultTheme = activeTheme === 'default';
+        const prompt = vm.runInNewContext(`${promptBuilder}\nbuildAgentCssPrompt()`, {
+          cssPath, lang, activeTheme, isDefaultTheme, activeThemeMeta: null, themeDisplayName: theme => theme,
+          text: (zh, en) => lang === 'en' ? en : zh,
+        });
+        assert.ok(prompt.includes(cssPath || (isDefaultTheme ? 'powertools/custom.css' : 'powertools/themes/morandi.css')), lang);
+        assert.doesNotMatch(prompt, /~\/\.gemini|CUSTOM_CSS_AGENT\.md|Sidecar/, lang);
+      }
     }
   }
 

@@ -192,7 +192,7 @@ test('Google mode hands the official CLI an isolated sign-in and a local split p
   const overrides = {
     GEMINI_API_KEY: 'should-not-pass', AGY_ADC_AUTH: '1', USE_AICODE: '1',
     AICODE_ENDPOINT_URL: 'https://aicode.invalid', AGY_USE_BAIC_FETCH_CONFIG: '1',
-    AGY_ENABLE_SHARED_SERVER: '1', AGY_CDE_SEAMLESS_AUTH: '1',
+    AGY_ENABLE_SHARED_SERVER: '1', AGY_CDE_SEAMLESS_AUTH: '1', AGY_UNIFIED_LOGIN: '1',
   };
   const strippedKeys = [...Object.keys(overrides), 'TEST_PROVIDER_KEY'];
   // Stands in for the official CLI: records what it was given and calls one Lab model.

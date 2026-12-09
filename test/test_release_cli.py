@@ -61,8 +61,8 @@ class DualReleaseBuildTest(unittest.TestCase):
                 output = root / 'release'
                 prepared = {'source': 'verified-source', 'electron_archive': 'electron.zip', 'checksums': 'checksums',
                             'installer': 'official.exe', 'makensis': 'makensis.exe'}
-                revisions = {'antigravity-zh': 'c' * 40, 'agy-context-speed': 'd' * 40}
-                addons = {'zh_project': 'zh-project', 'context_speed_project': 'context-project',
+                revisions = {'agy-powertools': 'c' * 40, 'agy-context-speed': 'd' * 40}
+                addons = {'powertools_project': 'powertools-project', 'powertools_version': '2.20.0', 'context_speed_project': 'context-project',
                           'commits': revisions, 'context_speed_patch_sha256': 'e' * 64}
                 commands = []
 
@@ -97,7 +97,9 @@ class DualReleaseBuildTest(unittest.TestCase):
                 self.assertEqual(prepare_addons.call_args.args[1], revisions)
                 self.assertNotIn('--zh', commands[0])
                 self.assertNotIn('--context-speed', commands[0])
-                self.assertIn('--zh', commands[1])
+                self.assertNotIn('--zh', commands[1])
+                self.assertNotIn('--powertools', commands[0])
+                self.assertEqual(commands[1][commands[1].index('--powertools') + 1], 'powertools-project')
                 self.assertIn('--context-speed', commands[1])
                 for edition in ('basic', 'enhanced'):
                     record = json.loads((output / f'build-info-{target}-{edition}.json').read_text())

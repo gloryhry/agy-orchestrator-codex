@@ -12,9 +12,88 @@ export const REMOVED_LIB_FILES = [
   'worker-process.mjs',
   'model-context.mjs',
   'native-beta-ai.js',
+  'claude-bridge.mjs',
+  'companion-adapter-bridge.mjs',
+  'external-wakeup.mjs',
+  'local-html-preview.mjs',
+  'sidecar-office-ui.mjs',
+  'webdav-local.mjs',
+  'webdav-snapshot.mjs',
 ];
 
 export const STUBBED_LIB_MODULES = Object.freeze({
+  'acp-discovery.mjs': `import { realpathSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+export const EXTERNAL_ACP_SOURCES = new Set(['t3', 'orca', 'acp']);
+export const isExternalAcpSource = source => EXTERNAL_ACP_SOURCES.has(source);
+export function usageDirKey(dataDir, platform = process.platform) {
+  const clean = typeof dataDir === 'string' ? dataDir : '';
+  return platform === 'win32' ? clean.toLowerCase() : clean;
+}
+export function canonicalPathIdentity(targetPath) {
+  let canonPath;
+  try { canonPath = usageDirKey(realpathSync.native(targetPath)); }
+  catch { canonPath = usageDirKey(resolve(targetPath)); }
+  try {
+    const stat = statSync(targetPath, { bigint: true });
+    return { canonPath, devIno: stat.ino ? stat.dev + ':' + stat.ino : '', isFile: stat.isFile(), isDirectory: stat.isDirectory() };
+  } catch {
+    return { canonPath, devIno: '', isFile: false, isDirectory: false };
+  }
+}
+export const isT3AcpEnabled = () => false;
+export const isOrcaAcpEnabled = () => false;
+export const discoverExternalAcpSources = () => [];
+export const clearAcpDiscoveryCaches = () => {};
+`,
+  'safety-monitor.mjs': `export function createSafetyMonitor() {
+  return { requests: async () => ({ events: [], revision: '' }), clear() {} };
+}
+`,
+  'companion-mods.mjs': `export const isValidCompanionModId = () => false;
+export const isValidCompanionAdapterId = () => false;
+export const listCompanionMods = () => ({ ok: true, mods: [], catalog: [], labManaged: true });
+`,
+  'prompt-enhancer.mjs': `export const ENHANCE_TIMEOUT_MS = 45_000;
+export function createPromptEnhancer() {
+  return { enhance: async () => ({ ok: false, code: 'disabled', labManaged: true }), abort() {} };
+}
+`,
+  'webdav-client.mjs': `export const SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
+export const webdavError = code => Object.assign(new Error('AGY Lab 已停用 WebDAV 同步'), { code });
+`,
+  'webdav-keyring.mjs': `export function createWebdavKeyring() {
+  return { present: async () => false, read: async () => '', write: async () => {}, remove: async () => {} };
+}
+`,
+  'webdav-sync.mjs': `export function createWebdavSync() {
+  return {
+    configure: async () => { throw new Error('AGY Lab 已停用 WebDAV 同步'); },
+    dispatch: async () => ({ ok: false, enabled: false, labManaged: true }),
+    invalidate() {},
+  };
+}
+`,
+  'native-scope-bridge.mjs': `async function evaluate(client, expression, contextId) {
+  const response = await client.send('Runtime.evaluate', { expression, returnByValue: true, contextId });
+  if (response?.exceptionDetails) throw new Error('Antigravity compatibility: renderer context unavailable');
+  return response?.result?.value;
+}
+export async function exportClosedBundleScope(client, { contextId } = {}) {
+  const exported = await evaluate(client, 'Object.keys(globalThis.__agyScopeExports || {}).length', contextId);
+  if (!exported) throw new Error('Antigravity compatibility: build-time scope bridge is unavailable');
+  return { ok: true, exported };
+}
+export async function installClosedBundleHooks(client, rawNames = [], { contextId } = {}) {
+  const names = [...new Set((Array.isArray(rawNames) ? rawNames : []).filter(name =>
+    typeof name === 'string' && /^[A-Za-z_$][\\w$]{0,63}$/.test(name)))].slice(0, 16);
+  if (!names.length) return { ok: true, hooked: [], reused: [] };
+  const reused = await evaluate(client, JSON.stringify(names) +
+    '.filter(name => Object.hasOwn(globalThis.__agyScopeTrampolines || {}, name))', contextId);
+  if (!Array.isArray(reused)) throw new Error('Antigravity compatibility: build-time hooks unavailable');
+  return { ok: reused.length > 0, hooked: [], reused, failed: names.filter(name => !reused.includes(name)) };
+}
+`,
   'accounts.mjs': `export function createAccountsStore() {
   return {
     canRecordQuota: (_email, { multiAccountEnabled = false } = {}) => !multiAccountEnabled,

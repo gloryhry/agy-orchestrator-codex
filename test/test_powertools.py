@@ -22,10 +22,14 @@ import release_manifest  # noqa: E402
 import update_build  # noqa: E402
 
 
-def make_powertools_fixture(root: Path, version="2.19.15"):
+POWERTOOLS_FIXTURE_VERSION = "2.20.0"
+
+
+def make_powertools_fixture(root: Path):
     (root / "lib").mkdir(parents=True, exist_ok=True)
     (root / "docs").mkdir(parents=True, exist_ok=True)
-    (root / "package.json").write_text(json.dumps({"name": "agy-powertools", "version": version}), encoding="utf-8")
+    package = {"name": "agy-powertools", "version": POWERTOOLS_FIXTURE_VERSION}
+    (root / "package.json").write_text(json.dumps(package), encoding="utf-8")
     (root / "LICENSE").write_text("MIT License\n", encoding="utf-8")
     for rel in bundled_resources.POWERTOOLS_REQUIRED - {"package.json", "LICENSE"}:
         (root / rel).write_text(f"// {rel}\n", encoding="utf-8")
@@ -46,11 +50,11 @@ def fixture_release_pin(project):
     names = b"".join(f"{name}\0".encode() for name in sorted(payload))
     files = b"".join(f"{name}\0".encode() + hashlib.sha256(payload[name]).digest() for name in sorted(payload))
     return patch.dict(bundled_resources.POWERTOOLS_RELEASE_SHA256, {
-        "2.19.15": (hashlib.sha256(names).hexdigest(), hashlib.sha256(files).hexdigest()),
+        POWERTOOLS_FIXTURE_VERSION: (hashlib.sha256(names).hexdigest(), hashlib.sha256(files).hexdigest()),
     }, clear=True)
 
 
-def write_release_zip(path, version="0.10.0-test.1", *, powertools=None, installed_version="2.19.15"):
+def write_release_zip(path, version="0.10.0-test.1", *, powertools=None, installed_version=POWERTOOLS_FIXTURE_VERSION):
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(INSTALLER_PREFIX + "package.json", json.dumps({"version": version}))
         manifest = {"ssh_disabled": True}
@@ -141,7 +145,7 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         self.assertEqual(preload.read_text(encoding="utf-8"), once)
 
     def test_bundled_resources_and_package_installer_embed_powertools(self):
-        pt = make_powertools_fixture(self.root / "agy-powertools", version="2.19.15")
+        pt = make_powertools_fixture(self.root / "agy-powertools")
         self.assertTrue(bundled_resources.has_powertools_files(pt))
         with patch.dict(os.environ, {bundled_resources.POWERTOOLS_PROJECT_ENV: str(pt)}):
             self.assertEqual(bundled_resources.find_powertools_project(), pt)
@@ -156,7 +160,7 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         with fixture_release_pin(pt), patch.object(package_installer.subprocess, "run", side_effect=source_archive):
             package_installer.package_installer(output, ssh=False, powertools_project=pt)
             manifest = release_manifest.build_manifest([output], lab_version="0.10.0")
-        self.assertEqual(manifest["powertoolsVersion"], "2.19.15")
+        self.assertEqual(manifest["powertoolsVersion"], POWERTOOLS_FIXTURE_VERSION)
         with zipfile.ZipFile(output) as archive:
             prefix = INSTALLER_PREFIX + "bundled/powertools/"
             self.assertEqual({name.removeprefix(prefix): archive.read(name)
@@ -211,6 +215,14 @@ class PowertoolsIntegrationTest(unittest.TestCase):
             args_pt = argparse.Namespace(zh=None, no_zh=False, powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
             self.assertEqual(install.resolve_ui_selection(args_pt), (None, pt))
 
+            auto = argparse.Namespace(zh=None, no_zh=False, powertools=None, no_powertools=False)
+            (self.root / bundled_resources.MANIFEST).write_text('{"zh_compatible":["2.38.0"]}')
+            with patch.object(bundled_resources, "PROJECT_ROOT", self.root), patch.object(install.sys.stdin, "isatty", return_value=True):
+                with patch("builtins.input", return_value="2"):
+                    self.assertEqual(install.resolve_ui_selection(auto, "2.38.0"), (zh, None))
+                with patch("builtins.input", side_effect=["y"]):
+                    self.assertEqual(install.resolve_ui_selection(auto, "2.39.0"), (None, pt))
+
             args_both = argparse.Namespace(zh=zh, no_zh=False, powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
             with self.assertRaisesRegex(ValueError, "二选一"):
                 install.resolve_ui_selection(args_both)
@@ -259,10 +271,10 @@ class PowertoolsIntegrationTest(unittest.TestCase):
                 release_manifest.build_manifest([full, lite, google, cli], lab_version="0.10.0-test.1")
             write_release_zip(google, powertools=pt)
             manifest = release_manifest.build_manifest(
-                [full, lite, google, cli], lab_version="0.10.0-test.1", powertools_compatible=["2.38.0"],
+                [full, lite, google, cli], lab_version="0.10.0-test.1", powertools_compatible=["2.38.0", "2.39.0"],
             )
-        self.assertEqual(manifest["powertoolsCompatible"], ["2.38.0"])
-        self.assertEqual(manifest["powertoolsVersion"], "2.19.15")
+        self.assertEqual(manifest["powertoolsCompatible"], ["2.38.0", "2.39.0"])
+        self.assertEqual(manifest["powertoolsVersion"], POWERTOOLS_FIXTURE_VERSION)
         write_release_zip(lite)
         manifest = release_manifest.build_manifest([lite], lab_version="0.10.0-test.1")
         self.assertEqual(manifest["powertoolsCompatible"], [])

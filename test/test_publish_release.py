@@ -142,7 +142,9 @@ class ReleasePublicationTest(unittest.TestCase):
                           "filename": package.name, "size": package.stat().st_size,
                           "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}
                 if edition == 'enhanced':
-                    record['addons'] = {'antigravity-zh': 'c' * 40, 'agy-context-speed': 'd' * 40}
+                    record['addons'] = {'agy-powertools': manifest['addons']['powertools_commit'],
+                                        'agy-context-speed': manifest['addons']['context_speed_commit']}
+                    record['powertools_version'] = manifest['addons']['powertools_version']
                     record['context_speed_patch_sha256'] = sha256_file(ADDON_PATCH)
                 (self.directory / f"build-info-{target}-{edition}.json").write_text(json.dumps(record))
 
@@ -175,7 +177,8 @@ class ReleasePublicationTest(unittest.TestCase):
     def test_addon_commits_and_lab_patch_are_required_and_identical_across_platforms(self):
         path = self.directory / 'build-info-macos-enhanced.json'
         original = json.loads(path.read_text())
-        for field, value in [('addons', {}), ('addons', {'antigravity-zh': 'e' * 40, 'agy-context-speed': 'd' * 40}),
+        for field, value in [('addons', {}), ('addons', {**original['addons'], 'agy-powertools': 'e' * 40}),
+                             ('powertools_version', '0.0.0'),
                              ('context_speed_patch_sha256', '0' * 64), ('edition', 'basic')]:
             with self.subTest(field=field, value=value):
                 record = {**original, field: value}

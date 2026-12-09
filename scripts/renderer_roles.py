@@ -294,7 +294,7 @@ def patch_orchestrator_row(source):
         rf'(?P<fmt>{IDENT})\((?P=planOpt),(?P<planIdx>{IDENT})(?:,(?P<hide>{IDENT}))?\):"The Orchestrator\x27s own planner";'
         rf'(?P<onDef>{IDENT})=\(\)=>\{{\s*(?P<setOv>{IDENT})\({IDENT}\?"default":{UNSPECIFIED}\);(?P<selectModel>{IDENT})\((?P<kept>{IDENT})\)\}};'
         rf'(?P<jsx>return {IDENT}\.createElement\({IDENT},\{{title:"Orchestrator"\}},.{{0,1200}}?'
-        rf'\{{"data-testid":"model-selector-orchestrator-model",.{{0,450}}?\)\),'
+        rf'\{{"data-testid":"model-selector-orchestrator-model",.{{0,450}}?\)\),\s*'
         rf'{IDENT}\.createElement\({IDENT},\{{side:"right",align:"start",className:")min-w-56(?P<slcOpen>"\}},'
         rf'\s*{IDENT}\.createElement\({IDENT},\{{rows:{IDENT},\s*index:(?P=planIdx),selected:(?P<active>{IDENT})\?\s*(?P=planOpt):void 0,'
         rf'defaultOption:(?P<coord>{IDENT})\?\{{selected:(?P=active)&&(?P=isDef),onPick:(?P=onDef)\}}:void 0,'
@@ -347,33 +347,56 @@ def patch_role_resolution(source):
         "Orchestrator role resolution",
     )
     source = replace_one(
-        source, r'(\[m,d,r,n,p,q,[\w$]+)\]\);var v=b\?\.planModel,w=b\?\.executionModel;return'
-        r'(\(0,[\w$]+\.useMemo\)\(\(\)=>[^;]+?,\[v,w\]\))\}',
-        r'\1,agyReady]);var v=b?.planModel,w=b?.executionModel;const agyRoles=\2;return b===null?null:agyRoles}',
+        source,
+        rf'(\[m,d,r,n,p,q,{IDENT})\]\);var (?P<pv>{IDENT})=b\?\.planModel,(?P<ev>{IDENT})=b\?\.executionModel;return\s*'
+        rf'(?P<memo>\(0,{IDENT}\.useMemo\)\(\(\)=>[^;]+?,\[(?P=pv),(?P=ev)\]\))\}}',
+        r'\1,agyReady]);var \g<pv>=b?.planModel,\g<ev>=b?.executionModel;const agyRoles=\g<memo>;return b===null?null:agyRoles}',
         "Orchestrator resolved pair",
+        flags=re.S,
+    )
+    return patch_request_config(source)
+
+
+def patch_request_config(source):
+    legacy_cfg = rf'(\(\)=>\{{\s*)(if\({IDENT}\)return {IDENT}\({IDENT}\.CascadeConfigSchema,\{{plannerConfig:)'
+    if re.search(legacy_cfg, source):
+        return replace_one(source, legacy_cfg, r'\1if(l===null)return null;\2', "Orchestrator request config")
+
+    # 2.39+ builds the cached and live config separately; both must preserve the blocked state.
+    modern_cfg = (
+        rf'(?P<memo>\(0,{IDENT}\.useMemo\)\(\(\)=>\{{\s*)'
+        rf'(?P<mbody>if\({IDENT}\)return {IDENT}\([^)]+?,(?P<roles>{IDENT})\)\}},\['
+        rf'[^\]]+?\]\),(?P<cbVar>{IDENT})=\(0,{IDENT}\.useCallback\)\(\(\)=>\{{\s*)'
+        rf'(?P<cbody>if\({IDENT}&&{IDENT}\)\{{[^}}]+?{IDENT}\([^)]+?,(?P=roles)\)\}}\}},'
+        rf'\[[^\]]+?\]\),{IDENT}={IDENT}\?(?P=roles):void 0;return\(0,{IDENT}\.useMemo\)\(\(\)=>\(\{{config:{IDENT},orchestratorRequest:{IDENT},getLiveConfig:(?P=cbVar)\}}\))'
     )
     return replace_one(
-        source, r'(\(\)=>\{)(if\([\w$]+\)return [\w$]+\([\w$]+\.CascadeConfigSchema,\{plannerConfig:)',
-        r'\1if(l===null)return null;\2', "Orchestrator request config",
+        source, modern_cfg,
+        r'\g<memo>if(\g<roles>===null)return null;\g<mbody>if(\g<roles>===null)return null;\g<cbody>',
+        "Orchestrator request config", flags=re.S,
     )
 
 
 def patch_sends(source):
     source = replace_one(
-        source, r'if\(!c\)throw Error\("No base config available"\)',
-        r'agyLabCheckedConfig(c);\g<0>', "composer send",
+        source, rf'if\(!(?P<cfg>{IDENT})\)throw Error\("No base config available"\)',
+        r'agyLabCheckedConfig(\g<cfg>);\g<0>', "composer send",
     )
     source = replace_one(
         source, rf'\(\)=>(?P<config>{IDENT})\|\|(?P<proto>{IDENT}\({IDENT}\.CascadeConfigSchema,'
         rf'\{{plannerConfig:{IDENT}\({IDENT}\.CascadePlannerConfigSchema,\{{planModel:{IDENT}\.Model\.PLACEHOLDER_M7)',
         lambda m: f'()=>agyLabCheckedConfig({m["config"]})||{m["proto"]}', "artifact feedback send",
     )
-    # 2.37.0 writes the reason as `!x...?void 0:`The selected...``, 2.38.0 as `x?`The selected...`:...`.
+    # 2.39+ computes the missing-workspace reason separately from the final disabled reason.
+    config_prefix = (rf'(?<![\w$])(?P<config>{IDENT})={IDENT}\({IDENT},\s*\{{orchestratorModels:{IDENT},'
+                     rf'fallbackConversationId:[^}}]+\}}\)')
+    legacy_reason = (config_prefix + rf'[^;]{{0,850}}?,\s*{IDENT}='
+                     rf'(?=(?:![^;]{{1,210}}?\?void 0:|{IDENT}\?)`The selected )')
+    modern_reason = (config_prefix + rf'.{{0,1600}}?,\s*{IDENT}='
+                     rf'(?={IDENT}\?{IDENT}:[^\n;]{{0,160}}"The models of this machine are still loading\.")')
+    pattern = legacy_reason if re.search(legacy_reason, source) else modern_reason
     return replace_one(
-        source, rf'(?<![\w$])(?P<config>{IDENT})={IDENT}\({IDENT},\s*\{{orchestratorModels:{IDENT},'
-        rf'fallbackConversationId:[^}}]+\}}\)[^;]{{0,850}}?,\s*{IDENT}='
-        rf'(?=(?:![^;]{{1,210}}?\?void 0:|{IDENT}\?)`The selected )',
-        lambda m: m[0] + m['config'] + '===null?agyLabRoleMessage:', "composer disabled reason",
+        source, pattern, r'\g<0>\g<config>===null?agyLabRoleMessage:', "composer disabled reason", flags=re.S,
     )
 
 

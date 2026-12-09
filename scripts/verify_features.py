@@ -45,7 +45,12 @@ def verify_payload(app, edition):
                  'cli-signatures.cjs', 'canonical-json.cjs'):
         if not asar_file(archive, 'dist/lab/' + name):
             raise ValueError(f'Installed desktop startup module is missing: {name}')
-    names = ['zh.cjs', 'zh-runtime.js', 'antigravity-zh-LICENSE.txt', 'context-speed.cjs',
+    for name in ('zh-runtime.js', 'antigravity-zh-LICENSE.txt'):
+        if asar_file(archive, 'dist/lab/' + name):
+            raise ValueError(f'Unexpected standalone Chinese UI resource: {name}')
+    names = ['powertools/declared-names.json', 'powertools/package.json', 'powertools/LICENSE',
+             'powertools/lib/native-host.mjs', 'powertools/lib/session-parser.mjs',
+             'powertools/lib/native-cache.mjs', 'context-speed.cjs',
              'context-speed-payload/plugin.json', 'context-speed-payload/sidecars/monitor/main.mjs',
              'context-speed-payload/sidecars/monitor/sidecar.json',
              'context-speed-payload/sidecars/monitor/lab-bootstrap.mjs',
@@ -55,16 +60,33 @@ def verify_payload(app, edition):
         if (edition == 'enhanced') != bool(value):
             raise ValueError(f'Unexpected {edition} payload: {name}')
     main = asar_file(archive, 'dist/lab/main.cjs') or b''
-    for hook in (b"require('./zh.cjs').enableChinese", b"require('./context-speed.cjs').install"):
-        if (edition == 'enhanced') != (hook in main):
-            raise ValueError('Installed Lab startup hooks do not match the edition')
+    enhanced = edition == 'enhanced'
+    preload = asar_file(archive, 'dist/preload.js') or b''
+    if enhanced != (b'AGY Lab Powertools IPC bridge (no CDP port).' in preload):
+        raise ValueError('Installed Powertools preload bridge does not match the edition')
+    if enhanced != (b"require('./context-speed.cjs').install" in main):
+        raise ValueError('Installed Context & Speed startup hook does not match the edition')
+    if enhanced:
+        if b"require('./powertools.cjs').enablePowertools" not in main:
+            raise ValueError('Installed Powertools startup hook is missing')
+        version = identity.get('powertools_version')
+        pkg = json.loads(asar_file(archive, 'dist/lab/powertools/package.json'))
+        declared = json.loads(asar_file(archive, 'dist/lab/powertools/declared-names.json'))
+        if (not isinstance(version, str) or not version
+                or pkg.get('version') != version or declared.get('powertoolsVersion') != version
+                or not declared.get('names')):
+            raise ValueError('Installed Powertools payload does not match release provenance')
     return identity
 
 
 def verify_profile(profile, edition, expected_enabled=None):
     if edition == 'basic':
         return  # Existing plugins intentionally remain active when switching back.
-    config_dir = Path(profile) / 'gemini/config'
+    profile = Path(profile)
+    host_log = (profile / 'powertools/host.log').read_text(encoding='utf-8', errors='replace')
+    if 'Powertools host initialized' not in host_log or 'failed to start:' in host_log:
+        raise ValueError('Bundled Powertools did not initialize successfully')
+    config_dir = profile / 'gemini/config'
     plugin = config_dir / 'plugins/agy-context-speed'
     if json.loads((plugin / 'plugin.json').read_text())['name'] != 'agy-context-speed':
         raise ValueError('Context & Speed was not deployed to the Lab profile')
@@ -89,6 +111,7 @@ def verify_startup(logs, window_titles=()):
             continue  # Electron may not have created its log yet during polling.
         text = filename.read_text(encoding='utf-8', errors='replace')
         if ('[agy-lab] startup failed:' in text
+                or '[agy-lab] Powertools failed to start:' in text
                 or 'A JavaScript error occurred in the main process' in text
                 or re.search(r'Uncaught Exception:\s*(?:Error:\s*)?Cannot find module\b', text)):
             raise ValueError(f'Installed application startup failed; see {filename}')

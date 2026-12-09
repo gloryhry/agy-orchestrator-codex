@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bundle_cli import google_login_target, identify_foreign_cli, patch_cli  # noqa: E402
 
-SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25")
+SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26")
 SUPPORTED_CLI_VERSION = SUPPORTED_CLI_VERSIONS[-1]
 PRODUCT = "Antigravity Lab CLI"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
