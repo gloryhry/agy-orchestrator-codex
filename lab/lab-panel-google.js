@@ -15,11 +15,18 @@
     return { wk, h5 };
   }
 
-  function renderQuotaPill(bucket, label, lang, txt) {
+  function renderQuotaPill(bucket, label, lang, txt, fromCache, liveFetchedAt) {
     if (!bucket) return null;
     const frac = bucket.effectiveFraction ?? bucket.remainingFraction;
     if (frac == null) return null;
     const pct = Math.round(frac * 100);
+    const resetPassed = fromCache ? bucket.resetPassed : liveFetchedAt > 0 && frac < 1 &&
+      liveFetchedAt < bucket.resetTimeMs && Date.now() >= bucket.resetTimeMs;
+    if (!bucket.isReset && resetPassed) {
+      return el('span', { className: 'agy-lab-qpill', dataset: { tone: 'muted' }, title: txt(
+        `上次缓存（${pct}%）的重置时间已过，点刷新同步`, `Cached value (${pct}%) is past its reset time; click Refresh to sync`) },
+      el('span', { className: 'agy-lab-muted', style: { fontSize: '10.5px' } }, label), el('span', null, txt('待同步', 'Stale')));
+    }
     const pctText = `${bucket.isReset ? '≈' : ''}${pct}%`;
     const tone = frac < 0.1 ? 'critical' : frac < 0.25 ? 'warning' : 'ok';
     const resetText = formatResetDate(bucket.resetTimeMs, lang);
@@ -32,12 +39,12 @@
       el('span', { className: 'agy-lab-qpill-bar', style: { width: `${pct}%` } }));
   }
 
-  function renderPoolCell(groups, re, lang, txt) {
+  function renderPoolCell(groups, re, lang, txt, fromCache, liveFetchedAt) {
     const pair = poolBuckets(groups, re);
     if (!pair) return el('span', { className: 'agy-lab-muted' }, '-');
     const pills = [
-      renderQuotaPill(pair.wk, txt('周', '7d'), lang, txt),
-      renderQuotaPill(pair.h5, '5h', lang, txt),
+      renderQuotaPill(pair.wk, txt('周', '7d'), lang, txt, fromCache, liveFetchedAt),
+      renderQuotaPill(pair.h5, '5h', lang, txt, fromCache, liveFetchedAt),
     ].filter(Boolean);
     return pills.length ? el('span', { className: 'agy-lab-qpills' }, pills) : el('span', { className: 'agy-lab-muted' }, '-');
   }
@@ -56,10 +63,10 @@
     let previewVersion = 0;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-google-section' } });
-    const titleEl = el('h2', { className: 'agy-lab-card-title' }, txt('Google 账号', 'Google Accounts'));
+    const titleEl = el('h2', { className: 'agy-lab-section-title' }, txt('Google 账号', 'Google Accounts'));
     const importOpenBtn = btn(txt('导入 RT / JSON…', 'Import RT / JSON…'), () => showBackup(importDrawer.hidden), '', { hidden: true });
     const addBtn = btn(txt('添加账号', 'Add account'), () => void handleAdd(), 'primary');
-    const cardHead = el('div', { className: 'agy-lab-card-head' },
+    const sectionHead = el('div', { className: 'agy-lab-section-head' },
       titleEl,
       el('div', { className: 'agy-lab-toolbar' }, importOpenBtn, addBtn));
     const bodyHost = el('div', null);
@@ -86,8 +93,8 @@
       backupStatus,
       el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } }, chooseBtn, cancelBtn, submitBtn));
 
-    const card = el('section', { className: 'agy-lab-card' }, cardHead, bodyHost, importDrawer);
-    root.append(card, statusEl);
+    const card = el('div', { className: 'agy-lab-card' }, bodyHost, importDrawer);
+    root.append(sectionHead, card, statusEl);
     container.replaceChildren(root);
 
     function syncDisabled() {
@@ -304,7 +311,7 @@
       importOpenBtn.hidden = !state.importAvailable;
       if (!state.importAvailable && !importDrawer.hidden) showBackup(false);
       titleEl.textContent = state.accounts.length
-        ? txt(`已登录 Google 账号 (${state.accounts.length})`, `Signed-in Google accounts (${state.accounts.length})`)
+        ? txt(`Google 账号 (${state.accounts.length})`, `Google Accounts (${state.accounts.length})`)
         : txt('Google 账号', 'Google Accounts');
 
       if (!state.accounts.length) {
@@ -319,10 +326,11 @@
           const key = acct.email.trim().toLowerCase();
           const cached = overlay.byEmail?.get(key) || null;
           const isLive = Boolean(acct.current || (capEmail && key === capEmail));
-          const groups = isLive && overlay.liveGroups?.length ? overlay.liveGroups : (cached?.groups || []);
+          const hasLive = Boolean(capEmail && key === capEmail && overlay.liveGroups?.length);
+          const groups = hasLive ? overlay.liveGroups : (cached?.groups || []);
           const plan = isLive ? (overlay.capPlan || cached?.planName || '') : (cached?.planName || '');
           const usage = overlay.usageByEmail?.get(key) || null;
-          return { acct, key, cached, isLive, groups, plan, usage };
+          return { acct, key, cached, isLive, hasLive, groups, plan, usage };
         });
         const hasArgon = resolvedRows.some(r => Boolean(poolBuckets(r.groups, /argon/i)));
         const table = el('div', { className: 'agy-lab-table-wrap', dataset: { testid: 'agy-lab-google-accounts-quota' } },
@@ -334,18 +342,23 @@
               hasArgon && el('th', null, 'Argon'),
               el('th', { className: 'numeric' }, txt('近 7 天用量', 'Local 7d')),
               el('th', { className: 'numeric' }, txt('操作', 'Actions')))),
-            el('tbody', null, ...resolvedRows.map(({ acct, key, cached, isLive, groups, plan, usage }) => {
-              const subText = acct.refreshError
-                ? el('div', { className: 'agy-lab-error-text' }, acct.refreshError)
-                : (!isLive && cached?.syncedAtMs
-                  ? el('div', { className: 'agy-lab-sub' }, txt(`上次同步 ${formatResetDate(cached.syncedAtMs, lang)}`, `Synced ${formatResetDate(cached.syncedAtMs, lang)}`))
-                  : (!isLive ? el('div', { className: 'agy-lab-sub' }, txt('切到此账号后自动同步额度', 'Quota syncs once active')) : null));
+            el('tbody', null, ...resolvedRows.map(({ acct, key, cached, isLive, hasLive, groups, plan, usage }) => {
+              let subText = null;
+              if (acct.refreshError) {
+                subText = el('div', { className: 'agy-lab-error-text' }, acct.refreshError);
+              } else if (!hasLive && cached?.syncedAtMs) {
+                const date = formatResetDate(cached.syncedAtMs, lang);
+                const label = isLive ? txt(`缓存于 ${date}`, `Cached ${date}`) : txt(`上次同步 ${date}`, `Synced ${date}`);
+                subText = el('div', { className: 'agy-lab-sub' }, label);
+              } else if (!isLive) {
+                subText = el('div', { className: 'agy-lab-sub' }, txt('切到此账号后自动同步额度', 'Quota syncs once active'));
+              }
               const fmtMoney = overlay.formatMoney || (v => `$${Number(v).toFixed(2)}`);
               return el('tr', { dataset: { testid: `agy-lab-google-row-${key}` } },
                 el('td', null, el('div', { className: 'agy-lab-name' }, el('span', null, acct.email), accountBadges(acct, isLive, plan)), subText),
-                el('td', null, renderPoolCell(groups, /gemini/i, lang, txt)),
-                el('td', null, renderPoolCell(groups, /claude|gpt|\b3p\b/i, lang, txt)),
-                hasArgon && el('td', null, renderPoolCell(groups, /argon/i, lang, txt)),
+                el('td', null, renderPoolCell(groups, /gemini/i, lang, txt, !hasLive, overlay.liveFetchedAt)),
+                el('td', null, renderPoolCell(groups, /claude|gpt|\b3p\b/i, lang, txt, !hasLive, overlay.liveFetchedAt)),
+                hasArgon && el('td', null, renderPoolCell(groups, /argon/i, lang, txt, !hasLive, overlay.liveFetchedAt)),
                 el('td', { className: 'numeric' }, usage
                   ? el('div', null,
                       el('div', null, `${formatCompact(usage.tokens)} · ${usage.requests} ${txt('次', 'req')}`),

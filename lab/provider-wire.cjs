@@ -71,22 +71,66 @@ function schemaForOpenAI(schema) {
   }));
 }
 
+const RASTER_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const TEXT_INLINE_MIMES = new Set(['application/json', 'application/xml', 'application/javascript', 'image/svg+xml']);
+
+function baseMimeType(mimeType) {
+  if (typeof mimeType !== 'string') return '';
+  const base = mimeType.split(';')[0].trim().toLowerCase();
+  return base === 'image/jpg' ? 'image/jpeg' : base;
+}
+
+function isTextInlineMime(mime) {
+  return mime.startsWith('text/') || TEXT_INLINE_MIMES.has(mime);
+}
+
+function textAttachment(data, mimeType) {
+  const bytes = Buffer.from(data, 'base64');
+  const charset = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(mimeType);
+  let encoding = charset?.[1] ?? charset?.[2] ?? 'utf-8';
+  const bom = bytes.subarray(0, 4).toString('hex');
+  if (bom === '0000feff' || bom === 'fffe0000') throw new Error('Unsupported text attachment encoding');
+  if (bom.startsWith('fffe')) encoding = 'utf-16le';
+  else if (bom.startsWith('feff')) encoding = 'utf-16be';
+  else if (bom.startsWith('efbbbf')) encoding = 'utf-8';
+  try {
+    return new TextDecoder(encoding.trim(), { fatal: true }).decode(bytes);
+  } catch (error) {
+    const message = error instanceof RangeError ? 'Unsupported text attachment encoding' : 'Text attachment contains invalid encoded bytes';
+    throw new Error(message, { cause: error });
+  }
+}
+
 function contentParts(parts) {
   return parts.map((part) => {
     if (typeof part.text === 'string') return { type: 'text', text: part.text };
-    if (part.inlineData?.mimeType?.startsWith('image/') && typeof part.inlineData.data === 'string') {
-      return {
-        type: 'image_url',
-        image_url: { url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}` },
-      };
+    const { data, mimeType, displayName } = part.inlineData ?? {};
+    if (typeof data !== 'string') throw new Error('The selected provider does not support this message attachment');
+    const mime = baseMimeType(mimeType);
+    if (RASTER_IMAGE_MIMES.has(mime)) {
+      return { type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } };
+    }
+    if (isTextInlineMime(mime)) {
+      const text = textAttachment(data, mimeType);
+      const label = displayName ? `${displayName} (${mime})` : mime;
+      return { type: 'text', text: `[${label}]\n${text}`, attachment: true };
     }
     throw new Error('The selected provider does not support this message attachment');
   });
 }
 
 function compactContent(parts) {
-  if (parts.some((part) => part.type === 'image_url')) return parts;
-  return parts.map((part) => part.text).join('');
+  if (parts.some(part => part.type === 'image_url')) {
+    return parts.map(part => part.type === 'text' ? { type: 'text', text: part.text } : part);
+  }
+  let content = '';
+  let previousAttachment = false;
+  for (const part of parts) {
+    if (content && (part.attachment || previousAttachment) && !content.endsWith('\n')) content += '\n';
+    content += part.text;
+    previousAttachment = part.attachment;
+  }
+  return content;
 }
 
 function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
@@ -96,7 +140,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
   let callNumber = 0;
   if (request.systemInstruction?.parts?.length) {
     const parts = contentParts(request.systemInstruction.parts);
-    if (parts.some((part) => part.type !== 'text')) {
+    if (parts.some(part => part.type !== 'text' || part.attachment)) {
       throw new Error('System instructions must contain text');
     }
     messages.push({ role: 'system', content: compactContent(parts) });
@@ -288,7 +332,7 @@ function cacheProfileFor(connection) {
   if (connection?.authType === 'siwc') return 'openai';
   const origin = connection?.baseUrl ? new URL(connection.baseUrl).origin : '';
   if (origin === 'https://api.openai.com') return 'openai';
-  if (origin === 'https://api.x.ai') return 'xai';
+  if (origin === XAI_ORIGIN) return 'xai';
   if (origin === 'https://openrouter.ai' && /^(?:anthropic\/)?claude-/i.test(connection?.model || '')) return 'anthropic';
   return 'none';
 }
@@ -315,6 +359,7 @@ async function requestProviderStream(url, init, { apiKey, formatError, onTranspo
   }
 }
 
+const XAI_ORIGIN = 'https://api.x.ai';
 const OPENCODE_HOST = 'opencode.ai';
 // Gateways that pool accounts, such as Magpie, name the caller by the first word of its
 // User-Agent; Node's own ("node") read as an unnamed script.
@@ -341,8 +386,9 @@ function clientHeaders(connection, session) {
   const headers = { 'user-agent': USER_AGENT };
   if (!session) return headers;
   headers['x-session-id'] = session;
+  const url = new URL(connection.baseUrl);
   if (cacheProfileFor(connection) === 'xai') headers['x-grok-conv-id'] = session;
-  if (isOpencodeUrl(connection.baseUrl)) headers['x-opencode-session'] = session;
+  if (isOpencodeUrl(url)) headers['x-opencode-session'] = session;
   return headers;
 }
 
@@ -363,7 +409,38 @@ function responseChunk(parts, finishReason) {
   return { candidates: [candidate] };
 }
 
+function cleanResponseField(value) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+// Tracks the upstream model name and response ID across a stream so the language server records
+// them in gen_metadata (responseModel / response_id) instead of leaving them blank.
+function responseMetadataTracker(fallbackModel) {
+  let modelVersion = cleanResponseField(fallbackModel);
+  let responseId;
+  return {
+    observe(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return;
+      const model = cleanResponseField(snapshot.model);
+      if (model) modelVersion = model;
+      const id = cleanResponseField(snapshot.id);
+      if (id) responseId = id;
+    },
+    attach(chunk) {
+      if (!modelVersion && !responseId) return chunk;
+      return {
+        ...chunk,
+        ...(modelVersion ? { modelVersion } : {}),
+        ...(responseId ? { responseId } : {}),
+      };
+    },
+  };
+}
+
 module.exports = {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, httpError, postStream, clientHeaders,
-  CACHE_PROFILES, cacheProfileFor, requestProviderStream, generationSession,
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
+  requestProviderStream, clientHeaders, generationSession, httpError, postStream,
+  CACHE_PROFILES, cacheProfileFor,
 };

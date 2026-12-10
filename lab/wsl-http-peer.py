@@ -17,7 +17,6 @@ from urllib.parse import urlsplit
 
 
 CHUNK = 32 * 1024
-MAX_BODY = 64 * 1024 * 1024
 LOOPBACK_HEX = f"{struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]:08X}"
 ACTIVE_LINUX_TCP_STATES = {"01", "04", "05"}
 ACTIVE_DARWIN_TCP_STATES = {"ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2"}
@@ -104,8 +103,9 @@ def peer_same_uid(connection, server_port):
 
 
 class Session:
-    def __init__(self, host_bridge):
+    def __init__(self, host_bridge, max_body):
         self.host_bridge = host_bridge
+        self.max_body = max_body
         self.lock = threading.Lock()
         self.writer = threading.Lock()
         self.ids = itertools.count(1)
@@ -180,7 +180,7 @@ class PeerHandler(BaseHTTPRequestHandler):
             raise InvalidRequest(403)
         return service, url.path + ("?" + url.query if url.query else "")
 
-    def body_framing(self):
+    def body_framing(self, max_body):
         lengths = self.headers.get_all("Content-Length") or []
         encodings = self.headers.get_all("Transfer-Encoding") or []
         if encodings:
@@ -192,7 +192,7 @@ class PeerHandler(BaseHTTPRequestHandler):
         if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
             raise InvalidRequest()
         length = lengths[0].lstrip("0") or "0"
-        if len(length) > len(str(MAX_BODY)) or int(length) > MAX_BODY:
+        if len(length) > len(str(max_body)) or int(length) > max_body:
             raise InvalidRequest(413)
         return int(length)
 
@@ -210,14 +210,14 @@ class PeerHandler(BaseHTTPRequestHandler):
             raise InvalidRequest()
         return line[:-2]
 
-    def chunked_body(self):
+    def chunked_body(self, max_body):
         received = 0
         while True:
             size = self.read_chunk_line().partition(b";")[0]
             if not re.fullmatch(rb"[0-9a-fA-F]+", size):
                 raise InvalidRequest()
             length = int(size, 16)
-            if received + length > MAX_BODY:
+            if received + length > max_body:
                 raise InvalidRequest(413)
             if not length:
                 # Consume the trailer terminator before confirming the complete upload.
@@ -296,7 +296,7 @@ class PeerHandler(BaseHTTPRequestHandler):
         session = self.server.session
         try:
             service, target = self.request_target(session)
-            length = self.body_framing()
+            length = self.body_framing(session.max_body)
         except InvalidRequest as error:
             self.send_error(error.status)
             return
@@ -312,7 +312,7 @@ class PeerHandler(BaseHTTPRequestHandler):
                 self.end_headers()
             session.send("request", id=identifier, service=service, method=self.command,
                          path=target, headers=self.request_headers())
-            body = self.chunked_body() if length is None else self.fixed_body(length)
+            body = self.chunked_body(session.max_body) if length is None else self.fixed_body(length)
             for chunk in body:
                 session.send("body", id=identifier, data=base64.b64encode(chunk).decode("ascii"))
             session.send("end", id=identifier)
@@ -342,9 +342,10 @@ class PeerServer(ThreadingHTTPServer):
 
 def main():
     init = json.loads(sys.stdin.readline())
-    if init.get("op") != "init":
+    max_body = init.get("maxRequestBody")
+    if init.get("op") != "init" or type(max_body) is not int or max_body < 1:
         return 1
-    session = Session(init.get("hostBridge") is True)
+    session = Session(init.get("hostBridge") is True, max_body)
     with PeerServer(("127.0.0.1", 0), PeerHandler) as server:
         server.session = session
         threading.Thread(target=server.serve_forever, daemon=True).start()

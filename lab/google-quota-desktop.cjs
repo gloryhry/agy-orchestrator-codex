@@ -13,9 +13,9 @@ function createDesktopGoogleQuota({
 } = {}) {
   const listeners = new Set();
 
-  function emit() {
+  function emit(event) {
     for (const listener of [...listeners]) {
-      try { listener(); } catch { /* Listener errors stay isolated. */ }
+      try { listener(event); } catch { /* Listener errors stay isolated. */ }
     }
   }
 
@@ -46,7 +46,7 @@ function createDesktopGoogleQuota({
 
   function removeAccount(email) {
     cache.removeAccount(email);
-    emit();
+    emit({ removedEmail: String(email || '').trim().toLowerCase() });
   }
 
   function notifyChanged() {
@@ -64,8 +64,12 @@ function createDesktopGoogleQuota({
 function defaults() {
   if (!singleton) {
     const { app } = require('electron');
+    const userData = app.getPath('userData');
     singleton = createDesktopGoogleQuota({
-      cache: createGoogleQuotaCache({ file: path.join(app.getPath('userData'), 'google-quota-cache.json') }),
+      cache: createGoogleQuotaCache({
+        file: path.join(userData, 'google-quota-cache.json'),
+        legacySnapshotsFile: path.join(userData, 'powertools', 'quota-snapshots.json'),
+      }),
     });
   }
   return singleton;

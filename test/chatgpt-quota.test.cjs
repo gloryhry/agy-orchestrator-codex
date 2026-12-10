@@ -659,3 +659,126 @@ test('desktop quota coordinator supports multi-account wham-oauth independently 
   coordinator.removeAccount('second');
   assert.deepEqual(disconnected, ['second']);
 });
+
+test('persisted live ChatGPT quota serves instant peek across restarts, warms up in background, and clears on disconnect or failure', async t => {
+  const dir = makeTempDir(t);
+  const quotaFile = path.join(dir, 'chatgpt-quota.json');
+  let clock = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const future5h = Math.floor((clock + 2 * 3600_000) / 1000);
+  const future7d = Math.floor((clock + 3 * 86400_000) / 1000);
+  const accounts = [
+    { id: 'default', active: true, status: 'connected', sharing: true, account: { email: 'alice@example.com' } },
+  ];
+
+  // First session fetches live wham-oauth quota and persists it to disk.
+  const firstStore = createChatgptQuotaStore({ file: quotaFile, now: () => clock });
+  const firstCoordinator = createDesktopChatgptQuota({
+    store: firstStore,
+    listAccounts: () => accounts,
+    quotaOAuth: {
+      fetchAll: async () => ({
+        snapshots: {
+          default: {
+            email: 'alice@example.com',
+            planType: 'plus',
+            fiveHour: { remainingFraction: 0.72, resetsAt: future5h },
+            weekly: { remainingFraction: 0.62, resetsAt: future7d },
+            observedAt: clock,
+          },
+        },
+        authStates: { default: { status: 'connected', email: 'alice@example.com', error: '' } },
+      }),
+      peekAll: () => ({ snapshots: {}, authStates: { default: { status: 'connected', email: 'alice@example.com', error: '' } } }),
+      disconnect() {},
+    },
+    bridge: { peek: () => ({ snapshot: null, status: 'idle' }), read: async () => ({ snapshot: null, status: 'idle' }) },
+  });
+  await firstCoordinator.getSnapshot({ force: true });
+
+  // After restart (cold in-memory quotaOAuth), peekSnapshot serves persisted live quota immediately.
+  let authStatus = 'connected';
+  const warmDone = Promise.withResolvers();
+  const coldStore = createChatgptQuotaStore({ file: quotaFile, now: () => clock });
+  const restarted = createDesktopChatgptQuota({
+    store: coldStore,
+    listAccounts: () => accounts,
+    quotaOAuth: {
+      peekAll: () => ({ snapshots: {}, authStates: authStatus ? { default: { status: authStatus, email: 'alice@example.com', error: '' } } : {} }),
+      fetchAll: async () => {
+        if (authStatus !== 'connected') {
+          return { snapshots: {}, authStates: authStatus ? { default: { status: authStatus, email: 'alice@example.com', error: '' } } : {} };
+        }
+        return {
+          snapshots: {
+            default: {
+              email: 'alice@example.com',
+              planType: 'plus',
+              fiveHour: { remainingFraction: 0.68, resetsAt: future5h },
+              weekly: { remainingFraction: 0.61, resetsAt: future7d },
+              observedAt: clock + 5_000,
+            },
+          },
+          authStates: { default: { status: 'connected', email: 'alice@example.com', error: '' } },
+        };
+      },
+      disconnect() { authStatus = null; },
+    },
+    bridge: { peek: () => ({ snapshot: null, status: 'idle' }), read: async () => ({ snapshot: null, status: 'idle' }) },
+  });
+
+  const instant = restarted.peekSnapshot();
+  assert.equal(instant.accounts[0].source, 'wham-oauth');
+  assert.equal(instant.accounts[0].planLabel, 'Plus');
+  assert.equal(instant.accounts[0].fiveHour.remainingFraction, 0.72);
+  assert.equal(instant.accounts[0].weekly.remainingFraction, 0.62);
+
+  // warmUp refreshes in background and emits the updated snapshot.
+  const emitted = [];
+  restarted.subscribe(detail => {
+    emitted.push(detail.snapshot);
+    warmDone.resolve();
+  });
+  restarted.warmUp();
+  await warmDone.promise;
+  assert.equal(emitted.at(-1).accounts[0].fiveHour.remainingFraction, 0.68);
+
+  // Expired 5h window is dropped automatically while still-live weekly window remains visible.
+  clock = future5h * 1000 + 1000;
+  const afterFiveReset = restarted.peekSnapshot();
+  assert.equal(afterFiveReset.accounts[0].fiveHour, null);
+  assert.equal(afterFiveReset.accounts[0].weekly.remainingFraction, 0.61);
+
+  // Revoked / disconnected auth must never fall back to cached wham-oauth quota.
+  authStatus = 'reauth_required';
+  assert.equal(restarted.peekSnapshot().accounts[0].source, 'local-only');
+  assert.equal(restarted.peekSnapshot().accounts[0].weekly, null);
+  authStatus = 'connected';
+  await restarted.disconnectQuota('default');
+  assert.equal(coldStore.readState().accounts.default?.cachedQuotas?.['wham-oauth'], undefined);
+
+  // Codex bridge cached quota also survives restart, and clears on bridge disable or failure.
+  clock = Date.UTC(2026, 11, 9, 12, 0, 0);
+  let bridgeReply = {
+    status: 'ready',
+    snapshot: {
+      email: 'alice@example.com',
+      planType: 'pro',
+      fiveHour: { remainingFraction: 0.5, resetsAt: future5h },
+      weekly: { remainingFraction: 0.8, resetsAt: future7d },
+      observedAt: clock,
+    },
+  };
+  const codexCoord = createDesktopChatgptQuota({
+    store: coldStore,
+    listAccounts: () => accounts,
+    bridge: { peek: () => ({ snapshot: null, status: 'idle' }), read: async () => bridgeReply },
+  });
+  await codexCoord.getSnapshot({ force: true });
+  assert.equal(codexCoord.peekSnapshot().accounts[0].source, 'codex-bridge');
+  assert.equal(codexCoord.peekSnapshot().accounts[0].fiveHour.remainingFraction, 0.5);
+
+  bridgeReply = { status: 'unauthenticated', snapshot: null };
+  const signedOut = await codexCoord.getSnapshot({ force: true });
+  assert.equal(signedOut.accounts[0].source, 'local-only');
+  assert.equal(coldStore.readState().accounts.default?.cachedQuotas?.['codex-bridge'], undefined);
+});

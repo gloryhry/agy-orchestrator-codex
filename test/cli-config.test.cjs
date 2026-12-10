@@ -76,7 +76,9 @@ test('reports invalid connection data and preserves a missing configuration', co
     [[{ ...row, auth: 'google' }], /只支持 chatgpt/],
     [[{ ...row, auth: 'chatgpt' }], /不能设置 baseUrl/],
     [[{ id: 'sub', model: 'gpt', auth: 'chatgpt', apiKeyEnv: 'KEY' }], /不能设置 apiKeyEnv/],
-    [[{ ...row, fastMode: true }], /fastMode 仅适用于 ChatGPT 订阅/],
+    [[{ ...row, fastMode: true }], /fastMode 仅适用于 ChatGPT 订阅或 GPT API/],
+    [[{ ...row, model: 'vendor/gpt-6', fastMode: 'true' }], /fastMode 需为 true 或 false/],
+    [[{ ...row, model: 'vendor/gpt-6', ultraFastMode: true }], /ultraFastMode 仅适用于 ChatGPT 订阅/],
     [[{ id: 'sub', model: 'gpt', auth: 'chatgpt', fastMode: 'true' }], /fastMode 需为 true 或 false/],
     [[{ ...row, ultraFastMode: false }], /ultraFastMode 仅适用于 ChatGPT 订阅/],
     [[{ id: 'sub', model: 'gpt', auth: 'chatgpt', ultraFastMode: 'true' }], /ultraFastMode 需为 true 或 false/],
@@ -108,31 +110,43 @@ test('subscription connections take the signed-in token and never an environment
   await assert.rejects(openCliConnections(dir, {}).getConnection('sub'), /ChatGPT 订阅不可用/);
 });
 
-test('sets subscription speeds independently for subsequent CLI sessions', async context => {
+test('sets supported speeds independently for subsequent CLI sessions', async context => {
   const dir = directory(context);
   const sub = { id: 'sub', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'] };
   const sibling = { id: 'other', model: 'gpt-6-sol', auth: 'chatgpt', fastMode: false, ultraFastMode: false };
-  const compatible = { id: 'api', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' };
-  writeConnections(dir, [sub, sibling, compatible]);
+  const official = { id: 'api', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1', effortOverride: ['high'] };
+  const proxy = { id: 'proxy', model: 'vendor/gpt-6-luna', baseUrl: 'https://proxy.example.test/v1', effortOverride: ['high'] };
+  writeConnections(dir, [sub, sibling, official, proxy]);
   const open = () => openCliConnections(dir, {}, { chatgptToken: async () => 'test-subscription-token' });
   const current = open();
   const modes = ({ fastMode, ultraFastMode }) => [fastMode, ultraFastMode];
-  assert.deepEqual(current.listConnections().map(modes), [[undefined, undefined], [undefined, undefined], [undefined, undefined]]);
+  assert.ok(current.listConnections().every(row => !row.fastMode && !row.ultraFastMode));
 
-  await assert.rejects(setCliSpeedMode(dir, 'api', 'ultraFastMode', true), /仅适用于 ChatGPT 订阅/);
+  for (const row of [official, proxy]) {
+    await assert.rejects(setCliSpeedMode(dir, row.id, 'ultraFastMode', true), /仅适用于 ChatGPT 订阅/);
+    await setCliSpeedMode(dir, row.id, 'fastMode', true);
+  }
   await setCliSpeedMode(dir, 'sub', 'fastMode', true);
   await setCliSpeedMode(dir, 'sub', 'ultraFastMode', true);
   const next = open();
   assert.deepEqual(modes(await next.getConnection('sub')), [true, true]);
-  assert.deepEqual(modes(current.listConnections()[0]), [undefined, undefined]);
+  for (const { id } of [official, proxy]) {
+    const connection = await next.getConnection(id);
+    assert.deepEqual(modes(connection), [true, undefined]);
+    assert.deepEqual(variantsFor(connection).map(({ id }) => id), [`agy-ext-${id}-high`, `agy-ext-${id}-fast-high`]);
+  }
+  assert.ok(current.listConnections().every(row => !row.fastMode && !row.ultraFastMode));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'connections.json'), 'utf8')), [
-    { ...sub, fastMode: true, ultraFastMode: true }, sibling, compatible,
+    { ...sub, fastMode: true, ultraFastMode: true }, sibling, { ...official, fastMode: true }, { ...proxy, fastMode: true },
   ]);
 
   await setCliSpeedMode(dir, 'sub', 'fastMode', false);
   assert.deepEqual(modes(await open().getConnection('sub')), [undefined, true]);
   await setCliSpeedMode(dir, 'sub', 'ultraFastMode', false);
+  await setCliSpeedMode(dir, 'api', 'fastMode', false);
   assert.deepEqual(modes(await open().getConnection('sub')), [undefined, undefined]);
+  assert.deepEqual(modes(await open().getConnection('api')), [undefined, undefined]);
+  assert.deepEqual(modes(await open().getConnection('proxy')), [true, undefined]);
 });
 
 test('the CLI shows only reasoning levels its model picker folds into one family', context => {

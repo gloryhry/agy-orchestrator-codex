@@ -122,6 +122,7 @@ class MacLayoutTest(unittest.TestCase):
             "1.5.16": literal_block(CLI_STORAGE_LITERALS, set())[0],
             "1.5.25": CLI_STORAGE_LITERALS,
             "1.5.26": CLI_STORAGE_LITERALS,
+            "1.5.27": CLI_STORAGE_LITERALS,
         }
         for version, block in blocks.items():
             layout = MACOS_CLI_LAYOUTS[version]
@@ -147,16 +148,18 @@ class MacLayoutTest(unittest.TestCase):
                     patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
 
     def test_refuses_an_unlisted_unified_cli_load(self):
-        for version in ("1.5.25", "1.5.26"):
+        for version in ("1.5.25", "1.5.26", "1.5.27"):
             layout = MACOS_CLI_LAYOUTS[version]
-            with self.subTest(version=version), tempfile.TemporaryFile() as stream:
-                unified, = (load for load in layout.loads if load.literal == "unified")
-                self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
-                self.assertEqual(sum(load.length_register is not None for load in layout.loads), 3)
-                incomplete = replace(layout, loads=tuple(load for load in layout.loads if load != unified))
-                write_fixture(stream, layout)
-                with self.assertRaisesRegex(ValueError, f"unified storage name.*{unified.offset:#x}"):
-                    patch_macos_layout(stream, incomplete, CLI_STORAGE_LITERALS)
+            unified_loads = [load for load in layout.loads if load.literal == "unified"]
+            self.assertTrue(unified_loads)
+            self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
+            self.assertEqual(sum(load.length_register is not None for load in layout.loads), 3)
+            for unified in unified_loads:
+                with self.subTest(version=version, offset=hex(unified.offset)), tempfile.TemporaryFile() as stream:
+                    incomplete = replace(layout, loads=tuple(load for load in layout.loads if load != unified))
+                    write_fixture(stream, layout)
+                    with self.assertRaisesRegex(ValueError, f"unified storage name.*{unified.offset:#x}"):
+                        patch_macos_layout(stream, incomplete, CLI_STORAGE_LITERALS)
 
 
 if __name__ == "__main__":

@@ -2,12 +2,13 @@
 
 const { randomUUID } = require('node:crypto');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
+const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-speed.cjs');
 
 const {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, requestProviderStream, clientHeaders, generationSession,
-  cacheProfileFor,
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
+  requestProviderStream, clientHeaders, generationSession, cacheProfileFor,
 } = require('./provider-wire.cjs');
-const { withProviderDetails } = require('./model-provider-error.cjs');
+const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 
@@ -29,9 +30,10 @@ function withAnthropicCacheControl(messages) {
   });
 }
 
-// `cache.systemUpdate` states changes after the history. A user message is the one role
-// every compatible provider accepts there. Local screening enforces stable tool subsets.
-function requestFor(connection, request, reasoningEffort, cache = {}) {
+// `cache.systemUpdate` states, after the history, what changed in the stable system prompt
+// and tool list; a user message is the one role every provider accepts there.
+// Local screening enforces stable tool subsets.
+function requestFor(connection, request, reasoningEffort, cache = {}, serviceTier) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
   const profile = cacheProfileFor(connection);
   let messages = messagesFor(request, cache.historyUpdates);
@@ -41,6 +43,9 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
   const payload = {
     model: connection.model, messages, stream: true, stream_options: { include_usage: true },
   };
+  const tier = requestServiceTier(connection, serviceTier);
+  if (tier) payload.service_tier = tier;
+  // Compatible providers may reject parameters they do not know, so only the OpenAI profile gets the key.
   if (cache.key && profile === 'openai') payload.prompt_cache_key = cache.key;
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
@@ -108,7 +113,7 @@ async function generate(options) {
     return generateResponses(options);
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
-  const payload = requestFor(connection, request, reasoningEffort, cache);
+  const payload = requestFor(connection, request, reasoningEffort, cache, options.serviceTier);
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
@@ -118,13 +123,18 @@ async function generate(options) {
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   }, { apiKey: connection.apiKey, onPost, onTransportFailure },
-  response => readCompletions(response, onChunk, onUsage, connection.apiKey, onPhase));
+  response => readCompletions(response, onChunk, onUsage, connection.apiKey, onPhase, connection.model));
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
+async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage);
+  const meta = responseMetadataTracker(fallbackModel);
+  const emit = chunk => onChunk(meta.attach(chunk));
   let finished = false;
+  let hasText = false;
+  let emptyStop = false;
+  let serviceTier;
   let writeTokens;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
@@ -134,6 +144,8 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
     } catch {
       throw new Error('The model provider returned invalid stream data');
     }
+    meta.observe(event);
+    if (RESPONSE_SERVICE_TIERS.has(event.service_tier)) serviceTier = event.service_tier;
     const usage = observeUsage(event.usage);
     if (event.error) {
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
@@ -144,16 +156,13 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
       const reasoning = delta.reasoning_content ?? delta.reasoning;
       if (typeof reasoning === 'string' && reasoning) {
         onPhase?.({ phase: 'thinking' });
-        await onChunk(responseChunk([{ text: reasoning, thought: true }]));
+        await emit(responseChunk([{ text: reasoning, thought: true }]));
       }
-      if ((typeof delta.content === 'string' && delta.content) || (typeof delta.refusal === 'string' && delta.refusal)) {
-        onPhase?.({ phase: 'streaming' });
-      }
-      if (typeof delta.content === 'string' && delta.content) {
-        await onChunk(responseChunk([{ text: delta.content }]));
-      }
-      if (typeof delta.refusal === 'string' && delta.refusal) {
-        await onChunk(responseChunk([{ text: delta.refusal }]));
+      const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
+      if (texts.length) onPhase?.({ phase: 'streaming' });
+      for (const text of texts) {
+        hasText ||= Boolean(text.trim());
+        await emit(responseChunk([{ text }]));
       }
       if (onPhase && Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
         const named = delta.tool_calls.find(fragment => typeof fragment?.function?.name === 'string' && fragment.function.name);
@@ -176,17 +185,21 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
         }
         const finishReason = finishReasonFor(choice.finish_reason);
         const parts = finishReason === 'STOP' ? toolParts(calls) : [];
-        await onChunk(responseChunk(parts, finishReason));
+        emptyStop = finishReason === 'STOP' && !hasText && !parts.length;
+        if (!emptyStop) await emit(responseChunk(parts, finishReason));
         finished = true;
       }
     }
-    if (usage) {
-      writeTokens = usage.cacheWriteTokens ?? writeTokens;
-      await onChunk({ usageMetadata: usage.metadata });
-    }
+    // Providers can report usage after STOP. Count it without sending a successful empty reply.
+    if (usage) writeTokens = usage.cacheWriteTokens ?? writeTokens;
+    if (usage && !emptyStop) await emit({ usageMetadata: usage.metadata });
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
-  return writeTokens !== undefined ? { cacheWriteTokens: writeTokens } : {};
+  if (emptyStop) throw emptyModelOutputError();
+  return {
+    ...(serviceTier ? { serviceTier } : {}),
+    ...(writeTokens !== undefined ? { cacheWriteTokens: writeTokens } : {}),
+  };
 }
 
 module.exports = { generate, normalizeBaseUrl, requestFor };

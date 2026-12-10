@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
-const { MAX_BODY } = require('./http-body.cjs');
+const { MAX_REQUEST_BODY } = require('./http-body.cjs');
 
 const CHUNK = 32 * 1024;
 const HOST_METHODS = new Set([
@@ -49,7 +49,7 @@ function allowedRequest({ service, method, path: target, headers }, endpoints) {
   return service === 'cloud' ? /^\/v1internal[:/]/.test(pathname) : HOST_METHODS.has(pathname);
 }
 
-function requestExchange(endpoints, send) {
+function requestExchange(endpoints, send, maxRequestBody) {
   const requests = new Map();
   // Don't reuse idle loopback sockets that the Windows service may have just closed.
   const agent = new http.Agent({ keepAlive: false });
@@ -118,7 +118,7 @@ function requestExchange(endpoints, send) {
     if (op === 'body') {
       const chunk = Buffer.from(frame.data, 'base64');
       call.size += chunk.length;
-      if (call.size > MAX_BODY) return fail(id, { code: 'BODY_TOO_LARGE' });
+      if (call.size > maxRequestBody) return fail(id, { code: 'BODY_TOO_LARGE' });
       call.body.push(chunk);
     } else if (op === 'end') {
       // Both native services use unary request bodies. Wait for a complete upload before
@@ -134,7 +134,10 @@ function requestExchange(endpoints, send) {
   return { receive, close };
 }
 
-async function startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl }) {
+async function startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl, maxRequestBody = MAX_REQUEST_BODY }) {
+  if (!Number.isSafeInteger(maxRequestBody) || maxRequestBody < 1 || maxRequestBody > MAX_REQUEST_BODY) {
+    throw new RangeError('WSL NAT 请求体上限超出支持范围。');
+  }
   const endpoints = { cloud: localOrigin(proxyEndpoint), host: hostBridgeUrl && localOrigin(hostBridgeUrl) };
   const source = fs.readFileSync(path.join(__dirname, 'wsl-http-peer.py'), 'utf8');
   const child = spawn(wslExe, ['-d', distro, '--exec', 'python3', '-I', '-u', '-c', source], {
@@ -169,7 +172,7 @@ async function startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl }) {
       });
     });
   }
-  const exchange = requestExchange(endpoints, send);
+  const exchange = requestExchange(endpoints, send, maxRequestBody);
   const timer = setTimeout(() => close(new Error('WSL 连接助手启动超时。')), 15000);
   const peerStopped = () => close(new Error('WSL 连接助手未能运行，请确认发行版中已安装 Python 3.7 或更高版本。'));
   child.once('error', peerStopped);
@@ -194,7 +197,7 @@ async function startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl }) {
     peerStopped();
   }
   void readPeer().catch(peerStopped);
-  void send({ op: 'init', hostBridge: Boolean(endpoints.host) });
+  void send({ op: 'init', hostBridge: Boolean(endpoints.host), maxRequestBody });
   const port = await ready.promise;
   const peerUrl = `http://127.0.0.1:${port}`;
   return {

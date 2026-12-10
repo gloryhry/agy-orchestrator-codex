@@ -1,5 +1,6 @@
 'use strict';
 const { proxyFetch } = require('./proxy-transport.cjs');
+const { isTunnelSetupFailure } = require('./proxy-tunnel.cjs');
 
 const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
@@ -15,6 +16,10 @@ const NETWORK_CODES = new Set([
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT',
 ]);
 const NETWORK_SYSCALLS = new Set(['getaddrinfo', 'connect', 'read', 'write']);
+const TRANSIENT_TUNNEL_CODES = new Set([
+  'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE',
+  'ENETDOWN', 'ENETUNREACH', 'EHOSTUNREACH', 'EADDRNOTAVAIL',
+]);
 
 function networkCause(error) {
   const cause = error.cause;
@@ -23,7 +28,11 @@ function networkCause(error) {
 
 function failedBeforeSending(cause) {
   return cause.syscall === 'getaddrinfo' || cause.syscall === 'connect' || cause.code === 'UND_ERR_CONNECT_TIMEOUT'
-    || cause.message === TLS_HANDSHAKE_CLOSED;
+    || cause.message === TLS_HANDSHAKE_CLOSED || isTunnelSetupFailure(cause);
+}
+
+function isRetryableTunnelFailure(cause) {
+  return !isTunnelSetupFailure(cause) || TRANSIENT_TUNNEL_CODES.has(cause.code);
 }
 
 function isReadReset(cause) {
@@ -32,6 +41,7 @@ function isReadReset(cause) {
 
 function retryFor({ error, beforeSending, avoidReplay, retriedReadReset, attempt }) {
   if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string' || retriedReadReset) return undefined;
+  if (!isRetryableTunnelFailure(error.cause)) return undefined;
   // Only this known pre-header reset can replay a subscription request that may have reached the server.
   if (avoidReplay && !beforeSending) return isReadReset(error.cause) ? 'read_reset' : undefined;
   if (attempt > CONNECT_RETRIES) return undefined;
@@ -51,13 +61,14 @@ function reportTransportFailure(report, { stage, started, error, retry, httpStat
   });
 }
 
-function transportError(error, { avoidReplay, beforeSending, retriedReadReset }) {
+function transportError(error, { avoidReplay, beforeSending, retriedReadReset, attempt }) {
   if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string') return error;
   const cause = networkCause(error);
   const message = cause ? `${error.message} (${cause})` : error.message;
   if (retriedReadReset) return new Error(`${message}。断连后已自动补试 1 次，仍未收到响应。`, { cause: error });
   if (avoidReplay && !beforeSending) return new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
-  return new Error(`${message}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
+  if (attempt === 1) return new Error(message, { cause: error });
+  return new Error(`${message}，已自动重试 ${attempt - 1} 次`, { cause: error });
 }
 
 async function postStream(url, init, {
@@ -82,7 +93,7 @@ async function postStream(url, init, {
       reportTransportFailure(onTransportFailure, {
         stage: beforeSending ? 'connect' : 'awaiting_headers', started, error, retry,
       });
-      if (!retry) throw transportError(error, { avoidReplay, beforeSending, retriedReadReset });
+      if (!retry) throw transportError(error, { avoidReplay, beforeSending, retriedReadReset, attempt });
       retriedReadReset = retry === 'read_reset';
       console.error(`[agy-lab] Model request failed before an HTTP response; retry=${retry} attempt=${attempt}.`);
       await sleep(retriedReadReset ? delay : delay * 2 ** (attempt - 1), undefined, { signal: init.signal });

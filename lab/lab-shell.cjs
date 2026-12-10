@@ -58,6 +58,7 @@ function createLabShell({
   BrowserWindow,
   powertoolsEnabled = false,
   assetsDir = __dirname,
+  onHubReady = null,
 } = {}) {
   const readyHubs = new Set();
   let cachedSource = null;
@@ -88,6 +89,7 @@ function createLabShell({
       void Promise.resolve(contents.executeJavaScript(source, false)).then(() => {
         if (!contents.isDestroyed?.() && isEligibleContents(contents, session.defaultSession)) {
           readyHubs.add(contents);
+          try { onHubReady?.(contents); } catch { /* listener error isolated */ }
         }
       }).catch(error => {
         console.error('[agy-lab] Failed to inject Lab UI:', error?.message || error);

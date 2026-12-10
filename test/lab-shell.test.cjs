@@ -56,6 +56,9 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must be valid JS`);
   }
 
+  const css = fs.readFileSync(path.join(LAB_DIR, 'lab-panel.css'), 'utf8');
+  assert.match(css, /\.agy-lab-ui\[hidden\][^{]*\{\s*display:\s*none\s*!important/);
+
   const standaloneBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: false });
   assert.doesNotThrow(() => new vm.Script(standaloneBundle, { filename: 'lab-standalone-bundle.js' }));
   assert.match(standaloneBundle, /agy-lab-panel-style/);
@@ -90,6 +93,356 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   for (const fn of ['createLabApi', 'mountGoogleAccounts', 'mountChatgptAccounts', 'mountAccountsPanel', 'mountModelsPanel', 'mountEnvPanel']) {
     assert.equal(typeof sandbox.__agyLabUi?.[fn], 'function', `__agyLabUi.${fn} must register`);
   }
+});
+
+function rendererFixture() {
+  const makeNode = (tagName, text = '') => ({
+    tagName,
+    dataset: {}, style: {}, children: [], attrs: {}, listeners: new Map(), value: '', hidden: false,
+    ownText: text,
+    get textContent() { return this.ownText + this.children.map(node => node.textContent).join(''); },
+    set textContent(text) { this.ownText = text; this.children = []; },
+    append(...nodes) { nodes.forEach(node => { node.parentElement = this; this.children.push(node); }); },
+    appendChild(node) { this.append(node); },
+    replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
+    remove() { this.parentElement.children = this.parentElement.children.filter(node => node !== this); },
+    setAttribute(key, value) { this.attrs[key] = value; },
+    addEventListener(type, fn) { this.listeners.set(type, fn); },
+    removeEventListener(type) { this.listeners.delete(type); },
+    querySelectorAll(selector) { return descendants(this).filter(node => selector.split(', ').includes(node.tagName)); },
+    focus() { this.focused = true; },
+    reportValidity() { return !this.required || Boolean(this.value); },
+    scrollIntoView() { this.scrolled = true; },
+  });
+  const document = Object.assign(makeNode('document'), {
+    documentElement: makeNode('html'), body: makeNode('body'),
+    createElement: makeNode, createElementNS: (_ns, tag) => makeNode(tag),
+    createTextNode: text => makeNode('#text', text), querySelector: () => null,
+  });
+  const sandbox = {
+    document, location: { pathname: '/' }, navigator: { language: 'en-US' },
+    innerWidth: 1000, innerHeight: 800, addEventListener() {}, removeEventListener() {},
+    MutationObserver: class { observe() {} },
+    Option: function (text) { return makeNode('option', text); },
+    URL, setTimeout, clearTimeout,
+  };
+  sandbox.window = sandbox.top = sandbox;
+  vm.createContext(sandbox);
+  const run = name => vm.runInContext(fs.readFileSync(path.join(LAB_DIR, name), 'utf8'), sandbox);
+  run('lab-panel-core.js');
+  return { sandbox, run, document };
+}
+
+function descendants(node) {
+  return node.children.flatMap(child => [child, ...descendants(child)]);
+}
+
+test('standalone legacy Models route opens Accounts & Models with a separate API model panel', () => {
+  const { sandbox, run, document } = rendererFixture();
+  const calls = [];
+  let openPanel;
+  let accountSlot;
+  let modelSlot;
+  Object.assign(sandbox.__agyLabUi, {
+    createLabApi: () => ({ onOpenPanel: callback => { openPanel = callback; } }),
+    mountAccountsPanel(slot) {
+      calls.push('mount accounts');
+      accountSlot = slot;
+      return { destroy: () => calls.push('destroy accounts') };
+    },
+    mountModelsPanel(slot, { scope }) {
+      calls.push(`mount ${scope} models`);
+      modelSlot = slot;
+      return { destroy: () => calls.push('destroy models') };
+    },
+  });
+  run('lab-standalone-host.js');
+  for (const tab of ['models', 'accounts']) {
+    openPanel({ tab });
+    const tabs = descendants(document.body).filter(node => node.attrs.role === 'tab');
+    assert.deepEqual(tabs.map(node => node.textContent), ['Accounts & Models', 'Environment & Tools']);
+    assert.equal(tabs[0].attrs['aria-selected'], 'true');
+    assert.deepEqual(accountSlot.parentElement.children, [accountSlot, modelSlot]);
+    assert.deepEqual(calls.splice(0).sort(), ['mount accounts', 'mount api models']);
+    sandbox.__agyLabStandalone.closePage();
+    assert.deepEqual(calls.splice(0).sort(), ['destroy accounts', 'destroy models']);
+  }
+});
+
+function findNode(root, predicate) {
+  return descendants(root).find(predicate);
+}
+
+function findButton(root, text) {
+  return findNode(root, node => node.tagName === 'button' && node.textContent === text);
+}
+
+function submitModel(picker, model) {
+  const choice = findNode(picker, node => node.type === 'checkbox' && node.value === model.id);
+  choice.checked = true;
+  findNode(picker, node => node.attrs.role === 'group').listeners.get('change')({ target: choice });
+  picker.parentElement.listeners.get('submit')({ preventDefault() {} });
+  return new Promise(setImmediate);
+}
+
+function savedModel(id, model, baseUrl, authType) {
+  return { id, model, baseUrl, authType, contextTokens: 128000, efforts: [] };
+}
+
+test('API model panel keeps its endpoint form mounted and excludes subscription models', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const baseUrl = 'http://127.0.0.1:1234/v1';
+  const model = { id: 'example-model' };
+  const calls = [];
+  const rows = [
+    savedModel('api-saved', 'saved-api-model', baseUrl, 'api'),
+    savedModel('siwc-saved', 'saved-subscription-model', 'https://api.openai.com/v1', 'siwc'),
+  ];
+  const api = {
+    list: async () => rows,
+    siwcAccounts: async () => [{ active: true, sharing: true }],
+    discover: async input => { calls.push(input); return [model]; },
+    saveDiscovered: async input => {
+      calls.push(input);
+      const saved = savedModel('new-api', model.id, baseUrl, 'api');
+      rows.push(saved);
+      return [saved];
+    },
+  };
+  run('lab-panel-models.js');
+  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US', scope: 'api' });
+  await panel.refresh();
+
+  const body = document.body;
+  const picker = findNode(body, node => node.dataset.testid === 'agy-lab-model-picker');
+  const endpoint = findNode(body, node => node.type === 'url');
+  const keyInput = findNode(body, node => node.type === 'password');
+  assert.ok(endpoint);
+  assert.ok(keyInput);
+  assert.equal(findNode(body, node => node.tagName === 'h2').textContent, 'API Access (1)');
+  for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
+  assert.equal(picker.hidden, true);
+  assert.ok(!findButton(body, 'Fetch ChatGPT models'));
+  assert.match(body.textContent, /saved-api-model/);
+  assert.doesNotMatch(body.textContent, /saved-subscription-model/);
+  await panel.fetchSiwcModels();
+  assert.deepEqual(calls, []);
+
+  endpoint.value = baseUrl;
+  keyInput.value = 'example-only';
+  const fetch = findButton(body, 'Fetch models');
+  assert.equal(fetch.type, 'submit');
+  const fetchFromForm = () => picker.parentElement.listeners.get('submit')({ submitter: fetch, preventDefault() {} });
+  fetchFromForm();
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...calls.shift() }, { baseUrl, apiKey: 'example-only' });
+  assert.equal(picker.hidden, false);
+  findButton(picker, 'Close').listeners.get('click')();
+  assert.equal(picker.hidden, true);
+  assert.equal(endpoint.value, baseUrl);
+  assert.equal(keyInput.value, 'example-only');
+  fetchFromForm();
+  await new Promise(setImmediate);
+  assert.equal(picker.hidden, false);
+  const filter = findNode(picker, node => node.type === 'search');
+  filter.value = model.id;
+  filter.listeners.get('input')();
+  await submitModel(picker, model);
+  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { baseUrl, apiKey: 'example-only', models: [model] });
+  assert.equal(picker.hidden, true);
+  assert.equal(endpoint.value, '');
+  assert.equal(keyInput.value, '');
+  assert.equal(filter.value, '');
+  assert.equal(findNode(body, node => node.type === 'url'), endpoint);
+  for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
+  assert.match(body.textContent, /Added 1 model/);
+  assert.match(body.textContent, /example-model/);
+  panel.destroy();
+});
+
+async function flushPanel() {
+  for (let i = 0; i < 6; i++) await new Promise(setImmediate);
+}
+
+test('API model panel offers Review only placement and an Auto Permission Review section', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const baseUrl = 'http://127.0.0.1:1234/v1';
+  const rows = [{ ...savedModel('api-saved', 'saved-api-model', baseUrl, 'api'), efforts: ['low', 'high'] }];
+  const calls = { placement: [], set: [], test: 0 };
+  const api = {
+    list: async () => rows,
+    siwcAccounts: async () => [{ id: 'acct-1', active: true, sharing: true, status: 'connected', account: { email: 'a@example.com' } }],
+    setPlacement: async (id, placement) => { calls.placement.push([id, placement]); },
+    setOrchestratorOnly: async () => { throw new Error('legacy setter must not be used'); },
+    autoReviewGet: async () => ({ config: { mode: 'default' } }),
+    autoReviewSet: async input => { calls.set.push({ ...input }); return { ...input }; },
+    autoReviewTest: async () => { calls.test++; return 'review OK'; },
+  };
+  run('lab-panel-models.js');
+  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US', scope: 'api' });
+  await panel.refresh();
+  await flushPanel();
+  const body = document.body;
+
+  const placement = findNode(body, node => node.tagName === 'select' && /Placement/.test(node.title || ''));
+  assert.ok(placement);
+  assert.equal(placement.children.length, 3);
+  assert.match(placement.textContent, /Review only/);
+  placement.value = 'review';
+  placement.listeners.get('change')();
+  await flushPanel();
+  assert.deepEqual(calls.placement, [['api-saved', 'review']]);
+  assert.match(body.textContent, /used only for Auto permission review/);
+
+  const section = findNode(body, node => node.dataset.testid === 'agy-lab-auto-review-section');
+  assert.ok(section);
+  assert.match(section.textContent, /Auto Permission Review/);
+  const [mode, , connection] = section.querySelectorAll('select');
+
+  mode.value = 'chatgpt';
+  mode.listeners.get('change')();
+  await flushPanel();
+  assert.deepEqual(calls.set, [{ mode: 'chatgpt', accountId: null, effort: null }]);
+
+  mode.value = 'connection';
+  mode.listeners.get('change')();
+  await flushPanel();
+  assert.equal(calls.set.length, 1, 'switching to connection without a pick must not save');
+
+  connection.value = 'api-saved';
+  connection.listeners.get('change')();
+  await flushPanel();
+  assert.deepEqual(calls.set[1], { mode: 'connection', connectionId: 'api-saved', effort: null });
+
+  findButton(section, 'Test review model').listeners.get('click')();
+  await flushPanel();
+  assert.equal(calls.test, 1);
+  assert.match(body.textContent, /review OK/);
+  panel.destroy();
+});
+
+test('API model panel omits Auto Permission Review when the bridge lacks it', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const api = {
+    list: async () => [savedModel('api-saved', 'saved-api-model', 'http://127.0.0.1:1234/v1', 'api')],
+    siwcAccounts: async () => [],
+  };
+  run('lab-panel-models.js');
+  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US', scope: 'api' });
+  await panel.refresh();
+  await flushPanel();
+  assert.equal(findNode(document.body, node => node.dataset.testid === 'agy-lab-auto-review-section'), undefined);
+  assert.match(document.body.textContent, /saved-api-model/);
+  const placement = findNode(document.body, node => node.tagName === 'select' && /Placement/.test(node.title || ''));
+  assert.equal(placement.children.length, 2, 'Review only needs the placement bridge');
+  assert.doesNotMatch(placement.textContent, /Review only/);
+  panel.destroy();
+});
+
+test('API model panel refresh reloads Auto Permission Review config and accounts idempotently', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const rows = [savedModel('api-saved', 'saved-api-model', 'http://127.0.0.1:1234/v1', 'api')];
+  const accounts = [{ id: 'acct-1', active: true, sharing: true, status: 'connected', account: { email: 'a@example.com' } }];
+  let state = { config: { mode: 'default' }, error: 'Auto review config is corrupt' };
+  let reads = 0;
+  const api = {
+    list: async () => rows,
+    siwcAccounts: async () => accounts.map(account => ({ ...account })),
+    setPlacement: async () => {},
+    autoReviewGet: async () => { reads++; return state; },
+    autoReviewSet: async input => input,
+    autoReviewTest: async () => 'ok',
+  };
+  run('lab-panel-models.js');
+  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US', scope: 'api' });
+  await flushPanel();
+  await panel.refresh();
+  await panel.refresh();
+  await flushPanel();
+  assert.ok(reads >= 3, 'refresh must reload the review configuration');
+  const section = findNode(document.body, node => node.dataset.testid === 'agy-lab-auto-review-section');
+  const [mode, account] = section.querySelectorAll('select');
+  assert.equal(mode.children.length, 4);
+  assert.equal(mode.textContent.match(/Corrupt config/g).length, 1, 'corrupt option is rendered once');
+  assert.equal(mode.disabled, false, 'a corrupt config can be repaired by choosing a mode');
+  assert.match(section.textContent, /Auto review config is corrupt/);
+
+  state = { config: { mode: 'chatgpt', accountId: null, effort: null } };
+  accounts.push({ id: 'acct-2', active: false, sharing: true, status: 'connected', account: { email: 'b@example.com' } });
+  await panel.refresh();
+  await flushPanel();
+  assert.equal(mode.children.length, 3);
+  assert.doesNotMatch(mode.textContent, /Corrupt config/);
+  assert.match(account.textContent, /b@example\.com/);
+  assert.doesNotMatch(section.textContent, /Auto review config is corrupt/);
+
+  api.autoReviewGet = async () => { throw new Error('bridge offline'); };
+  await panel.refresh();
+  await flushPanel();
+  assert.equal(mode.disabled, true, 'a failed load disables edits until the next successful refresh');
+  assert.match(section.textContent, /bridge offline/);
+  api.autoReviewGet = async () => state;
+  await panel.refresh();
+  await flushPanel();
+  assert.equal(mode.disabled, false);
+  assert.doesNotMatch(section.textContent, /bridge offline/);
+  panel.destroy();
+});
+
+test('ChatGPT accounts fetch and save subscription models in place without showing API form fields', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const baseUrl = 'https://api.openai.com/v1';
+  const model = { id: 'new-subscription-model' };
+  const calls = [];
+  const rows = [
+    savedModel('api-saved', 'saved-api-model', 'http://127.0.0.1:1234/v1', 'api'),
+  ];
+  const api = {
+    list: async () => rows,
+    siwcAccounts: async () => [{ id: 'signed-in', active: true, sharing: true, status: 'connected' }],
+    discover: async input => { calls.push(input); return [model]; },
+    saveDiscovered: async input => {
+      calls.push(input);
+      const saved = savedModel('new-siwc', model.id, baseUrl, 'siwc');
+      rows.push(saved);
+      return [saved];
+    },
+  };
+  run('lab-panel-models.js');
+  const mount = sandbox.__agyLabUi.mountModelsPanel;
+  const scopes = [];
+  sandbox.__agyLabUi.mountModelsPanel = (slot, options) => {
+    scopes.push(options.scope);
+    return mount(slot, options);
+  };
+  run('lab-panel-chatgpt.js');
+  const accounts = sandbox.__agyLabUi.mountChatgptAccounts(document.body, { api, lang: 'en-US' });
+  await new Promise(setImmediate);
+
+  const subscription = findNode(document.body, node => node.dataset.testid === 'agy-lab-chatgpt-quota-section');
+  assert.deepEqual(scopes, ['siwc']);
+  const modelsRoot = findNode(subscription, node => node.dataset.testid === 'agy-lab-models-panel');
+  assert.equal(modelsRoot.hidden, true);
+  assert.doesNotMatch(subscription.textContent, /saved-api-model/);
+  assert.ok(!findNode(subscription, node => node.type === 'url' || node.type === 'password'));
+  const picker = findNode(subscription, node => node.dataset.testid === 'agy-lab-model-picker');
+  assert.equal(picker.hidden, true);
+  const fetch = findButton(subscription, 'Fetch models');
+  assert.equal(fetch.hidden, false);
+  fetch.listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...calls[0] }, { authType: 'siwc' });
+  assert.equal(picker.scrolled, true);
+  assert.equal(picker.hidden, false);
+  await submitModel(picker, model);
+  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { authType: 'siwc', models: [model] });
+  assert.equal(picker.hidden, true);
+  assert.match(subscription.textContent, /new-subscription-model/);
+  assert.doesNotMatch(modelsRoot.textContent, /ChatGPT 订阅|api\.openai\.com/);
+  assert.match(subscription.textContent, /Added 1 model/);
+  assert.equal(modelsRoot.hidden, false);
+  assert.equal(findButton(subscription, 'Fetch'), undefined, 'only the section header fetches subscription models');
+  accounts.destroy();
 });
 
 test('standalone sidebar moves the trigger only when its position after Customizations changes', () => {
@@ -168,12 +521,14 @@ test('createLabShell injects only eligible Hub windows, routes openInHub, and br
     fromWebContents: contents => winByContents.get(contents) || null,
   };
 
+  const readyHubIds = [];
   const shell = createLabShell({
     app,
     session: { defaultSession },
     BrowserWindow,
     powertoolsEnabled: false,
     assetsDir: LAB_DIR,
+    onHubReady: contents => readyHubIds.push(contents.id),
   });
 
   const hub1 = makeContents({ id: 10, session: defaultSession, url: 'https://127.0.0.1:41111/' });
@@ -201,6 +556,7 @@ test('createLabShell injects only eligible Hub windows, routes openInHub, and br
   assert.equal(hub2.executed.length, 1);
   assert.equal(browserTab.executed.length, 0);
   assert.equal(external.executed.length, 0);
+  assert.deepEqual(readyHubIds, [10, 11]);
 
   // openInHub prefers the focused Hub window.
   focusedWin = win2;
@@ -304,6 +660,7 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
     window: null, top: null, globalThis: null,
     location: { protocol: 'https:', hostname: '127.0.0.1' },
     navigator: { language: 'zh-CN' },
+    setTimeout: () => 1, clearTimeout() {},
     Date,
     Math,
     Number,
@@ -381,4 +738,199 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
   resolveOldAccount(oldAccount);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null, 'the latest account selection wins');
+});
+
+test('lab-panel-popover renders synchronously from pushed and retained snapshots while revalidating in background', async () => {
+  const coreSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-core.js'), 'utf8');
+  const popoverSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-popover.js'), 'utf8');
+
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = tag;
+      this.children = [];
+      this.attrs = {};
+      this.dataset = {};
+      this.style = {};
+      this.parentElement = null;
+      this.className = '';
+      this._text = '';
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k]; }
+    append(...items) {
+      for (const item of items) {
+        if (item == null) continue;
+        if (typeof item === 'string') { this._text += item; continue; }
+        item.parentElement = this;
+        this.children.push(item);
+      }
+    }
+    appendChild(item) { this.append(item); return item; }
+    insertBefore(item, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      item.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, item);
+      else this.children.push(item);
+      return item;
+    }
+    replaceChildren(...items) { this.children = []; this._text = ''; this.append(...items); }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      this.parentElement = null;
+    }
+    get lastElementChild() { return this.children[this.children.length - 1] || null; }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+    }
+    get textContent() {
+      return this._text + this.children.map(c => c.textContent).join(' ');
+    }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (sel === '[data-agy-lab-quota-popover]' && child.attrs['data-agy-lab-quota-popover']) return child;
+        if (sel === '[data-testid="model-quota-plan-footer"]' && child.attrs['data-testid'] === 'model-quota-plan-footer') return child;
+        const found = child.querySelector(sel);
+        if (found) return found;
+      }
+      return null;
+    }
+  }
+
+  let panel = new FakeNode('div');
+  const nativeQuota = new FakeNode('div');
+  nativeQuota._text = 'Usage Weekly limit';
+  panel.append(nativeQuota);
+  let open = false;
+  let reads = 0;
+  let pendingRead = null;
+  let quotaChangeCb = null;
+  let mutationCb = null;
+  let expireQuota;
+  let now = Date.now();
+  const sandbox = {
+    window: null, top: null, globalThis: null,
+    location: { protocol: 'https:', hostname: '127.0.0.1' },
+    navigator: { language: 'en-US' },
+    __agyLocalization: { language: 'zh-CN' },
+    Date: { now: () => now }, Math, Number, String, JSON, Array, Object,
+    setTimeout: fn => { expireQuota = fn; return 1; }, clearTimeout() { expireQuota = undefined; },
+    MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
+    document: {
+      documentElement: { lang: 'en' },
+      createElement: tag => new FakeNode(tag),
+      createElementNS: (_ns, tag) => new FakeNode(tag),
+      createTextNode: text => String(text),
+      querySelectorAll: sel => (open && sel === '[data-testid="model-quota-panel"]' ? [panel] : []),
+    },
+    __agyLabBridge: {
+      invoke: async cmd => {
+        assert.equal(cmd, 'siwc-quota');
+        reads++;
+        return pendingRead;
+      },
+      on: (ev, fn) => { if (ev === 'siwc-quota-changed') quotaChangeCb = fn; return () => {}; },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(coreSrc, sandbox);
+  vm.runInNewContext(popoverSrc, sandbox);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pushed = {
+    revision: 1,
+    accounts: [{
+      accountId: 'default', active: true, status: 'connected', sharing: true,
+      email: 'alice@example.com', planLabel: 'Plus', source: 'wham-oauth',
+      weekly: { remainingFraction: 0.62, resetsAt: nowSec + 3 * 86400 },
+      fiveHour: { remainingFraction: 0.31, resetsAt: nowSec + 7200 },
+    }],
+  };
+
+  // Main process pushes cached snapshot on Hub ready while popover is closed -> zero IPC queries.
+  quotaChangeCb(pushed);
+  assert.equal(reads, 0);
+
+  // Opening the popover renders synchronously BEFORE slow IPC resolves, in Chinese via __agyLocalization.
+  let resolveSlow;
+  pendingRead = new Promise(resolve => { resolveSlow = resolve; });
+  open = true;
+  mutationCb();
+  const firstRender = panel.querySelector('[data-agy-lab-quota-popover]');
+  assert.ok(firstRender, 'popover must render cached quota synchronously on frame 0');
+  assert.match(firstRender.textContent, /ChatGPT 订阅/);
+  assert.match(firstRender.textContent, /62% left/);
+  assert.match(firstRender.textContent, /31% left/);
+  assert.equal(reads, 1);
+
+  // Background revalidation smoothly updates numbers in place once IPC resolves.
+  resolveSlow({
+    revision: 2,
+    accounts: [{
+      ...pushed.accounts[0],
+      weekly: { remainingFraction: 0.58, resetsAt: nowSec + 3 * 86400 },
+      fiveHour: { remainingFraction: 0.25, resetsAt: nowSec + 7200 },
+    }],
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /58% left/);
+  assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /25% left/);
+
+  // Closing and reopening a freshly mounted panel retains the snapshot and renders synchronously again.
+  open = false;
+  mutationCb();
+  panel = new FakeNode('div');
+  panel.append(nativeQuota);
+  let resolveDelayed;
+  pendingRead = new Promise(resolve => { resolveDelayed = resolve; });
+  open = true;
+  mutationCb();
+  const secondRender = panel.querySelector('[data-agy-lab-quota-popover]');
+  assert.ok(secondRender, 'reopening a fresh popover must still render immediately from retained snapshot');
+  assert.match(secondRender.textContent, /58% left/);
+  assert.match(secondRender.textContent, /25% left/);
+
+  // Expired window in a pushed snapshot is filtered out rather than flashing stale numbers.
+  quotaChangeCb({
+    revision: 3,
+    accounts: [{
+      ...pushed.accounts[0],
+      source: 'codex-bridge',
+      fiveHour: { remainingFraction: 0.1, resetsAt: nowSec - 60 },
+      weekly: { remainingFraction: 0.58, resetsAt: nowSec + 3 * 86400, expiresAt: now + 600_000 },
+    }],
+  });
+  const filteredText = panel.querySelector('[data-agy-lab-quota-popover]').textContent;
+  assert.match(filteredText, /58% left/);
+  assert.doesNotMatch(filteredText, /10% left/);
+
+  // Older invoke replies or pushes must not reintroduce the previous account after a push.
+  resolveDelayed({ ...pushed, revision: 2 });
+  await new Promise(resolve => setImmediate(resolve));
+  quotaChangeCb({ ...pushed, revision: 1 });
+  assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /58% left/);
+
+  // No DOM mutation or network revalidation is needed to remove Codex at its 10-minute deadline.
+  now += 600_000;
+  expireQuota();
+  assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null);
+
+  for (const [index, [source, validMs]] of [['siwc-header', 900_000], ['wham-oauth', 18_000_000]].entries()) {
+    quotaChangeCb({
+      revision: 4 + index,
+      accounts: [{
+        ...pushed.accounts[0], source, weekly: null,
+        fiveHour: { remainingFraction: 0.70, expiresAt: now + validMs },
+      }],
+    });
+    assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /70% left/);
+    now += validMs;
+    expireQuota();
+    assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null);
+  }
 });

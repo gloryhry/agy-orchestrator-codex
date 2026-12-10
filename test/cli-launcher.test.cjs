@@ -58,6 +58,7 @@ test('the speed commands accept listed model IDs and control subscription varian
   fs.writeFileSync(path.join(dir, 'connections.json'), JSON.stringify([
     { id: 'luna', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'] },
     { id: 'api', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' },
+    { id: 'plain', model: 'glm-5.3', baseUrl: 'https://proxy.example/v1' },
   ]));
   const listed = async () => (await cli('models')).stdout.split('\n').filter(line => line.startsWith('agy-ext-luna'));
   const standard = 'agy-ext-luna-high\tgpt-6-luna · ChatGPT 订阅 (High)';
@@ -74,7 +75,11 @@ test('the speed commands accept listed model IDs and control subscription varian
   assert.deepEqual(await listed(), [standard, ultraFast]);
   assert.match((await cli('ultra-fast', 'agy-ext-luna-ultrafast-high', 'off')).stdout, /仅提供普通版/);
   assert.deepEqual(await listed(), [standard]);
-  await assert.rejects(cli('fast', 'api', 'on'), /仅适用于 ChatGPT 订阅/);
+  assert.match((await cli('fast', 'api', 'on')).stdout, /提供普通版和 Fast 版/);
+  assert.match((await cli('models')).stdout, /^agy-ext-api-fast-/m);
+  assert.match((await cli('fast', 'api', 'off')).stdout, /仅提供普通版/);
+  assert.doesNotMatch((await cli('models')).stdout, /^agy-ext-api-fast-/m);
+  await assert.rejects(cli('fast', 'plain', 'on'), /仅适用于 ChatGPT 订阅或 GPT API 连接/);
   await assert.rejects(cli('ultra-fast', 'api', 'on'), /仅适用于 ChatGPT 订阅/);
   await assert.rejects(cli('ultra-fast', 'luna', 'bad'), /agy-lab ultra-fast <模型 ID>/);
 });

@@ -207,13 +207,14 @@ class Inventory {
     return { entry: this.entries.get(key), parsed };
   }
 
-  record({ method, url, model, status }) {
+  record({ method, url, model, status, jsonParsingSkipped }) {
     const { entry, parsed } = this.entry(method, url);
     entry.count += 1;
     for (const name of parsed.searchParams.keys()) {
       if (!entry.queryKeys.includes(name)) entry.queryKeys.push(name);
     }
     if (model) entry.models[model] = (entry.models[model] || 0) + 1;
+    if (jsonParsingSkipped) entry.unparsedJsonRequests = (entry.unparsedJsonRequests ?? 0) + 1;
     entry.statuses[status] = (entry.statuses[status] || 0) + 1;
     // The first completed request makes this run immediately discoverable from another terminal.
     if (this.externalCallsBytes !== undefined && !this.hasRecordedRequest) {

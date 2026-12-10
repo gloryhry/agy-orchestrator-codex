@@ -20,7 +20,6 @@
 
   let open = false;
   let activeTab = 'accounts';
-  let pendingSiwcFetch = false;
   let pageEl = null;
   let activeMount = null;
   let layoutObserver = null;
@@ -142,7 +141,6 @@
   }
 
   function normalizeTab(tab) {
-    if (tab === 'models') return 'models';
     if (tab === 'env' || tab === 'settings') return 'env';
     return 'accounts';
   }
@@ -152,8 +150,7 @@
     const lang = currentLang();
     const txt = makeText(lang);
     const tabs = [
-      ['accounts', txt('账号', 'Accounts')],
-      ['models', txt('模型', 'Models')],
+      ['accounts', txt('账号与模型', 'Accounts & Models')],
       ['env', txt('环境与工具', 'Environment & Tools')],
     ];
     const bodyEl = el('div', { className: 'agy-lab-body' });
@@ -194,19 +191,12 @@
     pageEl.replaceChildren(header, contentEl);
 
     if (activeTab === 'accounts') {
-      activeMount = ui.mountAccountsPanel(bodyEl, {
-        api,
-        lang,
-        onFetchModels: () => {
-          pendingSiwcFetch = true;
-          activeTab = 'models';
-          renderPage();
-        },
-      });
-    } else if (activeTab === 'models') {
-      const autoFetchSiwc = pendingSiwcFetch;
-      pendingSiwcFetch = false;
-      activeMount = ui.mountModelsPanel(bodyEl, { api, lang, autoFetchSiwc });
+      const accountsSlot = el('div', null);
+      const modelsSlot = el('div', null);
+      bodyEl.append(el('div', { className: 'agy-lab-stack' }, accountsSlot, modelsSlot));
+      const accountsMount = ui.mountAccountsPanel(accountsSlot, { api, lang });
+      const modelsMount = ui.mountModelsPanel(modelsSlot, { api, lang, scope: 'api' });
+      activeMount = { destroy() { accountsMount.destroy(); modelsMount.destroy(); } };
     } else {
       activeMount = ui.mountEnvPanel(bodyEl, { api, lang, showTools: true });
     }

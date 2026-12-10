@@ -15,7 +15,7 @@ async function listen(handler) {
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function fixture(context, { toolOnFirst = false, responses = false } = {}) {
+async function fixture(context, { toolOnFirst = false, responses = false, maxRequestBody } = {}) {
   const calls = [];
   const provider = await listen(async (request, response) => {
     const chunks = [];
@@ -61,7 +61,7 @@ async function fixture(context, { toolOnFirst = false, responses = false } = {})
     getConnection: async id => ({ ...listConnections().find(item => item.id === id), apiKey: 'provider-test-key' }),
     generate, signatures: new SignatureStore(), stability: new PromptStability(),
   });
-  const cli = await listen(createCliHandler({ route, listConnections, token: 'cli-test-key' }));
+  const cli = await listen(createCliHandler({ route, listConnections, token: 'cli-test-key', maxRequestBody }));
   context.after(async () => {
     for (const { server } of [cli, provider]) {
       server.closeAllConnections();
@@ -84,6 +84,19 @@ test('lists only Lab models for the local capability key', async context => {
   assert.equal((await fetch(url + '/v1beta/models/gemini:streamGenerateContent', {
     method: 'POST', headers, body: '{}',
   })).status, 404);
+});
+
+test('rejects an oversized CLI generation before calling the model route', async context => {
+  const { url, route } = await fixture(context, { maxRequestBody: 1024 });
+  const handle = context.mock.method(route, 'handle');
+  const response = await fetch(url + '/v1beta/models/agy-ext-12345678abcd:streamGenerateContent', {
+    method: 'POST', headers: { 'x-goog-api-key': 'cli-test-key', 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ text: 'x'.repeat(2048) }] }] }),
+  });
+  assert.equal(response.status, 413);
+  assert.equal(response.headers.get('connection'), 'close');
+  assert.deepEqual(await response.json(), { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
+  assert.equal(handle.mock.callCount(), 0);
 });
 
 test('replays private Responses reasoning only for the matching connection and call history', async context => {
@@ -180,7 +193,9 @@ test('accepts the CLI Gemini stream and sends an unwrapped response from the sel
   const chunks = (await response.text()).trim().split(/\r?\n\r?\n/)
     .map(event => JSON.parse(event.slice('data: '.length)));
   assert.equal(chunks[0].candidates[0].content.parts[0].text, 'Hello from Lab');
+  assert.equal(chunks[0].modelVersion, 'external-model');
   assert.equal(chunks.at(-1).usageMetadata.totalTokenCount, 5);
+  assert.equal(chunks.at(-1).modelVersion, 'external-model');
   assert.equal(chunks[0].response, undefined);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.model, 'external-model');

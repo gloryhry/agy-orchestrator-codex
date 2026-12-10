@@ -242,7 +242,7 @@ function createChatgptQuotaOAuth({
     return body;
   }
 
-  async function authorize(accountId, { expectedEmail = '', openBrowser, signal } = {}) {
+  async function authorize(accountId, { expectedEmail = '', openBrowser, signal, onAuthorized } = {}) {
     if (typeof accountId !== 'string' || !accountId) throw fail('invalid_account', '无效的账号标识。');
     if (typeof openBrowser !== 'function') throw fail('no_browser', '无法打开系统浏览器完成授权。');
     const expected = normalizeEmail(expectedEmail);
@@ -314,6 +314,7 @@ function createChatgptQuotaOAuth({
         expiresAt,
       });
       invalidateSession(accountId);
+      onAuthorized?.();
       const session = sessionFor(accountId);
       const snapshot = await fetchUsage(accountId, { force: true });
       session.controller.signal.throwIfAborted();

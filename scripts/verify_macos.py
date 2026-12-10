@@ -35,8 +35,8 @@ def descendants(root, table, known=()):
 
 
 def stop_tree(process, known):
-    # NSTask children can have their own process groups. Track their identities
-    # before terminating the launcher, while their parent links are still intact.
+    # Child processes can have their own process groups. Track their identities
+    # before terminating the main process, while their parent links are still intact.
     owned = descendants(process.pid, process_table(), known)
     try:
         os.killpg(process.pid, signal.SIGTERM)
@@ -52,7 +52,7 @@ def stop_tree(process, known):
             except ProcessLookupError:
                 pass
         for _ in range(30):
-            process.poll()  # Reap the launcher so it cannot remain a zombie.
+            process.poll()  # Reap the main process so it cannot remain a zombie.
             table = process_table()
             if not any(pid in table and not table[pid][1].startswith("Z") for pid in owned):
                 process.wait(timeout=5)
@@ -114,8 +114,7 @@ def verify(package, version, logs, edition='basic', alternate=None):
                 if not (mount / 'Applications').is_symlink() or os.readlink(mount / 'Applications') != '/Applications':
                     raise RuntimeError('DMG has no Applications drop target')
                 run('codesign', '--verify', '--deep', '--strict', app)
-                for name in ['Contents/MacOS/AGYLabLauncher',
-                             'Contents/Resources/Electron.app/Contents/MacOS/Electron',
+                for name in [f'Contents/MacOS/{DISPLAY_NAME}',
                              'Contents/Resources/bin/language_server']:
                     run('lipo', app / name, '-verify_arch', 'arm64')
                 # Finder replaces the .app as a unit; only touch the verifier's copy.
@@ -128,7 +127,7 @@ def verify(package, version, logs, edition='basic', alternate=None):
 
         def startup(installed, current_edition, step, enabled=True):
             with (logs / f'{step}-startup.log').open('w') as output:
-                process = subprocess.Popen([str(installed / 'Contents/MacOS/AGYLabLauncher')],
+                process = subprocess.Popen([str(installed / 'Contents/MacOS' / DISPLAY_NAME)],
                                            stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
                 known = set()
                 try:
@@ -139,7 +138,7 @@ def verify(package, version, logs, edition='basic', alternate=None):
                             raise RuntimeError(f'Lab exited during startup (exit={process.returncode})')
                         time.sleep(1)
                     if not subprocess.check_output(['pgrep', '-P', str(process.pid)], text=True).split():
-                        raise RuntimeError('Launcher has no running Electron host')
+                        raise RuntimeError('Lab main process has no running helper or language server child processes')
                     verify_startup([logs / f'{step}-startup.log'])
                     verify_profile(profile, current_edition, enabled)
                     run('ps', '-axo', 'pid,ppid,command')

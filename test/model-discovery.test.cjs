@@ -24,15 +24,17 @@ test('discovers distinct model IDs with only the selected provider credential', 
     received = { path: request.url, headers: request.headers };
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ data: [
-      { id: 'model-10', context_length: 131072 },
+      { id: 'model-10', context_length: 131072, architecture: { input_modalities: ['text', 'image'] } },
       { id: 'model-2', supported_reasoning_efforts: ['none', 'high', 'unexpected', 'high'] },
+      { id: 'model-3', input_modalities: ['text'] },
       { id: 'model-10' }, { id: '' },
     ] }));
   }, context);
   const models = await discoverModels({ baseUrl, apiKey: 'provider-test-key' });
   assert.deepEqual(models, [
     { id: 'model-2', reasoningEfforts: ['none', 'high'] },
-    { id: 'model-10', contextTokens: 131072 },
+    { id: 'model-3', supportsImages: false },
+    { id: 'model-10', contextTokens: 131072, supportsImages: true },
   ]);
   assert.equal(received.path, '/v1/models');
   assert.equal(received.headers.authorization, 'Bearer provider-test-key');

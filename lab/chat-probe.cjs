@@ -24,7 +24,8 @@ async function probeChat(connection, signal, { reasoningEffort, serviceTier } = 
   if (!tier) return `${reply} · 已请求 ${speed.label}，服务端未返回档位字段。`;
   if (tier === speed.id || tier === speed.requestTier) return `${reply} · 本次已使用 ${speed.label}（${tier}）。`;
   if (tier === 'default') {
-    return `${reply} · 已请求 ${speed.label}（服务端已接受，但响应回显 default；订阅加速时也可能如此，请以实际输出速度为准）。`;
+    const note = connection.authType === 'siwc' ? '订阅加速时也可能如此' : '部分接口或反代加速时也可能如此';
+    return `${reply} · 已请求 ${speed.label}（服务端已接受，但响应回显 default；${note}，请以实际输出速度为准）。`;
   }
   return `${reply} · 已请求 ${speed.label}，服务端返回档位：${tier}。`;
 }

@@ -222,17 +222,24 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
     src = replaceOnce(src,
       `      const showStepCache = !cw.compactedPending && stepTotalIn > 0;
       return h(R.Fragment, null,
-        (!extrasOnly || showStepCache) && h(R.Fragment, null,`,
+        (!extrasOnly || showStepCache || showSessionLimitControl) && h(R.Fragment, null,`,
       `      const showStepCache = !cw.compactedPending && stepTotalIn > 0;
-      if (extrasOnly && !labSection && globalThis.__agyLabManaged && liveData?.labSpeed) return null;
-      const showPrimaryBlock = labSection === 'stepCache' ? showStepCache : (!labSection && (!extrasOnly || showStepCache));
+      const showSessionBox = Boolean(!labSection && showSessionLimitControl);
+      const compactLabCard = Boolean(extrasOnly && globalThis.__agyLabManaged && liveData?.labSpeed);
+      if (compactLabCard && !labSection && !showSessionBox) return null;
+      const showPrimaryBlock = labSection === 'stepCache' ? showStepCache : (!labSection && (!extrasOnly || showSessionBox || (showStepCache && !compactLabCard)));
       return h(R.Fragment, null,
         showPrimaryBlock && h(R.Fragment, null,`,
       'scope ContextDetails extras in Lab speed card');
+    src = replaceOnce(src, "showSessionLimitControl && h('div', { className: 'agy-ctx-limit-box'",
+      "showSessionBox && h('div', { className: 'agy-ctx-limit-box'", 'render one session context switcher in speed card');
+    src = replaceOnce(src, "showStepCache && h('div', { className: extrasOnly ?",
+      "(labSection === 'stepCache' || !compactLabCard) && showStepCache && h('div', { className: extrasOnly ?",
+      'avoid repeating step cache when displaying the session context switcher');
     src = replaceOnce(src,
       `        subEntries.length > 0 && h(R.Fragment, null,
           separator('subagents-separator'),`,
-      `        (!labSection || labSection === 'subagents') && subEntries.length > 0 && h(R.Fragment, null,
+      `        (!labSection ? !compactLabCard : labSection === 'subagents') && subEntries.length > 0 && h(R.Fragment, null,
           separator('subagents-separator'),`,
       'scope ContextDetails subagent contexts by labSection');
     const css = '      .agy-stats-model-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px 3px 16px;font-variant-numeric:tabular-nums;min-width:0}\n';

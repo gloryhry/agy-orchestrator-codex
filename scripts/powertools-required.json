@@ -16,6 +16,13 @@
   "lib/quota.mjs",
   "lib/account-helpers.mjs",
   "lib/context.mjs",
+  "lib/local-html-preview.mjs",
+  "lib/ai-provider.mjs",
+  "lib/ai-providers-store.mjs",
+  "lib/prompt-enhancer.mjs",
+  "lib/safety-monitor.mjs",
+  "lib/webdav-client.mjs",
+  "lib/webdav-sync.mjs",
   "lib/subagents.mjs",
   "lib/pricing.mjs",
   "lib/analytics.mjs"

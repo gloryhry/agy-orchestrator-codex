@@ -18,7 +18,7 @@
   const REFRESH_ICON = ['M21 12a9 9 0 1 1-2.64-6.36', 'M21 3v6h-6'];
   const EXTERNAL_ICON = ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14L21 3'];
 
-  function mountChatgptAccounts(container, { api = ui.createLabApi(), lang = 'zh-CN', onFetchModels = null, onChanged = null } = {}) {
+  function mountChatgptAccounts(container, { api = ui.createLabApi(), lang = 'zh-CN', includeModels = true, onFetchModels = null, onChanged = null } = {}) {
     if (!api) return { destroy() {}, refresh() {} };
     const txt = makeText(lang);
     let destroyed = false;
@@ -26,7 +26,8 @@
     let signingIn = false;
     let refreshingQuota = false;
     let accounts = [];
-    let quotaSnapshot = null;
+    const quotaState = ui.createQuotaSnapshotState(render);
+    const acceptQuota = snapshot => !destroyed && quotaState.accept(snapshot);
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-chatgpt-quota-section' } });
     const refreshBtn = btn(svgIcon(REFRESH_ICON, 14), () => void refreshQuota(true), 'ghost icon', {
@@ -38,7 +39,10 @@
       dataset: { testid: 'agy-lab-chatgpt-open-usage' },
       hidden: true,
     });
-    const modelsBtn = btn(txt('获取订阅模型', 'Fetch models'), () => onFetchModels?.(), '', { hidden: true });
+    const modelsBtn = btn(txt('获取订阅模型', 'Fetch models'), () => {
+      if (onFetchModels) onFetchModels();
+      else void siwcModels?.fetchSiwcModels({ scrollIntoView: true });
+    }, '', { hidden: true });
     const cancelBtn = btn(txt('取消登录', 'Cancel'), () => { void api.siwcCancelSignIn().catch(e => { statusEl.textContent = cleanError(e); }); }, 'ghost', { hidden: true });
     const addBtn = btn('Sign in with ChatGPT', () => void runSignIn(() => api.siwcAdd()), 'primary');
 
@@ -52,8 +56,18 @@
       el('label', { className: 'agy-lab-check' }, bridgeBox, el('span', null, txt('读取本机 Codex 剩余额度', 'Read local Codex remaining quota'))),
       bridgeNote);
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
-    root.append(sectionHead, cardsHost, bridgeBar, statusEl);
+    const modelsSlot = includeModels && !onFetchModels && ui.mountModelsPanel
+      ? el('div', { style: { display: 'contents' } }) : null;
+    root.append(sectionHead, cardsHost, bridgeBar);
+    if (modelsSlot) root.append(modelsSlot);
+    root.append(statusEl);
     container.replaceChildren(root);
+    const siwcModels = modelsSlot ? ui.mountModelsPanel(modelsSlot, { api, lang, scope: 'siwc' }) : null;
+
+    function accountChanged() {
+      void siwcModels?.refresh();
+      onChanged?.();
+    }
 
     const activeAccount = () => accounts.find(a => a.active);
     const accountLabel = a => a.account?.email || a.account?.name || txt('ChatGPT 账号', 'ChatGPT Account');
@@ -62,13 +76,14 @@
       const hasAccounts = accounts.length > 0;
       const sharingAccounts = accounts.filter(a => a.status === 'connected' && a.sharing);
       const hasSharing = sharingAccounts.length > 0;
+      const quotaSnapshot = quotaState.read();
       const quotaById = new Map((quotaSnapshot?.accounts || []).map(a => [a.accountId, a]));
       const allOauthReady = hasSharing && sharingAccounts.every(a => quotaById.get(a.id)?.quotaAuthStatus === 'connected');
       refreshBtn.hidden = !hasSharing;
       refreshBtn.disabled = busy || refreshingQuota;
       usageBtn.hidden = !hasAccounts;
       usageBtn.disabled = busy;
-      modelsBtn.hidden = !(onFetchModels && activeAccount()?.sharing);
+      modelsBtn.hidden = !((onFetchModels || siwcModels) && activeAccount()?.sharing);
       modelsBtn.disabled = busy;
       cancelBtn.hidden = !signingIn;
       cancelBtn.disabled = false;
@@ -106,7 +121,7 @@
           statusEl.textContent = txt('已完成 ChatGPT 登录。', 'ChatGPT sign-in complete.');
           render();
           await refreshQuota(false);
-          onChanged?.();
+          accountChanged();
         } finally {
           signingIn = false;
           await refreshAccountsOnly();
@@ -143,7 +158,7 @@
         signingIn = true;
         syncControls();
         try {
-          quotaSnapshot = await api.siwcQuotaAuthorize(acct.id);
+          acceptQuota(await api.siwcQuotaAuthorize(acct.id));
           statusEl.textContent = txt(`已连接 ${accountLabel(acct)} 的实时额度查询。`, `Connected live quota for ${accountLabel(acct)}.`);
           render();
           onChanged?.();
@@ -160,7 +175,7 @@
         const authStatus = info?.quotaAuthStatus || 'disconnected';
         if (authStatus === 'connected') {
           items.push(btn(txt('断开额度', 'Disconnect quota'), () => void runBusy(txt('正在断开额度授权…', 'Disconnecting quota…'), async () => {
-            quotaSnapshot = await api.siwcQuotaDisconnect(acct.id);
+            acceptQuota(await api.siwcQuotaDisconnect(acct.id));
             statusEl.textContent = txt(`已断开 ${accountLabel(acct)} 的额度授权。`, `Disconnected quota for ${accountLabel(acct)}.`);
             render();
             onChanged?.();
@@ -179,7 +194,7 @@
           statusEl.textContent = txt(`已切换到 ${accountLabel(acct)}，后续请求使用该账号。`, `Switched to ${accountLabel(acct)}.`);
           render();
           await refreshQuota(false);
-          onChanged?.();
+          accountChanged();
         }), 'ghost'));
       }
       if (acct.status !== 'unreadable') {
@@ -192,7 +207,7 @@
         statusEl.textContent = res.warning || txt(`已移除 ${accountLabel(acct)}。`, `Removed ${accountLabel(acct)}.`);
         render();
         await refreshQuota(false);
-        onChanged?.();
+        accountChanged();
       }), 'ghost danger'));
       return el('div', { className: 'agy-lab-toolbar' }, items);
     }
@@ -205,6 +220,7 @@
         syncControls();
         return;
       }
+      const quotaSnapshot = quotaState.read();
       const quotaById = new Map((quotaSnapshot?.accounts || []).map(a => [a.accountId, a]));
       const sorted = [...accounts].sort((a, b) => Number(b.active) - Number(a.active));
       cardsHost.replaceChildren(...sorted.map(acct => {
@@ -249,7 +265,7 @@
       if (destroyed || refreshingQuota || !api.siwcQuota) return;
       refreshingQuota = true;
       syncControls();
-      try { quotaSnapshot = await api.siwcQuota(force); }
+      try { acceptQuota(await api.siwcQuota(force)); }
       catch { /* preserve previous quota */ }
       finally {
         refreshingQuota = false;
@@ -263,20 +279,28 @@
       refreshingQuota = true;
       syncControls();
       void api.siwcSetCodexBridge(enabled)
-        .then(snap => { quotaSnapshot = snap; })
+        .then(acceptQuota)
         .catch(() => {})
         .finally(() => { refreshingQuota = false; if (!destroyed) render(); });
     });
 
     const onFocus = () => { if (!busy && !destroyed) { void refreshAccountsOnly(); void refreshQuota(false); } };
     window.addEventListener('focus', onFocus);
-    const offQuota = api.onSiwcQuotaChange?.(() => { void refreshQuota(false); });
+    const offQuota = api.onSiwcQuotaChange?.(snapshot => {
+      if (Array.isArray(snapshot?.accounts)) {
+        if (acceptQuota(snapshot)) render();
+        return;
+      }
+      void refreshQuota(false);
+    });
     void Promise.all([refreshAccountsOnly(), refreshQuota(false)]);
 
     return {
-      refresh(force = false) { return Promise.all([refreshAccountsOnly(), refreshQuota(force)]); },
+      refresh(force = false) { return Promise.all([refreshAccountsOnly(), refreshQuota(force), siwcModels?.refresh()]); },
       destroy() {
         destroyed = true;
+        siwcModels?.destroy();
+        quotaState.clear();
         window.removeEventListener('focus', onFocus);
         if (typeof offQuota === 'function') offQuota();
       },

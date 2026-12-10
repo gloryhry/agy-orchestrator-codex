@@ -14,34 +14,39 @@ from platform_macos import sign_electron_host
 class MacReleaseMetadataTest(unittest.TestCase):
     def test_native_code_is_sealed_before_its_enclosing_framework_and_apps(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            original = root / "original/Electron.app"
-            target = root / "staged/Electron.app"
-            native = [
-                "Contents/MacOS/Electron",
-                "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
-                "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libEGL.dylib",
-                "Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper",
-            ]
-            for name in native:
+            target = Path(temporary) / "Antigravity Lab.app"
+            frameworks = "Contents/Frameworks"
+            framework_binary = f"{frameworks}/Electron Framework.framework/Versions/A/Electron Framework"
+            library = f"{frameworks}/Electron Framework.framework/Versions/A/Libraries/libEGL.dylib"
+            helper_binary = f"{frameworks}/Antigravity Lab Helper.app/Contents/MacOS/Antigravity Lab Helper"
+            for name in ["Contents/MacOS/Antigravity Lab", "Contents/Resources/bin/language_server",
+                         framework_binary, library, helper_binary]:
                 path = target / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"\xcf\xfa\xed\xfe" + b"fixture")
-            (target / "Contents/resource.txt").write_text("not native code")
+            (target / "Contents/Resources/resource.txt").write_text("not native code")
+            current = target / frameworks / "Electron Framework.framework/Versions/Current"
+            current.symlink_to("A", target_is_directory=True)
             calls = []
-            with patch("platform_macos.sign_item", side_effect=lambda source, dest, _: calls.append((source, dest))), \
-                    patch("platform_macos.run"):
-                sign_electron_host(original, target, root)
-            destinations = [dest for _, dest in calls]
-            framework = target / "Contents/Frameworks/Electron Framework.framework"
-            helper = target / "Contents/Frameworks/Electron Helper.app"
-            for name in native:
-                self.assertIn(target / name, destinations)
-            self.assertLess(destinations.index(target / native[2]), destinations.index(framework))
-            self.assertLess(destinations.index(target / native[3]), destinations.index(helper))
-            self.assertEqual(destinations[-1], target)
-            self.assertNotIn(target / "Contents/resource.txt", destinations)
-            self.assertTrue(all(source == original / dest.relative_to(target) for source, dest in calls))
+            with patch("platform_macos.run", side_effect=lambda *args: calls.append(args)):
+                sign_electron_host(target)
+
+            *signing, verify = calls
+            self.assertEqual(verify, ("codesign", "--verify", "--deep", "--strict", target))
+            for call in signing:
+                self.assertEqual(call[:-1], ("codesign", "--force", "--sign", "-", "--timestamp=none"))
+                self.assertNotIn("runtime", call)
+            signed = [call[-1] for call in signing]
+            framework = target / frameworks / "Electron Framework.framework"
+            helper = target / frameworks / "Antigravity Lab Helper.app"
+            self.assertLess(signed.index(target / library), signed.index(framework))
+            self.assertLess(signed.index(target / framework_binary), signed.index(framework))
+            self.assertLess(signed.index(target / helper_binary), signed.index(helper))
+            self.assertEqual(signed[-1], target)
+            self.assertEqual(len(signed), len(set(signed)))
+            for skipped in ["Contents/Resources/bin/language_server", "Contents/Resources/resource.txt"]:
+                self.assertNotIn(target / skipped, signed)
+            self.assertFalse(any(item.is_symlink() or "Versions/Current" in str(item) for item in signed))
 
     def test_startup_cleanup_tracks_orphans_without_other_processes(self):
         table = {10: (1, "S"), 11: (10, "S"), 12: (11, "S"), 20: (1, "S")}

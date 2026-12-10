@@ -15,6 +15,20 @@ function makeTempDir(t) {
   return dir;
 }
 
+test('an out-of-order quota observation cannot replace a newer snapshot', t => {
+  const file = path.join(makeTempDir(t), 'google-quota-cache.json');
+  const cache = createGoogleQuotaCache({ file });
+  const sample = (syncedAtMs, remainingFraction, planName) => ({
+    email: 'alpha@example.test', syncedAtMs, planName,
+    groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', remainingFraction }] }],
+  });
+  cache.recordSnapshot(sample(150, 0.2, 'Google AI Pro'));
+  const expected = cache.recordSnapshot(sample(190, 0.8, ''));
+  assert.equal(expected.planName, 'Google AI Pro');
+  assert.deepEqual(cache.recordSnapshot(sample(100, 0.1, 'Older plan')), expected);
+  assert.deepEqual(cache.readState().accounts['alpha@example.test'], expected);
+});
+
 test('createGoogleQuotaCache persists snapshots, projects expired inactive resets, and removes accounts', t => {
   const dir = makeTempDir(t);
   const file = path.join(dir, 'google-quota-cache.json');
@@ -80,6 +94,7 @@ test('createGoogleQuotaCache persists snapshots, projects expired inactive reset
   // If beta is active (current: true), never fabricate isReset.
   const activeBeta = cache.mergeAccounts([{ email: 'beta@example.com', current: true }], now);
   assert.equal(activeBeta[0].groups[0].buckets[0].isReset, false);
+  assert.equal(activeBeta[0].groups[0].buckets[0].resetPassed, true);
   assert.equal(activeBeta[0].groups[0].buckets[0].effectiveFraction, 0.2);
 
   // Never-synced gamma has empty groups and null syncedAtMs.
@@ -92,6 +107,28 @@ test('createGoogleQuotaCache persists snapshots, projects expired inactive reset
   const afterRemove = cache.mergeAccounts([{ email: 'beta@example.com', current: false }], now);
   assert.deepEqual(afterRemove[0].groups, []);
   assert.equal(afterRemove[0].planName, '');
+});
+
+test('adopts newer legacy snapshots for saved accounts and removes both copies', t => {
+  const dir = makeTempDir(t);
+  const file = path.join(dir, 'google-quota-cache.json');
+  const legacySnapshotsFile = path.join(dir, 'quota-snapshots.json');
+  const groups = fraction => [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: fraction }] }];
+  const cache = createGoogleQuotaCache({ file, legacySnapshotsFile });
+  cache.recordSnapshot({ email: 'a@example.test', planName: 'Pro', groups: groups(0.5), syncedAtMs: 100 });
+  cache.recordSnapshot({ email: 'b@example.test', groups: groups(0.7), syncedAtMs: 300 });
+  fs.writeFileSync(legacySnapshotsFile, JSON.stringify({
+    'A@example.test': { observedAt: 200, groups: groups(0.4) },
+    'b@example.test': { observedAt: 200, groups: groups(0.3) },
+    'removed@example.test': { observedAt: 400, groups: groups(0.2) },
+  }));
+  const rows = cache.mergeAccounts([{ email: 'a@example.test' }, { email: 'b@example.test' }]);
+  assert.deepEqual(rows.map(row => [row.syncedAtMs, row.groups[0].buckets[0].remainingFraction]), [[200, 0.4], [300, 0.7]]);
+  assert.equal(rows[0].planName, 'Pro');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).accounts), ['a@example.test', 'b@example.test']);
+  cache.removeAccount('A@example.test');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(legacySnapshotsFile, 'utf8'))), ['b@example.test', 'removed@example.test']);
+  assert.deepEqual(cache.mergeAccounts([{ email: 'a@example.test' }])[0].groups, []);
 });
 
 test('createDesktopGoogleQuota merges saved accounts, normalizes emails, and notifies listeners', async t => {
@@ -109,15 +146,15 @@ test('createDesktopGoogleQuota merges saved accounts, normalizes emails, and not
     listGoogle: async () => savedList,
   });
 
-  let events = 0;
-  const off = desktop.subscribe(() => { events += 1; });
+  const events = [];
+  const off = desktop.subscribe(event => { events.push(event); });
 
   desktop.recordSnapshot({
     email: 'first@example.com',
     planName: 'Google AI Pro',
     groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.5 }] }],
   });
-  assert.equal(events, 1);
+  assert.deepEqual(events, [undefined]);
 
   const emails = await desktop.listEmails();
   assert.deepEqual(emails, ['first@example.com', 'second@example.com']);
@@ -128,9 +165,8 @@ test('createDesktopGoogleQuota merges saved accounts, normalizes emails, and not
   assert.equal(snap.accounts[0].planName, 'Google AI Pro');
 
   desktop.notifyChanged();
-  assert.equal(events, 2);
-  desktop.removeAccount('first@example.com');
-  assert.equal(events, 3);
+  desktop.removeAccount('First@Example.com');
+  assert.deepEqual(events, [undefined, undefined, { removedEmail: 'first@example.com' }]);
   off();
 
   savedList = { supported: false, accounts: [] };

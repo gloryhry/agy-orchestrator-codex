@@ -151,6 +151,22 @@ class RendererRolesTest(unittest.TestCase):
         """)
         self.assertEqual(result, [True, False, True, False, True])
 
+    def test_context_indicator_enables_hover_only_on_its_native_trigger(self):
+        popovers = """
+            const Button$="Button";
+            const context=F.createElement(Trig,{asChild:!0},F.createElement(Button$,{className:"ring","data-testid":"context-usage-indicator"}));
+            const other=F.createElement(Trig,{asChild:!0},F.createElement(Button$,{"data-testid":"other-indicator"}));
+        """
+        result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST + popovers), """
+            console.log(JSON.stringify([context.type,context.props,context.children[0].props,other.props]));
+        """)
+        self.assertEqual(result, [
+            "Trig",
+            {"asChild": True, "openOnHover": True, "delay": 250, "closeDelay": 150},
+            {"className": "ring", "data-testid": "context-usage-indicator"},
+            {"asChild": True},
+        ])
+
     def test_both_roles_offer_the_same_eligible_models(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
             const options = [

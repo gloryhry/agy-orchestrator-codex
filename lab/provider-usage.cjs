@@ -30,7 +30,7 @@ function usageTracker(onUsage) {
     if (outputTokenCount !== undefined) {
       gemini.candidatesTokenCount = Math.max(0, outputTokenCount - (gemini.thoughtsTokenCount ?? 0));
     }
-    return { metadata: gemini, cacheWriteTokens };
+    return { metadata: gemini, cacheWriteTokens, counts };
   };
 }
 

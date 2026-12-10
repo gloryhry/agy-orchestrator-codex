@@ -3,6 +3,21 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { conversationGroupId, redactErrorText, formatErrorReport } = require('../lab/error-report.cjs');
+const { withProviderDetails } = require('../lab/model-provider-error.cjs');
+
+test('hides data URL contents without losing the media type on repeated redaction', () => {
+  const message = 'Rejected (data:image/png;base64,Zml4dHVyZQ==) and "data:text/plain;charset=utf-8,hello%20world".';
+  const expected = 'Rejected (data:image/png;base64,[已隐去]) and "data:text/plain;charset=utf-8,[已隐去]".';
+  assert.equal(redactErrorText(message), expected);
+  assert.equal(redactErrorText(expected), expected);
+});
+
+test('redacts attached image data echoed in an upstream error message', () => {
+  const error = withProviderDetails(new Error('Request failed'), { status: 400, headers: new Headers() }, {
+    error: { message: 'Unsupported image data:image/png;base64,Zml4dHVyZQ== in the request' },
+  });
+  assert.equal(error.message, 'Request failed · HTTP 400 · Unsupported image data:image/png;base64,[已隐去] in the request');
+});
 
 test('formats the current model error with its exact cause and separates export and occurrence times', () => {
   const report = formatErrorReport([{

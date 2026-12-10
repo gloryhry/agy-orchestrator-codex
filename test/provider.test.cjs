@@ -4,6 +4,33 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { generate, requestFor } = require('../lab/provider.cjs');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
+
+test('requests API Fast in Chat Completions without changing headers or Standard', async context => {
+  const request = { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
+  const cases = [
+    ['https://api.openai.com/v1', 'gpt-5.4', 'fast', 'priority'],
+    ['https://proxy.example/v1', 'openai/gpt-6.2-sol', 'fast', 'priority'],
+    ['https://proxy.example/v1', 'openai/gpt-6.2-sol', undefined, undefined],
+    ['https://proxy.example/v1', 'glm-5.3', 'fast', undefined],
+  ];
+  const sent = [];
+  mockUpstream(context, (url, init) => {
+    sent.push([url, JSON.parse(init.body), init.headers]);
+    const chunk = { ...streamEvent({ content: 'OK' }, 'stop'), service_tier: 'priority' };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\n`);
+  });
+  for (const [baseUrl, model, serviceTier, expected] of cases) {
+    const outcome = await generate({ connection: { baseUrl, model, fastMode: true }, request, serviceTier, onChunk() {} });
+    const [url, body, headers] = sent.at(-1);
+    assert.equal(url, `${baseUrl}/chat/completions`);
+    assert.equal(Object.hasOwn(body, 'service_tier'), expected !== undefined);
+    assert.equal(body.service_tier, expected);
+    assert.deepEqual(Object.keys(headers).sort(), ['accept', 'accept-encoding', 'content-length', 'content-type', 'user-agent']);
+    assert.equal(headers['user-agent'], 'agy-lab');
+    assert.equal(outcome.serviceTier, 'priority');
+  }
+});
 
 async function serverFor(handler, context) {
   const server = http.createServer(handler);
@@ -154,6 +181,28 @@ test('rejects invalid tool arguments and an unfinished stream', async (context) 
   const options = { connection: { baseUrl, model: 'test' }, request: { contents: [] }, onChunk() {} };
   await assert.rejects(generate(options), /invalid arguments/);
   await assert.rejects(generate(options), /before a finish event/);
+});
+
+test('rejects whitespace and reasoning-only completions without losing trailing usage', async context => {
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    sendEvents(response, [
+      streamEvent({ reasoning_content: 'internal reasoning' }),
+      streamEvent({ content: ' \t\n' }, 'stop'),
+      { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+      '[DONE]',
+    ]);
+  }, context);
+  const chunks = [];
+  let usage;
+  await assert.rejects(generate({ connection: { baseUrl, model: 'test' }, request: { contents: [] },
+    onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
+  }), { code: 'MODEL_OUTPUT_EMPTY', message: /no text or tool calls/ });
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates[0].content.parts), [
+    { text: 'internal reasoning', thought: true }, { text: ' \t\n' },
+  ]);
+  assert.equal(chunks.some(chunk => chunk.candidates[0].finishReason), false);
+  assert.equal(usage.outputTokenCount, 5);
 });
 
 test('reports truncation and filtering with usage even when tool arguments are incomplete', async context => {
@@ -376,7 +425,7 @@ for (const [name, fields] of [
   test(`Chat Completions reads alternative cache usage: ${name}`, async context => {
     const baseUrl = await serverFor((request, response) => {
       request.resume();
-      sendEvents(response, [streamEvent({}, 'stop'), {
+      sendEvents(response, [streamEvent({ content: 'OK' }, 'stop'), {
         usage: { prompt_tokens: 30, completion_tokens: 2, total_tokens: 32, ...fields },
       }, '[DONE]']);
     }, context);
@@ -413,4 +462,51 @@ test('names the output limit as official OpenAI models require', () => {
   };
   assert.deepEqual(limits('https://api.openai.com/v1'), { max_tokens: undefined, max_completion_tokens: 100 });
   assert.deepEqual(limits('https://gateway.example.test/v1'), { max_tokens: 100, max_completion_tokens: undefined });
+});
+
+test('attaches upstream modelVersion and responseId to streamed chat chunks with connection fallback', async (context) => {
+  let call = 0;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    call++;
+    if (call === 1) {
+      sendEvents(response, [
+        { id: 'chatcmpl-123', model: 'gpt-5.4-2026-03-05', ...streamEvent({ reasoning_content: '想一想' }) },
+        { id: 'chatcmpl-123', model: 'gpt-5.4-2026-03-05', ...streamEvent({ content: '好' }) },
+        { id: '', model: '   ', ...streamEvent({}, 'stop') },
+        { choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } },
+        '[DONE]',
+      ]);
+      return;
+    }
+    sendEvents(response, [
+      streamEvent({ content: 'fallback' }, 'stop'),
+      { choices: [], usage: { prompt_tokens: 4, completion_tokens: 1, total_tokens: 5 } },
+      '[DONE]',
+    ]);
+  }, context);
+
+  const chunks = [];
+  await generate({
+    connection: { baseUrl, model: 'gpt-5.4' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => chunks.push(chunk),
+  });
+  assert.equal(chunks.length, 4);
+  for (const chunk of chunks) {
+    assert.equal(chunk.modelVersion, 'gpt-5.4-2026-03-05');
+    assert.equal(chunk.responseId, 'chatcmpl-123');
+  }
+
+  const fallbackChunks = [];
+  await generate({
+    connection: { baseUrl, model: 'local-coder' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => fallbackChunks.push(chunk),
+  });
+  assert.equal(fallbackChunks.length, 3);
+  for (const chunk of fallbackChunks) {
+    assert.equal(chunk.modelVersion, 'local-coder');
+    assert.equal(Object.hasOwn(chunk, 'responseId'), false);
+  }
 });

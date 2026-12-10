@@ -337,7 +337,10 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   assert.match(scrollStyle, /(?:^|;)overflow-x:auto(?:;|$)/);
   assert.match(ui, /\.agy-lab-model-tab-name\{[^}]*text-overflow:ellipsis/);
   assert.match(ui, /const showOrchestrator = Boolean\(!\(extrasOnly && globalThis\.__agyLabManaged && liveData\?\.labSpeed\) && cw\.hasOrchestrator\)/);
-  assert.match(ui, /if \(extrasOnly && !labSection && globalThis\.__agyLabManaged && liveData\?\.labSpeed\) return null;/);
+  assert.match(ui, /const showSessionBox = Boolean\(!labSection && showSessionLimitControl\);/);
+  assert.match(ui, /if \(compactLabCard && !labSection && !showSessionBox\) return null;/);
+  assert.match(ui, /\(labSection === 'stepCache' \|\| !compactLabCard\) && showStepCache/);
+  assert.match(ui, /\(!labSection \? !compactLabCard : labSection === 'subagents'\) && subEntries\.length > 0/);
   assert.match(ui, /function SubagentStatsSummary/);
   assert.match(ui, /function SessionStatsDetails[\s\S]*?return h\(globalThis\.__agyLabSpeedCard,[\s\S]*?const speedSeries/);
   assert.match(ui, /stepCache: h\(ContextDetails, \{ data: liveData, extrasOnly: true, labSection: 'stepCache' \}\)/);
