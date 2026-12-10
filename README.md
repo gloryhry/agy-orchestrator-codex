@@ -72,7 +72,7 @@ python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 | [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 WSL 2 或 SSH 时选用。原版与包内语言服务版本一致时，可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
 | [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
 | [桌面精简版 Lite（ZIP，约 5 MB）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
-| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 agy `1.5.26`、`1.5.25` 或 `1.5.16`，可独立于桌面版安装。 |
+| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 agy `1.5.27`、`1.5.26`、`1.5.25` 或 `1.5.16`，可独立于桌面版安装。 |
 
 
 [桌面安装](#一键安装独立版) · [CLI 安装与用法](#独立终端命令-agy-lab)
@@ -87,7 +87,7 @@ python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 | Windows x64 | 双击 `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
 | Linux x64 | 在解压目录运行 `sh Install.command` | `~/.local/opt/Antigravity Lab` |
 
-安装器识别原版、下载并校验缺少的构建材料，在本机生成独立应用；构建完成后即可打开安装位置中的 **Antigravity Lab**，不必保留安装器。macOS 首次可能弹出 Apple 命令行工具安装窗口，装好后回到安装器按回车。Windows 和 Linux 缺少合适的 Python 时会在解压目录内准备，缺少 Node.js 时各平台也会在此准备。首次下载需要联网。
+安装器识别原版、下载并校验缺少的构建材料，在本机生成独立应用；构建完成后即可打开安装位置中的 **Antigravity Lab**，不必保留安装器。macOS 需要已安装的 Python 3.9 或更高版本，不要求安装 Apple 命令行工具。Windows 和 Linux 缺少合适的 Python 时会在解压目录内准备，缺少 Node.js 时各平台也会在此准备。首次下载需要联网。
 
 自定义位置的原版可通过 `--source` 指定。升级时安装器会保留已有的 Lab；要并排安装新版，可按提示选择另一个父目录，或传入 `--install-dir`。三个桌面安装包都会根据原版版本提供可用的界面选项：原版英文（默认）、独立汉化（antigravity-zh）或 **Agy Powertools（带汉化）**。非交互安装默认英文。可用 `--zh` 或 `--powertools` 指定对应检出目录，或用 `--no-zh` / `--no-powertools` 关闭内置项。支持的原版版本和 SSH 配置见[本地构建](#本地构建)。
 
@@ -106,7 +106,7 @@ python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-La
 
 ## 独立终端命令 agy-lab
 
-准备 [Google 官方 agy](https://github.com/google-antigravity/antigravity-cli/releases) `1.5.26`（也支持 `1.5.25` 和 `1.5.16`）、Python 3.9+ 和 Node.js 22+。完整解压上方的 CLI 安装包，在含有 `INSTALL-CLI.txt` 的目录运行：
+准备 [Google 官方 agy](https://github.com/google-antigravity/antigravity-cli/releases) `1.5.27`（也支持 `1.5.26`、`1.5.25` 和 `1.5.16`）、Python 3.9+ 和 Node.js 22+。完整解压上方的 CLI 安装包，在含有 `INSTALL-CLI.txt` 的目录运行：
 
 | 系统 | 安装命令 |
 | --- | --- |
@@ -115,7 +115,7 @@ python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-La
 
 安装后运行 `agy-lab init`，它会创建示例配置并打印路径。若终端找不到 `agy-lab`，请用安装器打印的完整路径。默认的 `local` 模式使用 Lab 模型，无需登录 Google。
 
-编辑 `init` 打印的 `connections.json`，把示例中的 `baseUrl` 和 `model` 换成服务商地址及模型名，`apiKeyEnv` 填保存 API Key 的环境变量名。本机免密钥服务可省略该项。每个连接有独立 ID，可选 `wireApi`（`chat` 或 `responses`）、`contextTokens` 和 `effortOverride`。配置、会话和工具状态保存在 `~/.agy-lab-cli/`，也可用 `AGY_LAB_CLI_HOME` 指定目录。
+编辑 `init` 打印的 `connections.json`，把示例中的 `baseUrl` 和 `model` 换成服务商地址及模型名，`apiKeyEnv` 填保存 API Key 的环境变量名。本机免密钥服务可省略该项。每个连接有独立 ID，可选 `wireApi`（`chat` 或 `responses`）、`contextTokens` 和 `effortOverride`。Google 登录模式下，确认模型支持图片后可设 `supportsImages: true`。配置、会话和工具状态保存在 `~/.agy-lab-cli/`，也可用 `AGY_LAB_CLI_HOME` 指定目录。
 
 ```sh
 agy-lab models
@@ -139,7 +139,7 @@ ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行
 
 **Auto 权限审查模型：** `agy-lab auto-review`（或 `show`）查看配置，`agy-lab auto-review default` 恢复原版默认；`agy-lab auto-review chatgpt [--account <序号|active>] [--effort <档位|default>]` 使用现有 ChatGPT 订阅账号调用 `codex-auto-review`，默认跟随当前活动账号，也可按 `agy-lab chatgpt` 的账号序号固定绑定；`agy-lab auto-review model <连接ID> [--effort <档位|default>]` 引用已有第三方 API 连接（不接受 ChatGPT 订阅连接）。省略推理档位或使用 `default` 时不传该参数。API 连接可在 `connections.json` 设置 `"reviewOnly": true`，保留审查用途与凭据，但不出现在 `agy-lab models`、对话或 Orchestrator 模型列表中，也不占用模型槽位；目录变化在新启动的会话中生效。审查配置保存后，在 `local` 和 `google` 模式的下一次本地审查请求中立即生效，无需重启；配置损坏、账号/连接失效或模型请求失败时返回错误，让 Antigravity 请求手动确认，不静默回退到 Google。`agy-lab auto-review test` 发送一次 `submit_verdict` 协议探针，不执行样例命令，但可能消耗订阅额度或产生 API 费用。`codex-auto-review` 是否可通过现有 SIWC 授权调用取决于服务端支持，尚未做真实端点验证，不保证可用性或免费。
 
-Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16、1.5.25 和 1.5.26 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。Orchestrator 的主模型和执行模型都可从当前账号的普通对话模型及已添加的 Lab 模型中选择。Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
+Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16、1.5.25、1.5.26 和 1.5.27 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。Orchestrator 的主模型和执行模型都可从当前账号的普通对话模型及已添加的 Lab 模型中选择。Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
 
 **导出 CLI 云端请求清单：** 在另一个终端运行 `agy-lab requests`，会把最近更新的一次运行导出为当前目录下的 JSON，并打印文件路径。`local` 和 `google` 用同一条命令。用 `agy-lab requests --list` 查看运行 ID 和模式，`agy-lab requests 运行ID` 导出其中一次，或用 `agy-lab requests --all --output 请求清单.json` 将全部保留记录写入指定的新文件。
 
@@ -153,25 +153,24 @@ Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）�
 
 | 要做什么 | 原版英文或独立汉化界面 | Powertools（带汉化） |
 | --- | --- | --- |
-| 切换账号、查看订阅额度 | 侧边栏 **AGY Lab → 账号** | **Powertools → 账号与额度** |
-| 添加、测试模型 | **AGY Lab → 模型** | **Powertools → 模型** |
+| 管理账号、查看额度、添加和测试模型 | 侧边栏 **AGY Lab → 账号与模型** | **Powertools → 账号与模型** |
 | 设置代理、同步对话或全局 MCP、检查更新 | **AGY Lab → 环境与工具** | **Powertools → 设置 → AGY Lab** |
 
-本 fork 的系统菜单或托盘 **账号与模型连接…** 会打开独立设置窗口，其中保留 **Auto 权限审查模型** 配置；主窗口侧边栏继续使用上游管理面板。没有托盘的 Linux 桌面可右键应用启动器中的 **Antigravity Lab** 打开独立窗口。
+本 fork 在统一管理面板的 **账号与模型** 页 **API 接入** 分区下方加入 **Auto 权限审查模型** 卡片，并在 API 模型的显示位置中提供 **仅审查**；基础版（侧边栏 **AGY Lab**）和增强版（**Powertools → 账号与模型**）都可使用。系统菜单或托盘 **账号与模型连接…** 仍会打开包含相同配置的独立设置窗口；没有托盘的 Linux 桌面可右键应用启动器中的 **Antigravity Lab** 打开它。
 
 ## 连接第三方模型
 
-1. 使用 Google 账号登录主窗口，从上表的 **模型** 页添加 API 连接；要连接 ChatGPT 订阅，先打开 **账号**（Powertools 中为 **账号与额度**）。
+1. 使用 Google 账号登录主窗口，打开上表中的 **账号与模型** 页。页面按 **Google 账号**、**ChatGPT 订阅** 和 **API 接入** 分区。
 2. 选择连接方式：
-   - **API Key**：输入 OpenAI 兼容服务的接口根地址和 Key，点 **获取模型**。接口地址需使用 HTTPS；未加密的 HTTP 仅接受本机和内网地址（`10.x`、`172.16–31.x`、`192.168.x`、`169.254.x`、IPv6 的 `fc00::/7` 与 `fe80::/10`，以及不带点的主机名和 `.local`、`.internal`、`.home.arpa` 域名），此时 Key 和对话在内网中明文传输。已有连接可从列表复用凭据。同一服务的目录可能包括不支持聊天的模型，可用 **测试工具** 检查工具调用兼容性。连接默认使用 Chat Completions（`/chat/completions`），服务商支持时可在列表中把接口格式切到 Responses（`/responses`），下一次请求生效；官方 OpenAI 和 ChatGPT 订阅由 Lab 自动选择，不提供此选项。每个模型还可设为 **仅编排**：只在 Orchestrator 的规划者和执行者中可选，不出现在对话的模型选择器里；第三方 API 连接还可设为 **仅审查**，用于 Auto 权限审查，不出现在对话与 Orchestrator 选择器中，也不占用模型槽位。这些显示位置变更在重启 Lab 后生效。
-   - **ChatGPT 订阅（实验性）**：点 **Sign in with ChatGPT**，在浏览器完成授权并允许订阅共享，再点 **获取订阅模型**。可用性取决于账号资格、授权和服务端支持；该连接使用订阅共享额度，达到上限后不会自动切到 API 计费。
+   - **API 接入**：在同名分区直接输入 OpenAI 兼容服务的接口根地址和 Key，点 **获取模型**。接口地址需使用 HTTPS；未加密的 HTTP 仅接受本机和内网地址（`10.x`、`172.16–31.x`、`192.168.x`、`169.254.x`、IPv6 的 `fc00::/7` 与 `fe80::/10`，以及不带点的主机名和 `.local`、`.internal`、`.home.arpa` 域名），此时 Key 和对话在内网中明文传输。已有连接可从列表复用凭据。同一服务的目录可能包括不支持聊天的模型，可用 **测试工具** 检查工具调用兼容性。连接默认使用 Chat Completions（`/chat/completions`），服务商支持时可在列表中把接口格式切到 Responses（`/responses`），下一次请求生效；官方 OpenAI 和 ChatGPT 订阅由 Lab 自动选择，不提供此选项。每个模型还可设为 **仅编排**：只在 Orchestrator 的规划者和执行者中可选，不出现在对话的模型选择器里；第三方 API 连接还可设为 **仅审查**，用于 Auto 权限审查，不出现在对话与 Orchestrator 选择器中，也不占用模型槽位。这些显示位置变更在重启 Lab 后生效。
+   - **ChatGPT 订阅（实验性）**：点 **Sign in with ChatGPT**，在浏览器完成授权并允许订阅共享，再点 **获取订阅模型**，在同一区域选取模型。可用性取决于账号资格、授权和服务端支持；该连接使用订阅共享额度，达到上限后不会自动切到 API 计费。
 3. 选中模型并点 **添加所选模型**，然后重启 Lab。新增或删除连接都要重启才会更新模型列表。模型与推理档位会出现在原生模型选择器及 **Settings → Models → Orchestrator Settings** 的角色列表中。
 
-在「已添加的模型」里，ChatGPT 订阅连接可独立勾选 **同时提供 Fast 版** 和 **同时提供 Ultra Fast 版**。重启 Lab 后，模型选择器和 Orchestrator 的两个角色列表会在普通版旁显示已启用的版本，推理档位不变。勾选不会切换当前模型；取消勾选并重启会隐藏对应版本。**测试对话** 使用普通版；**测试 Fast** 和 **测试 Ultra Fast** 各发送一次加速请求，检查服务端是否接受并显示响应里的 `service_tier` 字段：`fast` 或 `priority` 表示 Fast，`ultrafast` 表示 Ultra Fast；ChatGPT 订阅后端即使实际已提速，响应也可能回显 `default`，是否提速请以实际输出速度为准。加速是否可用取决于当前账号、模型和服务端，可能消耗更多订阅额度；如果被拒绝，Lab 不会自动改用另一档重试。
+在「ChatGPT 订阅」区，已添加的订阅模型可独立勾选 **同时提供 Fast 版** 和 **同时提供 Ultra Fast 版**。重启 Lab 后，模型选择器和 Orchestrator 的两个角色列表会在普通版旁显示已启用的版本，推理档位不变。勾选不会切换当前模型；取消勾选并重启会隐藏对应版本。**测试对话** 使用普通版；**测试 Fast** 和 **测试 Ultra Fast** 各发送一次加速请求，检查服务端是否接受并显示响应里的 `service_tier` 字段：`fast` 或 `priority` 表示 Fast，`ultrafast` 表示 Ultra Fast；ChatGPT 订阅后端即使实际已提速，响应也可能回显 `default`，是否提速请以实际输出速度为准。加速是否可用取决于当前账号、模型和服务端，可能消耗更多订阅额度；如果被拒绝，Lab 不会自动改用另一档重试。
 
-**Auto 权限审查模型：** 在「账号与模型连接」中选择 **原版默认**、**ChatGPT 订阅 · codex-auto-review** 或已有的 **第三方 API 指定模型**。ChatGPT 模式复用当前活动账号，也可固定指定某个已登录账号；两种自定义来源均可选择推理档位（默认不指定）。**测试审查模型** 仅检查结构化判决协议，不执行样例命令；请求可能产生 API 费用或消耗订阅额度，实际可用性取决于账号授权和服务端模型支持。审查配置保存后，下次经本地代理的 Auto 权限审查立即生效，无需重启。选定账号或连接被移除、配置损坏或调用失败时，本地路由返回错误并请求手动确认，不自动换用 Google 审查模型；普通对话和编排模型选择不受影响。审查内容会发送给选定的服务商，使用前请确认其数据处理方式。SSH 即使只有审查覆写配置也会启用转发；**WSL 仍保留传输级降级**：本地代理不可达且 NAT 桥接不可用时，告警后回到官方端点，此时自定义审查路由不生效。桌面和 CLI 的审查配置、账号存储仍互相独立。
+**Auto 权限审查模型：** 在 **账号与模型** 页 **API 接入** 下方的同名卡片（或独立的「账号与模型连接」窗口）中选择 **原版默认**、**ChatGPT 订阅 · codex-auto-review** 或已有的 **第三方 API 指定模型**。ChatGPT 模式复用当前活动账号，也可固定指定某个已登录账号；两种自定义来源均可选择推理档位（默认不指定）。**测试审查模型** 仅检查结构化判决协议，不执行样例命令；请求可能产生 API 费用或消耗订阅额度，实际可用性取决于账号授权和服务端模型支持。审查配置保存后，下次经本地代理的 Auto 权限审查立即生效，无需重启。选定账号或连接被移除、配置损坏或调用失败时，本地路由返回错误并请求手动确认，不自动换用 Google 审查模型；普通对话和编排模型选择不受影响。审查内容会发送给选定的服务商，使用前请确认其数据处理方式。SSH 即使只有审查覆写配置也会启用转发；**WSL 仍保留传输级降级**：本地代理不可达且 NAT 桥接不可用时，告警后回到官方端点，此时自定义审查路由不生效。桌面和 CLI 的审查配置、账号存储仍互相独立。
 
-推理档位按以下顺序确定：你在「已添加的模型」里通过 **推理** 手动勾选的档位 → 服务在模型列表中上报的档位 → 按模型名识别的内置档位（GPT / o 系列、GLM 5.2+、DeepSeek V4、Kimi K3、Qwen4-Max / Qwen3.8、豆包 Seed 2.1、MiniMax M3.1 Flash、Grok 4.5+、Gemini 2.5+）。选中某个档位时，Lab 在请求里带上 `reasoning_effort`；全部取消勾选则只提供不带该参数的模型本身，适用于不接受这个参数的服务。修改后重启 Lab 生效，**恢复自动识别** 可撤销手动选择。
+推理档位按以下顺序确定：你在对应模型一行通过 **推理** 手动勾选的档位 → 服务在模型列表中上报的档位 → 按模型名识别的内置档位（GPT / o 系列、GLM 5.2+、DeepSeek V4、Kimi K3、Qwen4-Max / Qwen3.8、豆包 Seed 2.1、MiniMax M3.1 Flash、Grok 4.5+、Gemini 2.5+）。选中某个档位时，Lab 在请求里带上 `reasoning_effort`；全部取消勾选则只提供不带该参数的模型本身，适用于不接受这个参数的服务。修改后重启 Lab 生效，**恢复自动识别** 可撤销手动选择。
 
 在 **Orchestrator Settings** 里，当前账号可用的原生对话模型和已添加的 Lab 模型都可以选作主模型或执行模型。第三方模型也可以与官方模型在同一会话中交替使用。读写文件、运行命令和工具审批仍由 Antigravity 处理。
 
@@ -204,7 +203,7 @@ API Key、ChatGPT OAuth 凭据和已保存的 Google 账号副本由 Electron `s
 
 ## 多账号
 
-Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使用一个「当前」账号，由你手动切换。从[桌面管理入口](#桌面管理入口)打开 **账号** 或 **账号与额度**。
+Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使用一个「当前」账号，由你手动切换。从[桌面管理入口](#桌面管理入口)打开 **账号与模型**。
 
 ### Google 账号
 
@@ -259,7 +258,7 @@ Lab 启动时把全局规则 `~/.gemini/GEMINI.md` 和全局 Skills 目录链接
 
 ## 本地构建
 
-需要 Python 3.10+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
+需要 Python 3.9+、Node.js 22.12+ 和 `@electron/asar`。
 
 1. 在仓库根目录运行 `npm ci` 按锁定版本安装构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1)获取对应平台的 Electron zip 和 `SHASUMS256.txt`，放进 `build/source/`，将校验清单改名为 `electron-44.9.1-SHASUMS256.txt`。
@@ -403,7 +402,9 @@ git clone --branch v2.20.0 https://github.com/WhiteBr1ck/agy-powertools.git /pat
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。为避免触发风控或与 Lab 功能冲突，构建期会自动停用并剔除出网协议改写（阶段汇报 Prompt 注入、并行检索提示、上下文目标覆写、子代理分支绕过）、后台高频额度轮询与强制刷新、多账号切换/钥匙串、免 TUN 代理重启、启动器、Powertools 独立自更新、自动允许审批、明文自定义供应商、多设备用量同步及外部子代理 MCP，账号、模型和额度管理由 Lab 提供。思维过程、步骤和命令摘要的联网翻译不可用，不影响本地界面翻译。内置更新器升级时会自动保留 Powertools 变体。
+AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。构建时停用 Powertools 多账号切换及其钥匙串访问、免 TUN 代理重启、独立启动器和自更新、原版 CLI 与外部 ACP 用量采集、SSH 与多设备用量同步、外部子智能体 MCP 及伴生插件。账号、模型和额度由 Lab 管理，内置更新器升级时会保留 Powertools 变体。
+
+「实验与风险」中的功能默认关闭，可逐项开启：阶段汇报、并行检索、上下文目标、后台刷新及手动强制刷新 Google 额度、自动允许权限审批、子智能体会话的 side question 分支回退、本地 HTML 预览、联网翻译（思维过程、活动摘要和侧栏标题）与 AI 辅助、本地安全检查用量及 WebDAV。自定义 AI 供应商和 WebDAV 凭据通过系统安全存储加密，仅在主进程使用。本地界面翻译不受影响。
 
 Powertools 的「概览」按 Google 订阅、ChatGPT 订阅和外接模型分别显示用量。点输入框旁的速度表可按模型查看生成速度和缓存复用；子智能体汇总及上下文在「全部」视图里查看。外接模型运行时会区分准备工具、思考和生成回复。无需另外安装侧边面板。发送按钮旁另有 AGY 原生上下文与配额圆环，Lab 默认开启；已手动关闭的设置会保留。
 

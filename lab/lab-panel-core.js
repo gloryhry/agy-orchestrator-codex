@@ -38,6 +38,11 @@
         setEfforts: (id, efforts) => call('set-efforts', id, efforts),
         setWireApi: (id, value) => call('set-wire-api', id, value),
         setOrchestratorOnly: (id, enabled) => call('set-orchestrator-only', id, enabled),
+        setPlacement: (id, placement) => call('set-placement', id, placement),
+        autoReviewGet: () => call('auto-review-get'),
+        autoReviewSet: input => call('auto-review-set', input),
+        autoReviewTest: input => call('auto-review-test', input),
+        setImageSupport: (id, enabled) => call('set-image-support', id, enabled),
         setSubscriptionSpeed: (id, speed, enabled) => call('set-subscription-speed', id, speed, enabled),
         historyMode: () => call('history-mode'),
         setHistoryMode: mode => call('set-history-mode', mode),
@@ -136,8 +141,54 @@
     return (zh, en) => (isEn ? (en ?? zh) : zh);
   }
 
+  // Push notifications and invoke replies can reach the renderer in either order.
+  function createQuotaSnapshotState(onExpire) {
+    let latest = null;
+    let revision;
+    let timer;
+    const deadline = window => window?.expiresAt ?? (window?.resetsAt ? window.resetsAt * 1000 : Infinity);
+    const deadlines = account => [deadline(account.fiveHour), deadline(account.weekly)];
+    function scheduleExpiry() {
+      clearTimeout(timer);
+      const now = Date.now();
+      const next = Math.min(...(latest?.accounts ?? []).flatMap(deadlines).filter(at => at > now));
+      if (Number.isFinite(next)) {
+        timer = setTimeout(() => {
+          scheduleExpiry();
+          onExpire();
+        }, Math.min(next - now, 2 ** 31 - 1));
+      }
+    }
+    return {
+      accept(snapshot) {
+        if (!Array.isArray(snapshot?.accounts)) return false;
+        if (Number.isFinite(revision) && !(snapshot.revision > revision)) return false;
+        revision = snapshot.revision;
+        latest = snapshot;
+        scheduleExpiry();
+        return true;
+      },
+      read() {
+        if (!latest) return null;
+        const now = Date.now();
+        const accounts = latest.accounts.map(account => {
+          const current = window => Number.isFinite(window?.remainingFraction) && deadline(window) > now;
+          const fiveHour = current(account.fiveHour) ? account.fiveHour : null;
+          const weekly = current(account.weekly) ? account.weekly : null;
+          return { ...account, fiveHour, weekly, source: fiveHour || weekly ? account.source : 'local-only' };
+        });
+        return { ...latest, accounts };
+      },
+      clear() {
+        latest = null;
+        clearTimeout(timer);
+      },
+    };
+  }
+
   Object.assign(ui, {
     createLabApi,
+    createQuotaSnapshotState,
     el,
     svgIcon,
     btn,

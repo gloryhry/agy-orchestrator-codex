@@ -6,6 +6,32 @@ const http = require('node:http');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { generateResponses, requestFor } = require('../lab/responses.cjs');
 
+test('requests API Fast in Responses without changing headers or Standard', async context => {
+  const cases = [
+    [{ baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4' }, 'fast', 'priority'],
+    [{ baseUrl: 'https://proxy.example/v1', model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, 'fast', 'priority'],
+    [{ baseUrl: 'https://proxy.example/v1', model: 'gpt-6.2-sol', wireApi: 'responses' }, undefined, undefined],
+    [{ baseUrl: 'https://proxy.example/v1', model: 'glm-5.3', wireApi: 'responses' }, 'fast', undefined],
+  ];
+  const sent = [];
+  mockUpstream(context, (url, init) => {
+    sent.push([url, JSON.parse(init.body), init.headers]);
+    return Response.json({ status: 'completed', service_tier: 'fast', output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'OK' }] },
+    ] });
+  });
+  for (const [connection, serviceTier, expected] of cases) {
+    const outcome = await generateResponses({ connection, serviceTier, request: {}, onChunk() {} });
+    const [url, body, headers] = sent.at(-1);
+    assert.equal(url, `${connection.baseUrl}/responses`);
+    assert.equal(Object.hasOwn(body, 'service_tier'), expected !== undefined);
+    assert.equal(body.service_tier, expected);
+    assert.deepEqual(Object.keys(headers).sort(), ['accept', 'accept-encoding', 'content-length', 'content-type', 'user-agent']);
+    assert.equal(headers['user-agent'], 'agy-lab');
+    assert.equal(outcome.serviceTier, 'fast');
+  }
+});
+
 async function serverFor(handler, context) {
   const server = http.createServer(handler);
   await new Promise((resolve, reject) => {
@@ -143,6 +169,10 @@ function subscriptionSse(body, contentType = 'text/event-stream') {
   return new Response(body, { headers: { 'content-type': contentType } });
 }
 
+function subscriptionEvents(events) {
+  return subscriptionSse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+}
+
 function replyParts(chunks) {
   return chunks.flatMap(chunk => chunk.candidates?.[0].content.parts ?? []);
 }
@@ -151,7 +181,8 @@ test('finishes at the Responses terminal event and preserves split usage without
   const frames = [
     { type: 'response.in_progress', response: { usage: { input_tokens: 21117, output_tokens: 10,
       input_tokens_details: { cached_tokens: 11003, cache_write_tokens: 1000 } } } },
-    { type: 'response.completed', response: { status: 'completed', output: [],
+    { type: 'response.completed', response: { status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }],
       usage: { output_tokens: 1702, total_tokens: 22819, output_tokens_details: { reasoning_tokens: 1301 } } } },
   ];
   let closed = false;
@@ -175,13 +206,38 @@ test('finishes at the Responses terminal event and preserves split usage without
   });
   assert.equal(posts, 1);
   assert.equal(closed, true);
-  assert.equal(chunks[0].candidates[0].finishReason, 'STOP');
-  assert.deepEqual(chunks[1].usageMetadata, {
+  assert.deepEqual(replyParts(chunks), [{ text: 'Done' }]);
+  assert.equal(chunks[1].candidates[0].finishReason, 'STOP');
+  assert.deepEqual(chunks[2].usageMetadata, {
     promptTokenCount: 21117, cachedContentTokenCount: 11003, candidatesTokenCount: 401,
     thoughtsTokenCount: 1301, totalTokenCount: 22819,
   });
   assert.equal(reported.outputTokenCount, 1702);
   assert.equal(outcome.cacheWriteTokens, 1000);
+});
+
+test('rejects empty Responses JSON and reasoning-only SSE completions', async context => {
+  const terminal = { status: 'completed', output: [], usage: { input_tokens: 12, output_tokens: 5 } };
+  const replies = [
+    Response.json(terminal),
+    subscriptionEvents([
+      { type: 'response.reasoning_summary_text.delta', delta: 'internal reasoning' },
+      { type: 'response.output_text.delta', delta: ' \n' },
+      { type: 'response.output_text.done', text: ' \n' },
+      { type: 'response.completed', response: terminal },
+    ]),
+  ];
+  mockUpstream(context, () => replies.shift());
+  for (const parts of [[], [{ text: 'internal reasoning', thought: true }, { text: ' \n' }]]) {
+    const chunks = [];
+    let usage;
+    await assert.rejects(generateResponses({ connection: { model: 'fixture', authType: 'siwc' },
+      request: { contents: [] }, onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
+    }), { code: 'MODEL_OUTPUT_EMPTY', message: /no text or tool calls.*end=empty_output/ });
+    assert.deepEqual(replyParts(chunks), parts);
+    assert.equal(chunks.some(chunk => chunk.candidates?.[0].finishReason), false);
+    assert.equal(usage.outputTokenCount, 5);
+  }
 });
 
 test('keeps a resumed subscription prefix stable when the host reorders structured tool fields', async context => {
@@ -191,7 +247,9 @@ test('keeps a resumed subscription prefix stable when the host reorders structur
   mockUpstream(context, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const sequence = payloads.push(JSON.parse(options.body));
-    return Response.json({ status: 'completed', output: sequence === 1 ? [privateReasoning, providerCall] : [] });
+    const output = sequence === 1 ? [privateReasoning, providerCall]
+      : [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }];
+    return Response.json({ status: 'completed', output });
   });
   const connection = { model: 'gpt-6.2-sol', authType: 'siwc' };
   const tools = [{ functionDeclarations: [{ name: 'read_file' }] }];
@@ -267,11 +325,111 @@ test('uses the SSE event name when subscription data omits its type, with no rep
     type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
   })) };
   const body = 'data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"正在检查。"}\n\n' +
+    'data: {"type":"response.output_text.done","text":"正在检查。"}\n\n' +
     `event: response.completed\ndata: ${JSON.stringify({ response })}`;
   const send = mockSubscription(context, [subscriptionSse(body, 'application/json')], chunk => chunks.push(chunk));
   await send();
   assert.deepEqual(replyParts(chunks), [{ text: '正在检查。' }, { text: '已完成' }]);
   assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0].finishReason || []), ['STOP']);
+});
+
+test('uses the terminal text after whitespace-only deltas instead of older done text', async context => {
+  const chunks = [];
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: ' \n' },
+    { type: 'response.output_text.done', output_index: 0, content_index: 0, text: 'Older text' },
+    { type: 'response.output_text.done', output_index: 1, content_index: 0, text: 'Unconfirmed text' },
+    { type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [
+      { type: 'output_text', text: 'Terminal text' },
+    ] }] } },
+  ]);
+  const send = mockSubscription(context, [reply], chunk => chunks.push(chunk));
+  await send();
+  assert.deepEqual(replyParts(chunks), [{ text: ' \n' }, { text: 'Terminal text' }]);
+  assert.equal(chunks.at(-1).candidates[0].finishReason, 'STOP');
+});
+
+test('does not replay a blank delta as a separate terminal part', async context => {
+  const chunks = [];
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '\n' },
+    { type: 'response.output_text.delta', output_index: 0, content_index: 1, delta: 'Answer' },
+    { type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [
+      { type: 'output_text', text: '\n' }, { type: 'output_text', text: 'Answer' },
+    ] }] } },
+  ]);
+  await mockSubscription(context, [reply], chunk => chunks.push(chunk))();
+  assert.deepEqual(replyParts(chunks), [{ text: '\n' }, { text: 'Answer' }]);
+});
+
+for (const fromDone of [false, true]) {
+  test(`does not repeat a leading blank delta when restoring text from ${fromDone ? 'done' : 'the terminal snapshot'}`, async context => {
+    const chunks = [];
+    const message = { type: 'message', content: [{ type: 'output_text', text: '\nHello' }] };
+    const reply = subscriptionEvents([
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '\n' },
+      ...(fromDone ? [{ type: 'response.output_item.done', output_index: 0, item: message }] : []),
+      { type: 'response.completed', response: { status: 'completed', output: fromDone ? [] : [message] } },
+    ]);
+    await mockSubscription(context, [reply], chunk => chunks.push(chunk))();
+    assert.deepEqual(replyParts(chunks), [{ text: '\n' }, { text: 'Hello' }]);
+  });
+}
+
+test('recovers distinct unindexed messages alongside indexed parts without repeating the same item', async context => {
+  const chunks = [];
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.done', output_index: 0, content_index: 0, text: 'Indexed' },
+    { type: 'response.output_text.done', item_id: 'm1', text: 'First' },
+    { type: 'response.output_item.done', item: { id: 'm1', type: 'message', content: [{ type: 'output_text', text: 'First' }] } },
+    { type: 'response.output_text.done', item_id: 'm2', content_index: 0, text: 'Second' },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ]);
+  await mockSubscription(context, [reply], chunk => chunks.push(chunk))();
+  assert.deepEqual(replyParts(chunks), [{ text: 'Indexed' }, { text: 'First' }, { text: 'Second' }]);
+});
+
+test('recovers missing or blank terminal text and refusals from completed parts once', async context => {
+  const chunks = [];
+  const outputText = { type: 'output_text', text: 'Text from done' };
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.done', output_index: 0, content_index: 0, text: outputText.text },
+    { type: 'response.output_text.done', text: outputText.text },
+    { type: 'response.content_part.done', output_index: 0, content_index: 0, part: outputText },
+    { type: 'response.output_item.done', output_index: 1,
+      item: { type: 'message', content: [{ type: 'output_text', text: 'Text from item' }] } },
+    { type: 'response.content_part.done', output_index: 0, content_index: 1,
+      part: { type: 'output_text', text: 'Text from part' } },
+    { type: 'response.refusal.done', refusal: 'Refusal from done' },
+    { type: 'response.completed', response: { status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '\n ' }] }] } },
+  ]);
+  const send = mockSubscription(context, [reply], chunk => chunks.push(chunk));
+  await send();
+  assert.deepEqual(replyParts(chunks), [
+    { text: 'Text from done' }, { text: 'Text from part' }, { text: 'Text from item' }, { text: 'Refusal from done' },
+  ]);
+  assert.equal(chunks.at(-1).candidates[0].finishReason, 'STOP');
+});
+
+test('does not replay done text after failed or incomplete terminal events', async context => {
+  const chunks = [];
+  const done = { type: 'response.output_text.done', text: 'private-done-text' };
+  const failure = { type: 'response.failed', response: { status: 'failed', error: { code: 'model_not_found' } } };
+  const replies = [subscriptionEvents([done, failure]), ...['content_filter', 'max_output_tokens'].map(reason =>
+    subscriptionEvents([done, { type: 'response.incomplete', response: { status: 'incomplete',
+      incomplete_details: { reason }, output: [] } }]))];
+  const send = mockSubscription(context, replies, chunk => chunks.push(chunk));
+  await assert.rejects(send(), error => {
+    assert.match(error.message, /code=model_not_found/);
+    assert.doesNotMatch(error.message, /private-done-text|no text or tool calls/);
+    return true;
+  });
+  assert.deepEqual(chunks, []);
+  await send();
+  await send();
+  assert.deepEqual(replyParts(chunks), []);
+  assert.deepEqual(chunks.map(chunk => chunk.candidates[0].finishReason), ['SAFETY', 'MAX_TOKENS']);
 });
 
 test('preserves explicit subscription failures in JSON and SSE with HTTP 200', async context => {
@@ -331,47 +489,67 @@ test('does not execute a tool call from a token-limited incomplete response', as
   assert.equal(chunks[0].candidates[0].finishReason, 'MAX_TOKENS');
 });
 
-test('sends compatible providers plain Responses requests and skips what cannot be replayed', async context => {
+function providerMessage(text, id) {
+  return { id, type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text }] };
+}
+
+function providerReadCall(number, args) {
+  return { id: `fc_${number}`, type: 'function_call', call_id: `call_${number}`, name: 'read_file', arguments: args };
+}
+
+function readResult(text) {
+  return { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: text } }] };
+}
+
+function providerResult(number, output) {
+  return { type: 'function_call_output', call_id: `call_${number}`, output };
+}
+
+test('replays compatible Responses history when the host omits or rewrites commentary', async context => {
   const received = [];
-  const baseUrl = await serverFor(async (request, response) => {
-    const body = [];
-    for await (const chunk of request) body.push(chunk);
-    received.push(JSON.parse(Buffer.concat(body).toString()));
-    sendEvents(response, [
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{ "path": "b.txt" }');
+  const replies = [[
+    { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: '想一想' }] },
+    { id: 'ws_1', type: 'web_search_call', status: 'completed' },
+    providerMessage('先读文件。', 'msg_1'), first,
+  ], [providerMessage('再读一个。', 'msg_2'), second], [providerMessage('完成。', 'msg_3')]];
+  mockUpstream(context, (url, options) => {
+    assert.equal(url, 'https://compatible.example/v1/responses');
+    received.push(JSON.parse(options.body));
+    const response = { status: 'completed', output: replies.shift() };
+    if (received.length !== 1) return Response.json(response);
+    return subscriptionSse([
       { type: 'response.reasoning_text.delta', delta: '想一想' },
-      { type: 'response.completed', response: { status: 'completed', output: [
-        { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: '想一想' }] },
-        { id: 'ws_1', type: 'web_search_call', status: 'completed' },
-        { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"a.txt"}' },
-      ] } },
-    ]);
-  }, context);
-  const connection = { baseUrl, model: 'glm-5.3', apiKey: 'provider-key', wireApi: 'responses' };
-  const request = {
-    contents: [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }],
-    tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
+      { type: 'response.completed', response },
+    ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  });
+  const connection = { baseUrl: 'https://compatible.example/v1', model: 'glm-5.3', wireApi: 'responses' };
+  const contents = [{ role: 'user', parts: [{ text: 'Read the files.' }] }];
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const send = async () => {
+    const chunks = [];
+    await generateResponses({ connection, request: { contents, tools }, serviceTier: 'fast', cache: { key: 'agy-lab-test' },
+      onChunk: chunk => chunks.push(chunk) });
+    return replyParts(chunks);
   };
-  const chunks = [];
-  await generateResponses({ connection, request, serviceTier: 'fast', cache: { key: 'agy-lab-test' },
-    onChunk: chunk => chunks.push(chunk) });
+  const [thought, , firstPart] = await send();
   assert.equal(received[0].include, undefined);
   assert.equal(received[0].prompt_cache_key, undefined);
   assert.equal(received[0].service_tier, undefined);
   assert.equal(received[0].store, false);
-  assert.deepEqual(chunks[0].candidates[0].content.parts[0], { text: '想一想', thought: true });
-  const call = chunks[1].candidates[0].content.parts[0];
-  assert.deepEqual(call.functionCall, { id: 'call_1', name: 'read_file', args: { path: 'a.txt' } });
+  assert.deepEqual(thought, { text: '想一想', thought: true });
+  assert.deepEqual(firstPart.functionCall, { id: 'call_1', name: 'read_file', args: { path: 'a.txt' } });
+  delete firstPart.functionCall.id;
+  contents.push({ role: 'model', parts: [firstPart] }, readResult('file A'));
+  const [, secondPart] = await send();
+  delete secondPart.functionCall.id;
+  contents.push({ role: 'model', parts: [{ text: '宿主保留的说明。' }, secondPart] }, readResult('file B'));
+  await send();
 
-  delete call.functionCall.id;
-  await generateResponses({
-    connection, onChunk: () => {},
-    request: { ...request, contents: [...request.contents, { role: 'model', parts: [call] }, { role: 'user', parts: [{
-      functionResponse: { name: 'read_file', response: { content: 'text' } },
-    }] }] },
-  });
-  assert.deepEqual(received[1].input.slice(-2), [
-    { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"a.txt"}' },
-    { type: 'function_call_output', call_id: 'call_1', output: '{"content":"text"}' },
+  assert.deepEqual(received[1].input, [{ role: 'user', content: 'Read the files.' }, first, providerResult(1, 'file A')]);
+  assert.deepEqual(received[2].input, [
+    ...received[1].input, { role: 'assistant', content: '宿主保留的说明。' }, second, providerResult(2, 'file B'),
   ]);
 });
 
@@ -435,7 +613,7 @@ for (const [name, fields] of [
     const baseUrl = await serverFor((request, response) => {
       request.resume();
       sendEvents(response, [{ type: 'response.completed', response: {
-        status: 'completed', output: [], usage: { input_tokens: 30, output_tokens: 2, total_tokens: 32, ...fields },
+        status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }], usage: { input_tokens: 30, output_tokens: 2, total_tokens: 32, ...fields },
       } }]);
     }, context);
     const chunks = [];
@@ -448,20 +626,129 @@ for (const [name, fields] of [
   });
 }
 
-test('replays a reply that continued after a rejected tool call and reached the host as one message', () => {
-  const call = { type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{}' };
-  const prefix = [{ type: 'reasoning', encrypted_content: 'state' },
-    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Reading instead.' }] }];
+function signedReadCall(call, prefix) {
   const thoughtSignature = Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64');
-  const history = text => ({ contents: [
-    { role: 'user', parts: [{ text: 'Go.' }] },
-    { role: 'model', parts: [...text.map(part => ({ text: part })), { functionCall: { id: 'call_1', name: 'read_file', args: {} }, thoughtSignature }] },
-    { role: 'user', parts: [{ functionResponse: { id: 'call_1', name: 'read_file', response: {} } }] },
-  ] });
-  const connection = { model: 'gpt-6.2-sol', authType: 'siwc' };
-  assert.deepEqual(requestFor(connection, history(['I will edit. ', 'Reading instead.']), 'low').input, [
-    { role: 'user', content: 'Go.' }, { role: 'assistant', content: 'I will edit. ' },
-    ...prefix, call, { type: 'function_call_output', call_id: 'call_1', output: '{}' },
+  return { functionCall: { name: call.name, args: JSON.parse(call.arguments) }, thoughtSignature };
+}
+
+function subscriptionInput(contents) {
+  return requestFor({ model: 'gpt-6.2-sol', authType: 'siwc' }, { contents }, 'low').input;
+}
+
+test('replays a reply that continued after a rejected tool call and preserves host text on mismatch', () => {
+  const call = providerReadCall(1, '{}');
+  const reasoning = { type: 'reasoning', encrypted_content: 'state' };
+  const commentary = providerMessage('Reading instead.', 'msg_1');
+  const signed = signedReadCall(call, [reasoning, commentary]);
+  const user = { role: 'user', content: 'Go.' };
+  const input = (...text) => subscriptionInput([
+    { role: 'user', parts: [{ text: user.content }] },
+    { role: 'model', parts: [...text.map(part => ({ text: part })), signed] }, readResult('{}'),
   ]);
-  assert.throws(() => requestFor(connection, history(['Something else.']), 'low'), /Cannot replay/);
+  assert.deepEqual(input('I will edit. ', 'Reading instead.'), [
+    user, { role: 'assistant', content: 'I will edit. ' }, reasoning, commentary, call, providerResult(1, '{}'),
+  ]);
+  assert.deepEqual(input('Something else.'), [
+    user, { role: 'assistant', content: 'Something else.' }, reasoning, call, providerResult(1, '{}'),
+  ]);
+});
+
+test('matches normalized commentary across provider fragments and host message boundaries', () => {
+  const call = providerReadCall(1, '{}');
+  const prefix = [{ type: 'reasoning', encrypted_content: 'state' },
+    providerMessage('先读\n', 'msg_1'), providerMessage('再检查。', 'msg_2')];
+  const earlier = '之前的说明。\r\n';
+  for (const texts of [[`${earlier}先读\r\n再检查。 \t\r\n`], [`${earlier}先读\r`, '\n再', '检查。 \t\r\n']]) {
+    const host = texts.map(text => ({ role: 'model', parts: [{ text }] }));
+    host.at(-1).parts.push(signedReadCall(call, prefix));
+    assert.deepEqual(subscriptionInput([...host, readResult('{}')]), [
+      { role: 'assistant', content: earlier }, ...prefix, call, providerResult(1, '{}'),
+    ]);
+  }
+});
+
+test('preserves each signed call and result when the host merges calls and omits commentary', () => {
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{"path":"b.txt"}');
+  const reasoning = { type: 'reasoning', encrypted_content: 'first state' };
+  const nextReasoning = { type: 'reasoning', encrypted_content: 'second state' };
+  const hostText = '宿主保留的说明。';
+  const parts = [{ text: hostText },
+    signedReadCall(first, [reasoning, providerMessage('Read A.', 'msg_1')]),
+    signedReadCall(second, [nextReasoning, providerMessage('Read B.', 'msg_2')])];
+  assert.deepEqual(subscriptionInput([{ role: 'model', parts }, readResult('file A'), readResult('file B')]), [
+    { role: 'assistant', content: hostText }, reasoning, first, nextReasoning, second,
+    providerResult(1, 'file A'), providerResult(2, 'file B'),
+  ]);
+});
+
+test('attaches response modelVersion and responseId across Responses SSE and JSON replies', async context => {
+  let step = 0;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    step++;
+    if (step === 1) {
+      sendEvents(response, [
+        { type: 'response.created', response: { id: 'resp_001', model: 'gpt-5.4' } },
+        { type: 'response.output_text.delta', id: 'delta_not_response', item_id: 'msg_1', delta: 'hello' },
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_001',
+            model: 'gpt-5.4-2026-03-05',
+            status: 'completed',
+            output: [],
+            usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 },
+          },
+        },
+      ]);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({
+      id: step === 2 ? 'resp_json_2' : '',
+      model: step === 2 ? 'gpt-6.2-sol' : undefined,
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      usage: { input_tokens: 5, output_tokens: 1, total_tokens: 6 },
+    }));
+  }, context);
+
+  const sseChunks = [];
+  await generateResponses({
+    connection: { baseUrl, model: 'gpt-5.4' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => sseChunks.push(chunk),
+  });
+  assert.equal(sseChunks.length, 3);
+  assert.equal(sseChunks[0].modelVersion, 'gpt-5.4');
+  assert.equal(sseChunks[0].responseId, 'resp_001');
+  assert.equal(sseChunks[1].modelVersion, 'gpt-5.4-2026-03-05');
+  assert.equal(sseChunks[1].responseId, 'resp_001');
+  assert.equal(sseChunks[2].modelVersion, 'gpt-5.4-2026-03-05');
+  assert.equal(sseChunks[2].responseId, 'resp_001');
+
+  const jsonChunks = [];
+  await generateResponses({
+    connection: { baseUrl, model: 'gpt-6.2-sol' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => jsonChunks.push(chunk),
+  });
+  assert.equal(jsonChunks.length, 3);
+  for (const chunk of jsonChunks) {
+    assert.equal(chunk.modelVersion, 'gpt-6.2-sol');
+    assert.equal(chunk.responseId, 'resp_json_2');
+  }
+
+  const fallbackChunks = [];
+  await generateResponses({
+    connection: { baseUrl, model: 'fallback-model' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => fallbackChunks.push(chunk),
+  });
+  assert.equal(fallbackChunks.length, 3);
+  for (const chunk of fallbackChunks) {
+    assert.equal(chunk.modelVersion, 'fallback-model');
+    assert.equal(Object.hasOwn(chunk, 'responseId'), false);
+  }
 });

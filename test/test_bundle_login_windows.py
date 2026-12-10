@@ -211,7 +211,7 @@ class WindowsPEPatchTest(unittest.TestCase):
                     self.assertEqual(immediate, 7)
 
     def test_cli_layouts_cover_context_and_storage_names(self):
-        self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), {"1.5.16", "1.5.25", "1.5.26"})
+        self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), {"1.5.16", "1.5.25", "1.5.26", "1.5.27"})
         self.assertEqual(set(WINDOWS_CLI_CAP_PATCHES), set(WINDOWS_CLI_LAYOUTS))
 
     def test_modern_desktop_and_cli_layouts_isolate_unified_storage(self):
@@ -220,16 +220,21 @@ class WindowsPEPatchTest(unittest.TestCase):
             "codeassistclient.DefaultUnifiedSessionFlagPath",
             "codeassistclient.DefaultTokenFilePath",
         }
-        for version, layout in (
-            ("2.39.0", WINDOWS_X64_LAYOUTS["2.39.0"]),
-            ("1.5.25", WINDOWS_CLI_LAYOUTS["1.5.25"]),
-            ("1.5.26", WINDOWS_CLI_LAYOUTS["1.5.26"]),
+        for version, layout, expected_unified in (
+            ("2.39.0", WINDOWS_X64_LAYOUTS["2.39.0"], {"authclient.NewAuthClient"}),
+            ("1.5.25", WINDOWS_CLI_LAYOUTS["1.5.25"], {"authclient.NewAuthClient"}),
+            ("1.5.26", WINDOWS_CLI_LAYOUTS["1.5.26"], {"authclient.NewAuthClient"}),
+            ("1.5.27", WINDOWS_CLI_LAYOUTS["1.5.27"], {
+                "authclient.NewAuthClient",
+                "cli/backend/auth.newSlottedCompositeTokenStorage",
+            }),
         ):
             with self.subTest(version=version):
                 self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
                 self.assertEqual({patch.literal for patch in layout.loads}, {"account", "fallback", "plugin", "unified"})
-                unified, = (patch for patch in layout.loads if patch.literal == "unified")
-                self.assertTrue(unified.function.startswith("authclient.NewAuthClient"))
+                unified = [patch for patch in layout.loads if patch.literal == "unified"]
+                self.assertEqual(len(unified), len(expected_unified))
+                self.assertEqual({patch.function.split(" ", 1)[0] for patch in unified}, expected_unified)
                 self.assertEqual({patch.function for patch in layout.loads if patch.literal == "fallback"}, fallback_paths)
                 self.assertEqual({patch.function for patch in layout.length_loads}, fallback_paths)
 

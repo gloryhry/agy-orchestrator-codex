@@ -60,6 +60,53 @@ function computeModelIdentity(raw) {
   for(const r of selected){`,
       'dashboard.mjs summarizeRequests unstarted external bucket span',
     );
+    src = replaceOnce(
+      src,
+      `  const respCanon = canonicalModelToken(rawResponse);
+  const idCanon = canonicalModelToken(id);
+  const bases = new Set([idCanon]);`,
+      `  const respCanon = canonicalModelToken(rawResponse);
+  const idCanon = canonicalModelToken(id);
+  const bases = new Set([idCanon]);
+  const respCandidates = [respCanon];
+  if (id.includes('·')) {
+    const extHead = id.split('·')[0].trim();
+    if (extHead) {
+      bases.add(canonicalModelToken(extHead));
+      const extLeaf = extHead.split('/').pop()?.trim();
+      if (extLeaf) bases.add(canonicalModelToken(extLeaf));
+    }
+    const respLeaf = respCanon.includes('/') ? respCanon.split('/').pop()?.trim() : '';
+    if (respLeaf && respLeaf !== respCanon) respCandidates.push(respLeaf);
+  }`,
+      'dashboard.mjs classifyModelRouting external models',
+    );
+    src = replaceOnce(
+      src,
+      `  if (exact.has(respCanon)) {
+    return { kind: 'matched', expectedId: id, responseModel: rawResponse, badge: '', suffix: '' };
+  }
+  const sortedBases = [...bases].sort((a, b) => b.length - a.length);
+  for (const base of sortedBases) {
+    if (respCanon.startsWith(\`\${base}-\`)) {
+      const suffix = respCanon.slice(base.length + 1);
+      return { kind: 'variant', expectedId: id, responseModel: rawResponse, badge: formatVariantBadge(suffix), suffix };
+    }
+  }`,
+      `  if (respCandidates.some(candidate => exact.has(candidate))) {
+    return { kind: 'matched', expectedId: id, responseModel: rawResponse, badge: '', suffix: '' };
+  }
+  const sortedBases = [...bases].sort((a, b) => b.length - a.length);
+  for (const candidate of respCandidates) {
+    for (const base of sortedBases) {
+      if (candidate.startsWith(\`\${base}-\`)) {
+        const suffix = candidate.slice(base.length + 1);
+        return { kind: 'variant', expectedId: id, responseModel: rawResponse, badge: formatVariantBadge(suffix), suffix };
+      }
+    }
+  }`,
+      'dashboard.mjs classifyModelRouting external candidates',
+    );
     return replaceOnce(
       src,
       'const index=Math.min(31,Math.max(0,Math.floor((r.timestampMs-range.start)/width*32)));',

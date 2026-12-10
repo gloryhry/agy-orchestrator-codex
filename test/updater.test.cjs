@@ -26,6 +26,27 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
+test('macOS updater finds standalone Python outside its inherited PATH', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const home = makeTempDir(t, 'agy updater home ');
+  const inheritedBin = path.join(home, 'finder-bin');
+  fs.mkdirSync(inheritedBin);
+  fs.writeFileSync(path.join(inheritedBin, 'python3'), '#!/bin/sh\nprintf "False\\n"\n', { mode: 0o755 });
+  const python = path.join(home, 'Library/Frameworks/Python.framework/Versions/Current/bin/python3');
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  fs.writeFileSync(python, '#!/bin/sh\nprintf "True\\n"\n', { mode: 0o755 });
+  t.mock.method(os, 'homedir', () => home);
+  const savedPath = process.env.PATH;
+  process.env.PATH = inheritedBin;
+  t.after(() => {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+  });
+
+  assert.deepEqual(await sourceMod.ensurePython({ platform: 'darwin' }), { command: python, args: [] });
+});
+
 function createMinimalAsar(json, internalPath = 'package.json') {
   const payload = Buffer.from(JSON.stringify(json), 'utf8');
   let entry = { size: payload.length, offset: '0' };
@@ -310,6 +331,19 @@ test('updater-source parses ASAR version, official app bundle, and detects trans
     appPath: '/private/var/folders/xx/AppTranslocation/1234/d/Antigravity Lab.app/Contents/Resources/app.asar',
   });
   assert.equal(translocated.translocated, true);
+});
+
+test('locates unified and legacy macOS installations but rejects other bundles', t => {
+  const dir = makeTempDir(t);
+  for (const [layout, executable] of [['unified', 'Antigravity Lab'], ['legacy', 'AGYLabLauncher'], ['unrecognized', 'Electron']]) {
+    const app = path.join(dir, layout, 'Antigravity Lab.app');
+    const executables = path.join(app, 'Contents', 'MacOS');
+    fs.mkdirSync(executables, { recursive: true });
+    fs.writeFileSync(path.join(executables, executable), 'fixture');
+    const appPath = path.join(app, 'Contents', 'Resources', 'app.asar');
+    assert.deepEqual(sourceMod.detectTargetPath({ platform: 'darwin', appPath }),
+      layout === 'unrecognized' ? null : { path: app, translocated: false, relaunch: app });
+  }
 });
 
 test('desktop updater state machine drives native states from check through download, build, and swap', async t => {

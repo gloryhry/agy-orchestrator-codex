@@ -4,11 +4,11 @@
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { discoverModels } = require('./model-discovery.cjs');
-const { CHATGPT, parseRows, readRows, setCliSpeedMode, writeRows } = require('./cli-config.cjs');
+const { CHATGPT, parseRows, readRows, setCliSpeedMode, speedRestriction, writeRows } = require('./cli-config.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 const { MODEL_PREFIX, resolveVariant } = require('./native-models.cjs');
 const { probeChat } = require('./chat-probe.cjs');
-const { SUBSCRIPTION_SPEEDS, subscriptionSpeed } = require('./subscription-speed.cjs');
+const { SUBSCRIPTION_SPEEDS, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const USAGE = 'agy-lab discover <连接 ID | chatgpt> [--add <模型>...]';
 const SPEED_COMMANDS = new Map([['fast', 'fast'], ['ultra-fast', 'ultrafast']]);
@@ -46,6 +46,9 @@ function applyReport(raw, reported, previous = raw) {
   }
   if (raw.contextTokens === undefined && previous.contextTokens === undefined && reported.contextTokens) {
     raw.contextTokens = reported.contextTokens;
+  }
+  if (raw.supportsImages === undefined && typeof reported.supportsImages === 'boolean') {
+    raw.supportsImages = reported.supportsImages;
   }
 }
 
@@ -181,7 +184,8 @@ async function runSpeedCommand([command, target, action, ...extra], directory, c
   if (!speed) return false;
   const { id: serviceTier, field, label } = speed;
   if (!target || extra.length || (action !== undefined && !['on', 'off', 'test'].includes(action))) {
-    throw new Error(`用法：agy-lab ${command} <模型 ID> [on|off|test]。test 会发起一次 ${label} 请求，消耗订阅额度。`);
+    const cost = command === 'fast' ? '可能产生 API 费用或消耗订阅额度' : '消耗订阅额度';
+    throw new Error(`用法：agy-lab ${command} <模型 ID> [on|off|test]。test 会发起一次 ${label} 请求，${cost}。`);
   }
   const rows = connections.listConnections();
   const modelId = target.startsWith(MODEL_PREFIX) ? target : MODEL_PREFIX + target;
@@ -189,7 +193,7 @@ async function runSpeedCommand([command, target, action, ...extra], directory, c
   const id = variant?.connectionId ?? modelId.slice(MODEL_PREFIX.length);
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('找不到模型连接。请运行 agy-lab models 查看模型 ID。');
-  if (row.authType !== 'siwc') throw new Error(`${label} 模式仅适用于 ChatGPT 订阅连接。`);
+  if (!supportsSpeed(row, field)) throw new Error(`${label} 模式${speedRestriction(field)}`);
   if (action === 'test') {
     const signal = AbortSignal.timeout(60000);
     const connection = await connections.getConnection(id, signal);
@@ -199,7 +203,8 @@ async function runSpeedCommand([command, target, action, ...extra], directory, c
   } else {
     const enabled = action === 'on';
     await setCliSpeedMode(directory, id, field, enabled);
-    const warning = enabled ? `；选用 ${label} 版会消耗更多订阅额度` : '';
+    const cost = row.authType === 'siwc' ? '会消耗更多订阅额度' : '可能产生更高的 API 费用';
+    const warning = enabled ? `；选用 ${label} 版${cost}` : '';
     print(`${row.model}：新启动的 CLI 会话将${speedStatus(row, speed, enabled)}${warning}。`);
   }
   return true;

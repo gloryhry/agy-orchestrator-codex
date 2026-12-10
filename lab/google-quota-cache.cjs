@@ -46,18 +46,20 @@ function projectGroups(groups, syncedAtMs, nowMs, isCurrent) {
     buckets: (Array.isArray(group.buckets) ? group.buckets : []).map(bucket => {
       const hasReset = Number.isFinite(bucket.resetTimeMs) && bucket.resetTimeMs > 0;
       const snapshotAfterReset = Number.isFinite(syncedAtMs) && hasReset && syncedAtMs >= bucket.resetTimeMs;
-      const isReset = Boolean(!isCurrent && hasReset && !snapshotAfterReset && nowMs >= bucket.resetTimeMs
+      const resetPassed = Boolean(hasReset && !snapshotAfterReset && nowMs >= bucket.resetTimeMs
         && bucket.remainingFraction != null && bucket.remainingFraction < 1);
+      const isReset = !isCurrent && resetPassed;
       return {
         ...bucket,
         effectiveFraction: isReset ? 1 : bucket.remainingFraction,
         isReset,
+        resetPassed,
       };
     }),
   }));
 }
 
-function createGoogleQuotaCache({ file, now = Date.now } = {}) {
+function createGoogleQuotaCache({ file, legacySnapshotsFile, now = Date.now } = {}) {
   function emptyState() {
     return { version: 1, accounts: {} };
   }
@@ -73,16 +75,49 @@ function createGoogleQuotaCache({ file, now = Date.now } = {}) {
     }
   }
 
-  function writeState(state) {
-    if (!file) return;
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const temp = `${file}.${crypto.randomUUID()}.tmp`;
+  function writeJson(target, value) {
+    if (!target) return;
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    const temp = `${target}.${crypto.randomUUID()}.tmp`;
     try {
-      fs.writeFileSync(temp, JSON.stringify(state) + '\n', { flag: 'wx', mode: 0o600 });
-      fs.renameSync(temp, file);
+      fs.writeFileSync(temp, JSON.stringify(value) + '\n', { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temp, target);
     } finally {
       fs.rmSync(temp, { force: true });
     }
+  }
+
+  const writeState = state => writeJson(file, state);
+
+  function readLegacyFile() {
+    if (!legacySnapshotsFile) return {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(legacySnapshotsFile, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (error) {
+      if (error.code === 'ENOENT' || error instanceof SyntaxError) return {};
+      throw error;
+    }
+  }
+
+  function readLegacySnapshots() {
+    const snapshots = new Map();
+    for (const [rawKey, snapshot] of Object.entries(readLegacyFile())) {
+      const key = normalizeEmail(snapshot?.email || rawKey);
+      const observedAt = snapshot?.observedAt;
+      if (!key || !Number.isFinite(observedAt) || observedAt <= (snapshots.get(key)?.observedAt ?? 0)) continue;
+      const groups = normalizeGroups(snapshot.groups);
+      if (groups.length) snapshots.set(key, { observedAt, groups });
+    }
+    return snapshots;
+  }
+
+  function removeLegacySnapshot(key) {
+    const snapshots = readLegacyFile();
+    const keys = Object.keys(snapshots).filter(rawKey => normalizeEmail(snapshots[rawKey]?.email || rawKey) === key);
+    if (!keys.length) return;
+    for (const rawKey of keys) delete snapshots[rawKey];
+    writeJson(legacySnapshotsFile, snapshots);
   }
 
   function recordSnapshot({ email, planName = '', groups, syncedAtMs = now() } = {}) {
@@ -90,11 +125,14 @@ function createGoogleQuotaCache({ file, now = Date.now } = {}) {
     const normalized = normalizeGroups(groups);
     if (!key || !normalized.length) return null;
     const state = readState();
+    const previous = state.accounts[key];
+    const timestamp = Number.isFinite(syncedAtMs) ? Math.floor(syncedAtMs) : now();
+    if (previous && timestamp < previous.syncedAtMs) return previous;
     const record = {
       email: String(email).trim(),
-      planName: typeof planName === 'string' ? planName.trim().slice(0, 80) : '',
+      planName: (typeof planName === 'string' && planName.trim().slice(0, 80)) || previous?.planName || '',
       groups: normalized,
-      syncedAtMs: Number.isFinite(syncedAtMs) ? Math.floor(syncedAtMs) : now(),
+      syncedAtMs: timestamp,
     };
     state.accounts[key] = record;
     writeState(state);
@@ -105,16 +143,27 @@ function createGoogleQuotaCache({ file, now = Date.now } = {}) {
     const key = normalizeEmail(email);
     if (!key) return;
     const state = readState();
-    if (!Object.hasOwn(state.accounts, key)) return;
-    delete state.accounts[key];
-    writeState(state);
+    if (Object.hasOwn(state.accounts, key)) {
+      delete state.accounts[key];
+      writeState(state);
+    }
+    removeLegacySnapshot(key);
   }
 
   function mergeAccounts(savedAccounts = [], nowMs = now()) {
     const state = readState();
+    let legacy;
+    try { legacy = readLegacySnapshots(); } catch { legacy = new Map(); }
+    let adoptedLegacy = false;
     const rows = (Array.isArray(savedAccounts) ? savedAccounts : []).map(item => {
       const key = normalizeEmail(item?.email);
-      const cached = key ? state.accounts[key] : null;
+      let cached = key ? state.accounts[key] : null;
+      const snapshot = legacy.get(key);
+      if (snapshot && snapshot.observedAt > (cached?.syncedAtMs ?? 0)) {
+        cached = { email: item.email, planName: cached?.planName || '', groups: snapshot.groups, syncedAtMs: snapshot.observedAt };
+        state.accounts[key] = cached;
+        adoptedLegacy = true;
+      }
       const current = Boolean(item?.current);
       return {
         email: item.email,
@@ -127,6 +176,9 @@ function createGoogleQuotaCache({ file, now = Date.now } = {}) {
         groups: cached ? projectGroups(cached.groups, cached.syncedAtMs, nowMs, current) : [],
       };
     });
+    if (adoptedLegacy) {
+      try { writeState(state); } catch { /* The legacy file still supplies the snapshot if migration cannot persist. */ }
+    }
     rows.sort((a, b) => Number(b.current) - Number(a.current));
     return rows;
   }

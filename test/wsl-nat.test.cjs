@@ -71,7 +71,7 @@ async function connectStatus(url) {
   return response.statusCode;
 }
 
-async function start(context, proxyEndpoint, hostBridgeUrl, { desktop = false } = {}) {
+async function start(context, proxyEndpoint, hostBridgeUrl, { desktop = false, maxRequestBody } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-wsl-nat-'));
   const wslExe = path.join(directory, 'wsl.exe');
   const distro = 'Fixture Ubuntu';
@@ -105,7 +105,7 @@ exec "$@"
     session = await prepareServer(distro, proxyEndpoint, 'https://fixture.invalid', { hostBridgeUrl });
     assert.equal(session.geminiDir, `${home}/.agy-lab/gemini`);
   } else {
-    session = await startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl });
+    session = await startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl, maxRequestBody });
   }
   assert.match(session.cloudEndpoint, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(session.proxyEnv, undefined);
@@ -248,6 +248,38 @@ test('WSL NAT rejects unauthenticated and unrelated requests before they reach e
   }
   assert.ok(await connectStatus(session.cloudEndpoint) >= 400);
   assert.equal(reachedWindows, 0);
+});
+
+test('WSL NAT forwards uploads at the size limit and rejects larger uploads before Windows', posixOnly, async context => {
+  const maxRequestBody = 48 * 1024;
+  const parts = [Buffer.alloc(40 * 1024, 0xa5), Buffer.alloc(8 * 1024, 0x51)];
+  const observed = [];
+  const endpoint = await listen(context, async (request, response) => {
+    const call = { path: request.url };
+    observed.push(call);
+    call.body = await readBody(request);
+    response.writeHead(204).end();
+  });
+  const session = await start(context, endpoint, undefined, { maxRequestBody });
+  const chunked = { 'Transfer-Encoding': 'chunked' };
+  const cases = [
+    ['fixed',
+      { headers: { 'Content-Length': maxRequestBody }, body: parts },
+      { headers: { 'Content-Length': maxRequestBody + 1, Expect: '100-continue' } }],
+    ['chunked',
+      { headers: chunked, body: parts },
+      { headers: chunked, body: [...parts, Buffer.from('!')] }],
+  ];
+  const expected = [];
+  for (const [framing, accepted, rejected] of cases) {
+    const request = (suffix, options) => fetchBody(session.cloudEndpoint, {
+      method: 'POST', path: `${MODEL_PATH}&upload=${framing}-${suffix}`, ...options,
+    });
+    assert.equal((await request('over', rejected)).status, 413, `${framing}: one byte over`);
+    assert.equal((await request('at', accepted)).status, 204, `${framing}: exactly at the limit`);
+    expected.push({ path: `${MODEL_PATH}&upload=${framing}-at`, body: Buffer.concat(parts) });
+  }
+  assert.deepEqual(observed, expected);
 });
 
 test('WSL NAT releases pending upstream requests on client cancellation and session close', posixOnly, async context => {

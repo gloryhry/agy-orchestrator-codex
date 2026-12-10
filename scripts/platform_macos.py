@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build AGY Lab using the unmodified Electron development distribution."""
+"""Build AGY Lab as a standalone app from the verified Electron distribution."""
 
 import argparse
 import json
@@ -10,9 +10,9 @@ from pathlib import Path
 
 from bundle_base import (
     BUNDLE_ID, DEFAULT_CHECKSUMS, DISPLAY_NAME, OFFICIAL_REQUIREMENT, PROJECT_ROOT,
-    assert_ui_exclusive, bundle_chinese, bundle_context_speed, bundle_powertools, find_asar, install_lab, run,
-    patch_preload_powertools, write_build_info,
-    replace_once, sign_item, update_file, verified_electron_archive,
+    assert_ui_exclusive, bundle_chinese, bundle_context_speed, bundle_powertools, find_asar, install_lab,
+    patch_preload_powertools, run, sign_item,
+    verified_electron_archive, write_build_info,
 )
 from bundle_context import patch_context_cap
 from bundle_linux_server import bundle_linux_server
@@ -23,81 +23,67 @@ from renderer_patch import patch_renderer
 
 DEFAULT_SOURCE = Path("/Applications/Antigravity.app")
 DEFAULT_OUTPUT = PROJECT_ROOT / "dist" / f"{DISPLAY_NAME}.app"
-RESOURCES_EXPRESSION = 'require("path").dirname(require("electron").app.getAppPath())'
-PACKAGED_FILES = [
-    "cablev2.js", "computer/index.js", "computer/permissionsIpc.js", "debugConsole.js",
-    "keybindings.js", "languageServer.js", "main.js", "paths.js", "updater.js", "utils.js",
-]
+HELPER_VARIANTS = (
+    ("", ""),
+    (" (GPU)", ".gpu"),
+    (" (Plugin)", ".plugin"),
+    (" (Renderer)", ".renderer"),
+)
 
 
-def patch_development_runtime(app_root):
-    dist = app_root / "dist"
-    for name in PACKAGED_FILES:
-        path = dist / name
-
-        def transform(source):
-            return (
-                source.replace("electron_1.app?.isPackaged", "true")
-                .replace("electron_1.app.isPackaged", "true")
-                .replace("process.resourcesPath", RESOURCES_EXPRESSION)
-            )
-
-        update_file(path, transform)
-    main = dist / "main.js"
-
-    def own_protocol(source):
-        return replace_once(
-            source,
-            """if (!electron_1.app.isDefaultProtocolClient(PROTOCOL, ...protocolClientArgs)) {
-    electron_1.app.setAsDefaultProtocolClient(PROTOCOL, ...protocolClientArgs);
-}""",
-            "// The application launcher owns this copy's URL scheme.",
-            "protocol registration",
-        )
-
-    update_file(main, own_protocol)
+def brand_helpers(frameworks, version):
+    helpers = []
+    for suffix, id_suffix in HELPER_VARIANTS:
+        original = f"Electron Helper{suffix}"
+        name = f"{DISPLAY_NAME} Helper{suffix}"
+        target = (frameworks / f"{original}.app").rename(frameworks / f"{name}.app")
+        contents = target / "Contents"
+        (contents / "MacOS" / original).rename(contents / "MacOS" / name)
+        metadata = contents / "Info.plist"
+        info = plistlib.loads(metadata.read_bytes())
+        info.update({
+            "CFBundleExecutable": name,
+            "CFBundleName": name,
+            "CFBundleDisplayName": name,
+            "CFBundleIdentifier": f"{BUNDLE_ID}.helper{id_suffix}",
+            "CFBundleVersion": version,
+        })
+        metadata.write_bytes(plistlib.dumps(info))
+        helpers.append(target)
+    return helpers
 
 
-def brand_host(host, icon):
-    """The Dock shows the Electron host process, so it carries the app's name and icon."""
-    contents = host / "Contents"
-    with (contents / "Info.plist").open("rb") as stream:
-        info = plistlib.load(stream)
-    info.update({
-        "CFBundleIdentifier": f"{BUNDLE_ID}.host",
-        "CFBundleName": DISPLAY_NAME,
-        "CFBundleDisplayName": DISPLAY_NAME,
-    })
-    with (contents / "Info.plist").open("wb") as stream:
-        plistlib.dump(info, stream)
-    shutil.copy2(icon, contents / "Resources" / info["CFBundleIconFile"])
+MACHO_MAGICS = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+                b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+                b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
 
 
-def sign_electron_host(original, target, scratch):
-    """Seal nested native code inside-out, then the branded Electron app.
+def sign_electron_host(target):
+    """Seal Electron's nested native code inside-out, then the branded app.
 
     The development archive's framework signature cannot be treated as a
-    distributable resource seal. Re-sign its native leaves and bundles rather
-    than relying on a new outer app signature to repair nested code.
+    distributable resource seal. Re-sign the framework/helper leaves and
+    bundles rather than relying on the outer signature to repair nested code.
+    Hardened runtime is not enabled: the Electron build runs V8 JIT without
+    runtime entitlements. The language server under Resources keeps the
+    signature already copied from the official app and is never re-signed here.
     """
     targets = []
-    macho = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
-             b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
-             b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
-    for item in target.rglob("*"):
-        if item.is_symlink():
-            continue
-        if item.is_dir() and item.suffix in {".app", ".framework"}:
-            targets.append(item)
-        elif item.is_file():
-            with item.open("rb") as stream:
-                if stream.read(4) in macho:
-                    targets.append(item)
+    frameworks = target / "Contents" / "Frameworks"
+    if frameworks.is_dir():
+        for item in frameworks.rglob("*"):
+            if item.is_symlink():
+                continue
+            if item.is_dir() and item.suffix in {".app", ".framework"}:
+                targets.append(item)
+            elif item.is_file():
+                with item.open("rb") as stream:
+                    if stream.read(4) in MACHO_MAGICS:
+                        targets.append(item)
     targets.sort(key=lambda item: (len(item.relative_to(target).parts), str(item)), reverse=True)
     targets.append(target)
-    for index, item in enumerate(targets):
-        relative = item.relative_to(target)
-        sign_item(original / relative, item, scratch / f"electron-entitlements-{index}.plist")
+    for item in targets:
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", item)
     run("codesign", "--verify", "--deep", "--strict", target)
 
 
@@ -111,35 +97,41 @@ def macho_arch(path):
     raise RuntimeError(f"Unsupported Mach-O architecture: {path}")
 
 
-def make_launcher(staged, version, arch):
+def brand_app(staged, source_info, version, original_resources):
     contents = staged / "Contents"
-    executable = contents / "MacOS" / "AGYLabLauncher"
-    executable.parent.mkdir(parents=True)
-    info = {
+    executables = contents / "MacOS"
+    (executables / "Electron").rename(executables / DISPLAY_NAME)
+    resources = contents / "Resources"
+    (resources / "default_app.asar").unlink(missing_ok=True)
+    (resources / "electron.icns").unlink(missing_ok=True)
+    shutil.copytree(original_resources / "bin", resources / "bin", symlinks=True)
+    shutil.copy2(original_resources / "icon.icns", resources / "icon.icns")
+    shutil.copy2(original_resources / "Assets.car", resources / "Assets.car")
+
+    metadata = contents / "Info.plist"
+    info = plistlib.loads(metadata.read_bytes())
+    # The archive manifest in the development distribution describes only default_app.asar.
+    info.pop("ElectronAsarIntegrity", None)
+    info.pop("LSUIElement", None)
+    info.update({
         "CFBundleIdentifier": BUNDLE_ID,
-        "CFBundleExecutable": executable.name,
+        "CFBundleExecutable": DISPLAY_NAME,
         "CFBundleName": DISPLAY_NAME,
         "CFBundleDisplayName": DISPLAY_NAME,
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
-        "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "icon.icns",
         "CFBundleURLTypes": [{
             "CFBundleTypeRole": "Editor",
             "CFBundleURLName": DISPLAY_NAME,
             "CFBundleURLSchemes": ["agy-lab"],
         }],
-        "LSUIElement": True,
-        "NSHighResolutionCapable": True,
-    }
-    with (contents / "Info.plist").open("wb") as stream:
-        plistlib.dump(info, stream, sort_keys=False)
-    run(
-        "clang", "-arch", "arm64" if arch == "arm64" else "x86_64", "-mmacosx-version-min=13.0",
-        "-fobjc-arc", "-framework", "Foundation", "-framework", "AppKit",
-        "-framework", "CoreServices", PROJECT_ROOT / "scripts" / "launcher.m",
-        "-o", executable,
-    )
+    })
+    info.pop("CFBundleIconName", None)
+    if "CFBundleIconName" in source_info and (resources / "Assets.car").is_file():
+        info["CFBundleIconName"] = source_info["CFBundleIconName"]
+    metadata.write_bytes(plistlib.dumps(info))
+    return brand_helpers(contents / "Frameworks", version)
 
 
 def build(source, archive, checksums, output, zh_project=None, context_speed_project=None, edition='basic', *,
@@ -185,7 +177,6 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         scratch = Path(temporary)
         staged = scratch / output.name
         resources = staged / "Contents" / "Resources"
-        resources.mkdir(parents=True)
         host_extract = scratch / "electron"
         host_extract.mkdir()
         run("ditto", "-x", "-k", archive, host_extract)
@@ -197,12 +188,8 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
             host_info = plistlib.load(stream)
         if host_info.get("CFBundleVersion") != "44.9.1":
             raise RuntimeError("Expected Electron 44.9.1")
-        shutil.copytree(host, resources / "Electron.app", symlinks=True)
-        brand_host(resources / "Electron.app", original_resources / "icon.icns")
-        sign_electron_host(host, resources / "Electron.app", scratch)
-        shutil.copytree(original_resources / "bin", resources / "bin", symlinks=True)
-        shutil.copy2(original_resources / "icon.icns", resources / "icon.icns")
-        shutil.copy2(original_resources / "Assets.car", resources / "Assets.car")
+        host.rename(staged)
+        helpers = brand_app(staged, source_info, version, original_resources)
         app_root = scratch / "app"
         run(*asar, "extract", original_resources / "app.asar", app_root)
         install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None,
@@ -210,7 +197,6 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         if linux_server is not None:
             bundle_linux_server(linux_server, version, resources, app_root,
                                 powertools_scope_bridge=powertools_project is not None)
-        make_launcher(staged, version, arch)
         server = resources / "bin" / "language_server"
         if arch == "x64":
             patch_macos_x64_server(server, version)
@@ -225,7 +211,6 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         if powertools_project is not None:
             bundle_powertools(powertools_project, renderer_source, scratch, app_root)
             patch_preload_powertools(app_root)
-        patch_development_runtime(app_root)
         package_file = app_root / "package.json"
         package = json.loads(package_file.read_text(encoding="utf-8"))
         package["productName"] = "AGY Lab"
@@ -245,8 +230,9 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
         sign_item(original_server, server, scratch / "server-entitlements.plist")
         run("codesign", "--verify", "--strict", server)
-        run("codesign", "--force", "--sign", "-", "--options", "runtime", "--timestamp=none", staged)
-        run("codesign", "--verify", "--deep", "--strict", staged)
+        if len(helpers) != len(HELPER_VARIANTS):
+            raise RuntimeError("Electron helper branding is incomplete")
+        sign_electron_host(staged)
         staged.rename(output)
     print(f"Built {output}")
 

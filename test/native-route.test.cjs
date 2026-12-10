@@ -10,11 +10,12 @@ const zlib = require('node:zlib');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
-const { SlotTable, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
+const { SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
 const { requestFor } = require('../lab/responses.cjs');
+const { formatErrorReport } = require('../lab/error-report.cjs');
 
 const CONNECTION_ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 const GROUP = 'agy-ext-0f1e2d3c4b5a';
@@ -90,6 +91,30 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   const siwcConn = { id: 'd'.repeat(36), model: 'codex-custom', authType: 'siwc' };
   const siwcCatalogue = injectCatalogue(officialCatalogue(), [siwcConn], new SlotTable(file)).catalogue;
   assert.deepEqual(siwcCatalogue.models[variantsFor(siwcConn)[0].id].iconDetails, gptIcon);
+});
+
+test('advertises images only for opted-in external models and leaves Google models unchanged', () => {
+  const official = officialCatalogue();
+  const connections = [
+    { id: CONNECTION_ID, model: 'o3', baseUrl: 'https://api.openai.com/v1' },
+    { id: 'b'.repeat(36), model: 'compatible', baseUrl: 'https://api.example.test/v1' },
+    { id: 'c'.repeat(36), model: 'compatible', baseUrl: 'https://api.example.test/v1', wireApi: 'responses', supportsImages: false },
+    { id: 'd'.repeat(36), model: 'gpt-6.2-sol', authType: 'siwc', fastMode: true, supportsImages: true },
+  ];
+  const { catalogue, variants } = injectCatalogue(official, connections, new SlotTable());
+  assert.equal(new Set([...variants.values()].map(variant => variant.connectionId)).size, connections.length);
+  for (const [id, { connectionId }] of variants) {
+    const { supportsImages, supportedMimeTypes } = catalogue.models[id];
+    const vision = connectionId === 'd'.repeat(36);
+    assert.equal(supportsImages, vision, id);
+    assert.equal(supportedMimeTypes['text/plain'], true, id);
+    if (vision) assert.deepEqual(supportedMimeTypes, SUPPORTED_MIME_TYPES, id);
+    else assert.equal(Object.keys(supportedMimeTypes).some(mime => mime.startsWith('image/')), false, id);
+    for (const excluded of ['application/pdf', 'audio/*', 'video/*', 'image/*']) {
+      assert.equal(Object.hasOwn(supportedMimeTypes, excluded), false, excluded);
+    }
+  }
+  assert.deepEqual(catalogue.models['gemini-4-neon-low'], official.models['gemini-4-neon-low']);
 });
 
 test('keeps Orchestrator-only models out of the group the conversation picker shows', context => {
@@ -256,7 +281,7 @@ test('does not guess between regenerated calls or unscoped legacy signatures', c
   assert.equal(legacy[1].parts[0].thoughtSignature, undefined);
 });
 
-async function nativeFixture(context, providerReplies, siwc = false, stability = undefined) {
+async function nativeFixture(context, providerReplies, siwc = false, stability = undefined, onSiwcGeneration) {
   const google = [];
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
@@ -274,14 +299,14 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
   const providerServer = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    provider.push({ headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
+    provider.push({ method: request.method, headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
     const reply = providerReplies[provider.length - 1];
     if (reply.status) {
       response.writeHead(reply.status, reply.headers);
       response.end(reply.body);
       return;
     }
-    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.writeHead(200, { 'content-type': 'text/event-stream', ...reply.headers });
     response.end(reply.events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n');
   });
   const origin = await listen(upstream);
@@ -301,6 +326,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
     slotTable: new SlotTable(path.join(directory, 'slots.json')),
     signatures: new SignatureStore(path.join(directory, 'signatures.json')),
     stability,
+    onSiwcGeneration,
   });
   const proxy = await startCloudProxy({ upstream: origin, inventoryFile: path.join(directory, 'inventory.json'), external });
   context.after(async () => {
@@ -382,6 +408,55 @@ test('preserves the ChatGPT subscription error and its upstream request ID', asy
     /ChatGPT 订阅共享额度已达上限.*HTTP 429.*request_id=req-subscription.*Shared usage reached its limit/);
 });
 
+const emptySuccessEvents = {
+  chat: [
+    { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    { choices: [], usage: { prompt_tokens: 125, completion_tokens: 18 } },
+  ],
+  responses: [
+    { type: 'synthetic-unrecognized-event', delta: 'synthetic-private-payload' },
+    { type: 'response.completed', response: {
+      status: 'completed', output: [{ type: 'reasoning', encrypted_content: 'synthetic-private-reasoning' }],
+      usage: { input_tokens: 125, output_tokens: 18, output_tokens_details: { reasoning_tokens: 18 } },
+    } },
+  ],
+};
+
+for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
+  test(`rejects an empty ${wireApi} success without retrying or falling back to Google`, async context => {
+    const { proxy, google, provider, connections } = await nativeFixture(context, [{
+      events, headers: { 'x-request-id': 'req-empty-output' },
+    }]);
+    if (wireApi === 'responses') connections[0].wireApi = wireApi;
+    const response = await generation(proxy, {
+      model: GROUP,
+      request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+    });
+
+    assert.equal(response.status, 400);
+    const { error } = await response.json();
+    assert.equal(error.code, 400);
+    assert.equal(error.status, 'FAILED_PRECONDITION');
+    assert.match(error.message, /The model returned no text or tool calls/i);
+    assert.match(error.message, /\bMODEL_OUTPUT_EMPTY\b/);
+    if (wireApi === 'responses') {
+      const report = formatErrorReport([{ conversationId: 'synthetic-conversation',
+        fullError: JSON.stringify({ error }) }]);
+      assert.match(report, /end=empty_output · output_shape=list;.*\btext=0;.*\breasoning=1;.*\boutput_tokens=18;reasoning_tokens=18/);
+      assert.match(report, /request_id=req-empty-output/);
+      assert.doesNotMatch(error.message + '\n' + report, /synthetic-private|synthetic-unrecognized/);
+    } else {
+      assert.doesNotMatch(error.message, /output_shape=/);
+    }
+    assert.deepEqual(provider.map(call => call.method), ['POST']);
+    assert.deepEqual(google, []);
+    const [row] = proxy.inventory.snapshot();
+    const [call] = row.recentCalls;
+    assert.equal(call.failed, true);
+    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [1, 1, 125, 18]);
+  });
+}
+
 test('retains reported usage and keeps private output out of errors for failed Responses events', async context => {
   const { proxy, connections } = await nativeFixture(context, [{ events: [
     { type: 'response.failed', response: { status: 'failed', output: [{ text: 'private-output' }],
@@ -395,7 +470,7 @@ test('retains reported usage and keeps private output out of errors for failed R
   assert.equal(response.status, 400);
   const { error } = await response.json();
   assert.match(error.message, /reported a response error.*HTTP 200/);
-  assert.doesNotMatch(error.message, /private-output|"response"/);
+  assert.doesNotMatch(error.message, /private-output|"response"|output_shape=/);
   const [row] = proxy.inventory.snapshot();
   const [call] = row.recentCalls;
   assert.equal(call.failed, true);
@@ -428,7 +503,7 @@ test('serves external models natively and keeps Google traffic unchanged', async
   const { proxy, google, provider, providerUrl } = await nativeFixture(context, [
     { events: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_a', function: { name: 'read_file', arguments: '{"Path":"/w/a.txt"}' } }] } }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
-    { events: [{ choices: [{ index: 0, delta: { content: 'done' }, finish_reason: 'stop' }] },
+    { events: [{ id: 'chatcmpl-native-2', model: 'local-coder-2026-12-01', choices: [{ index: 0, delta: { content: 'done' }, finish_reason: 'stop' }] },
       { choices: [], usage: { prompt_tokens: 100, completion_tokens: 2, total_tokens: 102, prompt_tokens_details: { cached_tokens: 80 } } }] },
     { status: 503 },
   ]);
@@ -460,9 +535,12 @@ test('serves external models natively and keeps Google traffic unchanged', async
       { role: 'user', parts: [{ functionResponse: { id: 'call_a', name: 'read_file', response: { output: 'A' } } }] },
     ] },
   });
-  const text = events(await second.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || [])
+  const secondEvents = events(await second.text());
+  const text = secondEvents.flatMap(event => event.response.candidates?.[0]?.content?.parts || [])
     .map(part => part.text || '').join('');
   assert.equal(text, 'done');
+  assert.equal(secondEvents.at(-1).response.modelVersion, 'local-coder-2026-12-01');
+  assert.equal(secondEvents.at(-1).response.responseId, 'chatcmpl-native-2');
   assert.deepEqual(provider[1].payload.messages.at(-1), { role: 'tool', tool_call_id: 'call_a', content: '{"output":"A"}' });
 
   const failed = await generation(proxy, { model: GROUP, request: { contents: [{ role: 'user', parts: [{ text: 'x' }] }] } });
@@ -503,7 +581,7 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
     const output = sent.length === 1 ? [
       { type: 'reasoning', id: 'rs_a', encrypted_content: 'opaque-reasoning', summary: [] },
       { type: 'function_call', id: 'fc_a', call_id: 'call_a', name: 'read_file', arguments: '{}' },
-    ] : [];
+    ] : [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }];
     return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`);
   });
   const catalog = await (await fetch(proxy.url + '/v1internal:fetchAvailableModels', { method: 'POST', body: '{}' })).json();
@@ -546,6 +624,28 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await proxy.close();
 });
 
+test('routes an opted-in API Fast variant without reporting subscription usage', async context => {
+  const replies = ['default', 'priority'].map(service_tier => ({ events: [{
+    service_tier, choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: 'stop' }],
+  }] }));
+  const quota = context.mock.fn();
+  const { proxy, connections, provider } = await nativeFixture(context, replies, false, undefined, quota);
+  Object.assign(connections[0], { model: 'openai/gpt-6.2-sol', effortOverride: [], fastMode: true });
+  assert.deepEqual(variantsFor(connections[0]).map(variant => variant.id), [GROUP, `${GROUP}-fast`]);
+  const user = { role: 'user', parts: [{ text: 'Hello' }] };
+  for (const model of [GROUP, `${GROUP}-fast`]) {
+    const result = await generation(proxy, { model, request: { contents: [user] } });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /OK/);
+  }
+  assert.equal(Object.hasOwn(provider[0].payload, 'service_tier'), false);
+  assert.equal(provider[1].payload.service_tier, 'priority');
+  const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
+  assert.deepEqual(entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier]),
+    [[undefined, 'default'], ['priority', 'priority']]);
+  assert.equal(quota.mock.callCount(), 0);
+});
+
 test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independently', { timeout: 10000 }, async context => {
   const { proxy, connections } = await nativeFixture(context, [], true);
   Object.assign(connections[0], { model: 'gpt-6.2-astra', fastMode: true, ultraFastMode: true });
@@ -570,7 +670,10 @@ test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independen
     const error = { code: 'unsupported_value', param: 'service_tier' };
     if (prompt === 'Ultra Rejected') return Response.json({ error }, { status: 400 });
     const event = tiers.has(prompt)
-      ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers.get(prompt) } }
+      ? { type: 'response.completed', response: {
+        status: 'completed', service_tier: tiers.get(prompt),
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }],
+      } }
       : { type: 'response.failed', response: { error } };
     return new Response(`data: ${JSON.stringify(event)}\n\n`);
   });
@@ -631,7 +734,8 @@ test('replays encrypted reasoning to a Responses gateway after a ProtoJSON tool 
   const reasoning = { type: 'reasoning', id: 'rs_read', encrypted_content: 'opaque-state', summary: [] };
   const toolCall = { type: 'function_call', id: 'fc_read', call_id: 'call_read', name: 'read_file', arguments: '{"path":"a.txt"}' };
   const reply = output => ({ events: [{ type: 'response.completed', response: { status: 'completed', output } }] });
-  const { proxy, provider, connections } = await nativeFixture(context, [reply([reasoning, toolCall]), reply([])]);
+  const answer = { type: 'message', content: [{ type: 'output_text', text: 'line one' }] };
+  const { proxy, provider, connections } = await nativeFixture(context, [reply([reasoning, toolCall]), reply([answer])]);
   Object.assign(connections[0], { model: 'gpt-6-luna', wireApi: 'responses' });
   const contents = [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }];
   const request = { sessionId: 'executor-session', contents, tools: [{ functionDeclarations: [{ name: 'read_file' }] }] };
@@ -667,7 +771,7 @@ test('replays distinct Responses states for repeated calls after AGY strips thei
       { type: 'reasoning', id: `reason_${number}`, encrypted_content: `state_${number}`, summary: [] },
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
       { type: 'function_call', call_id: `call_${number}`, name: 'read_file', arguments: '{"path":"a.txt"}' },
-    ] : [];
+    ] : [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }];
     const stream = number <= 2 ? [`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\n`] : [];
     stream.push(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`);
     return new Response(stream.join(''));
@@ -863,7 +967,7 @@ test('SIWC Option A stabilizes plan prefixes and screens calls without losing ho
     sent.push({ body: JSON.parse(options.body), headers: options.headers });
     const output = sent.length === 2 ? [{
       type: 'function_call', call_id: 'call_unavailable', name: 'enter_plan_mode', arguments: '{}',
-    }] : [];
+    }] : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }];
     return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: {
       status: 'completed', output,
     } })}\n\n`);
@@ -909,7 +1013,7 @@ test('prompt-cache keys isolate sessions and retain the connection fallback', as
   mockUpstream(context, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     sent.push(JSON.parse(options.body));
-    return new Response('data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n');
+    return new Response('data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}}\n\n');
   });
   for (const sessionId of ['session-a', 'session-b', 'session-a', undefined, undefined]) {
     const response = await generation(proxy, { model: `${GROUP}-high`, request: {
@@ -929,7 +1033,7 @@ test('prompt-cache keys isolate sessions and retain the connection fallback', as
 test('tool-less route requests still retain the system and baseline availability note', async context => {
   const stability = new PromptStability();
   stability.stableTools(CONNECTION_ID, [{ name: 'read_file' }, { name: 'plugin_tool' }]);
-  const reply = { events: [{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }] };
+  const reply = { events: [{ choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: 'stop' }] }] };
   const { proxy, provider } = await nativeFixture(context, [reply, reply], false, stability);
   const original = ['You are AGY.', 'Use tools.', 'Mode: execute.', 'Be brief.'];
   const send = async (paragraphs, tools) => {

@@ -32,6 +32,14 @@ def patch_source(source, *, powertools_scope_bridge=False):
         source, r'(?<![\w$])([\w$]+\?\.get\("contextUsageIndicatorEnabled"\))==="true"',
         r'(\1??"true")==="true"', "context and quota indicator default",
     )
+    if '"data-testid":"context-usage-indicator"' in source:
+        source = replace_one(
+            source,
+            r'(\{asChild:!0\})(,[\w$]+\.createElement\([\w$]+,\{[^}]{0,160}'
+            r'"data-testid":"context-usage-indicator")',
+            r'{asChild:!0,openOnHover:!0,delay:250,closeDelay:150}\2',
+            "context and quota indicator hover",
+        )
     return inject_powertools_scope_bridge(source) if powertools_scope_bridge else source
 
 

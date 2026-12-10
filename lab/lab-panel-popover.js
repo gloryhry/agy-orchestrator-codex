@@ -17,12 +17,16 @@
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
   const MARKER_ATTR = 'data-agy-lab-quota-popover';
 
-  let latestSnapshot = null;
+  const quotaState = ui.createQuotaSnapshotState(() => { if (open) getPanels().forEach(renderIntoPanel); });
   let open = false;
   let revision = 0;
   let fetching = false;
+  let retryAfterFetch = false;
 
   function detectChinese(panel, existing) {
+    const activeLang = typeof globalThis.__agyLocalization?.language === 'string'
+      ? globalThis.__agyLocalization.language : '';
+    if (activeLang) return /^zh\b/i.test(activeLang);
     const sample = Array.from(panel.children, child => child === existing ? '' : child.textContent).join(' ');
     if (/[\u4e00-\u9fff]/.test(sample)) return true;
     if (/Weekly limit|5-hour limit/i.test(sample)) return false;
@@ -104,19 +108,14 @@
       resetText && el('span', { className: 'col-span-2 truncate text-muted-foreground' }, resetText));
   }
 
-  function activeLiveChatgpt(snapshot) {
-    const accounts = Array.isArray(snapshot?.accounts) ? snapshot.accounts : [];
-    const active = accounts.find(a => a && a.active && a.status === 'connected' && a.sharing);
-    if (!active) return null;
-    const hasFive = Number.isFinite(active.fiveHour?.remainingFraction);
-    const hasWeek = Number.isFinite(active.weekly?.remainingFraction);
-    if (!hasFive && !hasWeek) return null;
-    return active;
+  function activeLiveChatgpt() {
+    const active = quotaState.read()?.accounts.find(a => a.active && a.status === 'connected' && a.sharing);
+    return active?.fiveHour || active?.weekly ? active : null;
   }
 
   function renderIntoPanel(panel) {
     const existing = panel.querySelector(`[${MARKER_ATTR}]`);
-    const acct = activeLiveChatgpt(latestSnapshot);
+    const acct = activeLiveChatgpt();
     if (!acct) {
       existing?.remove();
       return;
@@ -167,24 +166,27 @@
   const getPanels = () => document.querySelectorAll('[data-testid="model-quota-panel"]');
 
   async function refreshSnapshot() {
+    if (!open) return;
     const requested = ++revision;
-    if (!open || fetching) return;
+    if (fetching) {
+      retryAfterFetch = true;
+      return;
+    }
     fetching = true;
+    retryAfterFetch = false;
     try {
       const snapshot = await api.siwcQuota(false);
-      if (open && requested === revision) {
-        latestSnapshot = snapshot;
+      if ((requested === revision || Number.isFinite(snapshot?.revision)) && quotaState.accept(snapshot) && open) {
         getPanels().forEach(renderIntoPanel);
       }
-    } catch {
-      if (open && requested === revision) {
-        latestSnapshot = null;
-        getPanels().forEach(renderIntoPanel);
-      }
+    } catch { /* Keep any unexpired quota when the refresh fails. */
     } finally {
       fetching = false;
-      // Account switches can invalidate a quota lookup while it is still in flight.
-      if (open && requested !== revision) void refreshSnapshot();
+      // Account switches or queued reopens can invalidate a quota lookup while it is still in flight.
+      if (open && retryAfterFetch) {
+        retryAfterFetch = false;
+        void refreshSnapshot();
+      }
     }
   }
 
@@ -192,19 +194,25 @@
     const panels = getPanels();
     const wasOpen = open;
     open = panels.length > 0;
-    if (!open) {
-      if (wasOpen) {
-        revision++;
-        latestSnapshot = null;
-      }
-      return;
-    }
+    if (!open) return;
     panels.forEach(renderIntoPanel);
-    if (!wasOpen) void refreshSnapshot();
+    if (!wasOpen && !fetching) void refreshSnapshot();
   }
 
   const observer = new MutationObserver(checkDom);
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  api.onSiwcQuotaChange?.(() => { if (open) void refreshSnapshot(); });
+  api.onSiwcQuotaChange?.(snapshot => {
+    if (Array.isArray(snapshot?.accounts)) {
+      if (quotaState.accept(snapshot)) {
+        revision++;
+        retryAfterFetch = false;
+        if (open) getPanels().forEach(renderIntoPanel);
+      }
+      return;
+    }
+    revision++;
+    quotaState.clear();
+    if (open) void refreshSnapshot();
+  });
   checkDom();
 })();

@@ -188,7 +188,7 @@ test('logout wins against an outstanding token rotation', async t => {
 test('uses the fixed subscription endpoint for catalog and Responses without API fallback', async t => {
   const connection = { id: 'a', model: 'example', authType: 'siwc', apiKey: 'fixture', baseUrl: 'https://wrong.test' };
   const replies = [Response.json({ models: [{ slug: 'example', display_name: 'Example', visibility: 'list' }, { slug: 'private', visibility: 'hidden' }] }),
-    new Response('data: {"type":"response.completed","response":{"status":"completed"}}\n\n'),
+    new Response('data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Done"}]}]}}\n\n'),
     Response.json({ error: { message: 'secret' } }, { status: 401 }),
     Response.json({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }, { status: 429 })];
   const mock = mockUpstream(t, (url, init) => {

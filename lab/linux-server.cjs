@@ -12,7 +12,7 @@ function bundledLinuxServer() {
     if (error.code === 'MODULE_NOT_FOUND') return null;
     throw error;
   }
-  // Not process.resourcesPath: on macOS that is the Electron host's, not the app's.
+  // Locate the bundled server in the resources directory alongside app.asar.
   const resources = path.dirname(require('electron').app.getAppPath());
   return {
     path: path.join(resources, 'bin', metadata.file),

@@ -9,6 +9,7 @@ const { domainToASCII } = require('node:url');
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_CONNECT_HEAD = 16 * 1024;
 const proxyConnectFailures = new WeakSet();
+const tunnelSetupFailures = new WeakSet();
 
 function connectionError(message, code = 'EPROTO') {
   return Object.assign(new Error(message), { code });
@@ -297,17 +298,29 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
         }
         return { socket: proxyConnection.socket, guards: [proxyConnection.guard] };
       };
+      const fail = error => {
+        if (error && typeof error === 'object') tunnelSetupFailures.add(error);
+        callback(error);
+      };
       connect().then(({ socket, guards }) => {
+        let error;
         const lateError = guards.find(guard => guard.error)?.error;
-        const closedError = socket.destroyed ? connectionError('Proxy tunnel closed during establishment', 'ECONNRESET') : null;
-        if (signal.aborted || lateError || closedError) {
+        if (signal.aborted) error = abortError(signal);
+        else if (lateError) error = lateError;
+        else if (socket.destroyed) error = connectionError('Proxy tunnel closed during establishment', 'ECONNRESET');
+        if (error) {
           for (const guard of guards) guard.destroy();
-          callback(signal.aborted ? abortError(signal) : (lateError || closedError));
-        } else {
-          callback(null, socket);
-          for (const guard of guards) guard.release();
+          fail(error);
+          return;
         }
-      }, callback);
+        callback(null, socket);
+        // ClientRequest attaches its socket error listener on the next tick.
+        process.nextTick(() => {
+          if (!socket.destroyed && socket.listenerCount('error') > 1) {
+            for (const guard of guards) guard.release();
+          }
+        });
+      }, fail);
     }
 
     destroy() {
@@ -320,4 +333,8 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
   return new TunnelAgent({ keepAlive: true });
 }
 
-module.exports = { createTunnelAgent, isProxyConnectFailure: error => proxyConnectFailures.has(error) };
+module.exports = {
+  createTunnelAgent,
+  isProxyConnectFailure: error => proxyConnectFailures.has(error),
+  isTunnelSetupFailure: error => tunnelSetupFailures.has(error),
+};

@@ -4,7 +4,7 @@
   const quotaApi = window.modelConnections;
   const byId = id => document.getElementById(id);
 
-  let latestSnapshot = null;
+  const quotaState = globalThis.__agyLabUi.createQuotaSnapshotState(decorateAccounts);
   let refreshing = false;
 
   const BRIDGE_NOTES = {
@@ -125,7 +125,7 @@
     return (typeof busy === 'boolean' && busy) || refreshing;
   }
 
-  function updateToolbar(hasAccounts) {
+  function updateToolbar(hasAccounts, latestSnapshot) {
     const refreshBtn = byId('siwcQuotaRefresh');
     const usageBtn = byId('siwcUsageLink');
     const bar = byId('siwcQuotaBar');
@@ -155,7 +155,8 @@
     const list = byId('siwcAccounts');
     if (!list) return;
     const rows = [...list.querySelectorAll('li[data-account-id]')];
-    updateToolbar(rows.length > 0);
+    const latestSnapshot = quotaState.read();
+    updateToolbar(rows.length > 0, latestSnapshot);
     if (!latestSnapshot || !rows.length) return;
     const byAccount = new Map((latestSnapshot.accounts || []).map(item => [item.accountId, item]));
     for (const item of rows) {
@@ -165,6 +166,7 @@
       if (!title || !name) continue;
       name.querySelector('.plan-tag')?.remove();
       title.querySelector('.quota-row')?.remove();
+      item.querySelector('.quota-auth-btn')?.remove();
       if (!info || info.status !== 'connected' || !info.sharing) continue;
       if (info.planLabel) {
         const tag = document.createElement('span');
@@ -173,7 +175,6 @@
         name.append(tag);
       }
       title.append(renderQuotaRow(info));
-      item.querySelector('.quota-auth-btn')?.remove();
       if (quotaApi?.siwcQuotaAuthorize) {
         const authBtn = document.createElement('button');
         authBtn.type = 'button';
@@ -185,7 +186,7 @@
             refreshing = true;
             decorateAccounts();
             void quotaApi.siwcQuotaDisconnect(info.accountId)
-              .then(snap => { latestSnapshot = snap; })
+              .then(quotaState.accept)
               .catch(err => { if (byId('status')) byId('status').textContent = err?.message || String(err); })
               .finally(() => { refreshing = false; decorateAccounts(); });
           };
@@ -195,7 +196,7 @@
             refreshing = true;
             decorateAccounts();
             void quotaApi.siwcQuotaAuthorize(info.accountId)
-              .then(snap => { latestSnapshot = snap; })
+              .then(quotaState.accept)
               .catch(err => { if (byId('status')) byId('status').textContent = err?.message || String(err); })
               .finally(() => { refreshing = false; decorateAccounts(); });
           };
@@ -211,7 +212,7 @@
     refreshing = true;
     decorateAccounts();
     try {
-      latestSnapshot = await quotaApi.siwcQuota(force);
+      quotaState.accept(await quotaApi.siwcQuota(force));
     } catch { /* Preserve previous quota state on transient errors. */ }
     finally {
       refreshing = false;
@@ -227,7 +228,7 @@
     refreshing = true;
     decorateAccounts();
     void quotaApi.siwcSetCodexBridge(enabled)
-      .then(snapshot => { latestSnapshot = snapshot; })
+      .then(quotaState.accept)
       .catch(() => {})
       .finally(() => { refreshing = false; decorateAccounts(); });
   });
@@ -238,7 +239,13 @@
     isRefreshing: () => refreshing,
   };
 
-  quotaApi?.onSiwcQuotaChange?.(() => { void refreshQuota(false); });
+  quotaApi?.onSiwcQuotaChange?.(snapshot => {
+    if (Array.isArray(snapshot?.accounts)) {
+      if (quotaState.accept(snapshot)) decorateAccounts();
+      return;
+    }
+    void refreshQuota(false);
+  });
   window.addEventListener('focus', () => { void refreshQuota(false); });
   void refreshQuota(false);
 })();

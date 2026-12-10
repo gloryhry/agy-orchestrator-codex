@@ -24,8 +24,11 @@ function redactUrl(value) {
   }
 }
 
+const DATA_URL = /\b(data:[^\s<>"'()[\]{},;]*(?:;[^\s<>"'()[\]{},;]+)*,)(?!\[已隐去\])[^\s<>"'()[\]{}]+/gi;
+
 function redactSummary(value) {
   return value.trim()
+    .replace(DATA_URL, '$1' + HIDDEN)
     .replace(/https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'()[\]{}])+/gi, redactUrl)
     .replace(/(\b(?:cookie|set-cookie)\b["']?[ \t]*[:=][ \t]*)[^\n]*/gi, '$1' + HIDDEN)
     .replace(SECRET, '$1' + HIDDEN)

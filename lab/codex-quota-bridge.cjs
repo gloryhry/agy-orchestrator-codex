@@ -7,11 +7,10 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { normalizeEmail, normalizePlanType, normalizeWindow } = require('./chatgpt-quota.cjs');
+const { CODEX_QUOTA_TTL_MS, normalizeEmail, normalizePlanType, normalizeWindow } = require('./chatgpt-quota.cjs');
 
 const BINARY_CACHE_TTL_MS = 5 * 60_000;
 const RPC_COOLDOWN_MS = 3 * 60_000;
-const SNAPSHOT_STALE_MS = 10 * 60_000;
 const PROBE_TIMEOUT_MS = 2_000;
 const APP_SERVER_TIMEOUT_MS = 6_000;
 const SHUTDOWN_GRACE_MS = 250;
@@ -356,7 +355,7 @@ function createCodexQuotaBridge({
   let inFlight = null;
 
   function liveSnapshot(at) {
-    if (!snapshot || at - snapshot.observedAt >= SNAPSHOT_STALE_MS) return null;
+    if (!snapshot || at - snapshot.observedAt >= CODEX_QUOTA_TTL_MS) return null;
     return snapshot;
   }
 
@@ -372,55 +371,58 @@ function createCodexQuotaBridge({
     return value;
   }
 
-  async function runRead({ force = false } = {}) {
+  function peek() {
+    return { snapshot: liveSnapshot(now()), status };
+  }
+
+  function finish(snapshotValue, nextStatus) {
+    snapshot = snapshotValue;
+    status = nextStatus;
+    lastRpcAt = now();
+    return { snapshot, status };
+  }
+
+  async function runRead({ force = false }, currentRead) {
     const at = now();
     const current = liveSnapshot(at);
     if (!force && at - lastRpcAt < RPC_COOLDOWN_MS) {
-      if (current && !hasExpiredWindow(at)) return { snapshot: current, status };
-      if (['not_found', 'store_blocked', 'unauthenticated', 'proxy_conflict', 'error'].includes(status)) {
-        return { snapshot: null, status };
-      }
+      if (status !== 'ready' || (current && !hasExpiredWindow(at))) return peek();
     }
     const binary = await resolveBinary(at, force);
-    if (!binary?.available || !binary.path) {
-      lastRpcAt = now();
-      status = binary?.status || 'not_found';
-      return { snapshot: null, status };
-    }
-    lastRpcAt = now();
+    if (inFlight !== currentRead) return peek();
+    if (!binary?.available || !binary.path) return finish(null, binary?.status || 'not_found');
     let childEnv;
     try {
       childEnv = buildChildEnv(env, await getProxyEnv?.());
     } catch (error) {
       // An unresolved proxy route is not permission to connect directly.
-      snapshot = null;
-      status = error?.code === 'AGY_LAB_PROXY_ROUTE_CONFLICT' ? 'proxy_conflict' : 'error';
-      return { snapshot, status };
+      if (inFlight !== currentRead) return peek();
+      return finish(null, error?.code === 'AGY_LAB_PROXY_ROUTE_CONFLICT' ? 'proxy_conflict' : 'error');
     }
+    if (inFlight !== currentRead) return peek();
     const fetched = await queryServer({ binPath: binary.path, env: childEnv, now });
-    if (fetched && (fetched.fiveHour || fetched.weekly)) {
-      snapshot = fetched;
-      status = 'ready';
-      return { snapshot, status };
-    }
-    if (!fetched?.email || (snapshot?.email && fetched.email !== snapshot.email)) {
-      snapshot = null;
-    }
-    status = fetched?.email ? 'no_limits' : 'unauthenticated';
-    return { snapshot: liveSnapshot(now()), status };
+    if (inFlight !== currentRead) return peek();
+    if (fetched && (fetched.fiveHour || fetched.weekly)) return finish(fetched, 'ready');
+    return finish(null, fetched?.email ? 'no_limits' : 'unauthenticated');
   }
 
   return {
-    peek() {
-      const at = now();
-      return { snapshot: liveSnapshot(at), status };
+    peek,
+    invalidate({ clear = false } = {}) {
+      inFlight = null;
+      if (!clear) return;
+      snapshot = null;
+      status = 'idle';
+      lastRpcAt = -Infinity;
     },
     read(options = {}) {
-      if (inFlight) return inFlight;
-      inFlight = runRead(options)
-        .catch(() => ({ snapshot: liveSnapshot(now()), status: 'error' }))
-        .finally(() => { inFlight = null; });
-      return inFlight;
+      if (inFlight) return inFlight.promise;
+      const currentRead = {};
+      inFlight = currentRead;
+      currentRead.promise = runRead(options, currentRead)
+        .catch(() => inFlight === currentRead ? finish(null, 'error') : peek())
+        .finally(() => { if (inFlight === currentRead) inFlight = null; });
+      return currentRead.promise;
     },
   };
 }

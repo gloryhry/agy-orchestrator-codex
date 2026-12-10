@@ -13,6 +13,7 @@ import { adaptExternalProgress } from './powertools_progress_adapt.mjs';
 import { adaptChatgptQuota } from './powertools_quota_adapt.mjs';
 import { adaptOverviewSources } from './powertools_overview_adapt.mjs';
 import { adaptLabIntegration } from './powertools_lab_adapt.mjs';
+import { adaptRiskyBackend, adaptRiskyFrontend } from './powertools_risky_adapt.mjs';
 
 const REQUIRED_SOURCE_FILES = JSON.parse(readFileSync(new URL('./powertools-required.json', import.meta.url), 'utf8'));
 
@@ -48,10 +49,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   autoCheckUpdates: false,
   autoInstallUpdates: false,
   externalSubagents: false,
-  stageUpdates: false,
-  efficientIO: false,
-  contextLimit: 0,
-  autoAllow: false,
   contextRing: false,
   composerQuota: false,
   syncEnabled: false,
@@ -60,33 +57,13 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   syncSshHosts: '',
   syncPrivacyMode: false,
   syncSharedQuotaPool: false,
-  betaThinkingTranslate: false,
-  betaActivityTranslate: false,
-  betaSidebarTitleTranslate: false,
-  betaComposerPredict: false,
-  betaThinkingEngine: 'free',
-  betaAiModel: '',
-  betaAiTranslateModel: '',
-  betaAiPredictModel: '',
-  betaPromptEnhance: false,
-  betaAiEnhanceModel: '',
   trustedCompanionAdapters: [],
   includeCliUsage: false,
-  includeSafetyMonitor: false,
   includeT3Acp: false,
   includeOrcaAcp: false,
   includeExternalAcp: false,
   extraAcpDirs: [],
   disabledAcpSourceIds: [],
-  sessionContextLimit: false,
-  localHtmlPreview: false,
-  webdavEnabled: false,
-  webdavUrl: '',
-  webdavUsername: '',
-  webdavRemoteDir: '',
-  webdavSyncSettings: false,
-  webdavSyncThemes: false,
-  webdavSyncI18n: false,
   webdavSyncAccountMeta: false,
 });
 
@@ -254,7 +231,7 @@ async function adaptBackendModules(libDir) {
       'delete globalThis.__agyCompatibilityError;if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}',
       'native-host.mjs keep build-time scope bindings on reinjection',
     );
-    const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow|sync)\\./.test(request.method)) {
+    const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|sync)\\./.test(request.method)) {
           if (request.method === 'update.check' || request.method === 'update.autoCheck') reply = { status: 'current', version: pluginVersion, labManaged: true };
           else if (request.method === 'update.status') reply = { status: 'idle', labManaged: true };
           else if (request.method === 'update.dismiss' || request.method === 'update.localizeNotes') reply = { ok: true, notes: '', labManaged: true };
@@ -265,7 +242,6 @@ async function adaptBackendModules(libDir) {
           else if (request.method === 'accounts.list' || request.method === 'accounts.syncActive') reply = { accounts: [], activeId: '', vaultSupported: false, labManaged: true };
           else if (request.method === 'accounts.autoSwitchCandidate') reply = { candidate: null, candidates: [], cooldownRemainingMs: 0, labManaged: true };
           else if (request.method.startsWith('accounts.')) throw new Error('请在 AGY Lab「账号与模型连接」中管理 Google 账号');
-          else if (request.method.startsWith('autoAllow.')) reply = { ok: false, items: [], labManaged: true };
           else if (request.method.startsWith('sync.')) reply = { ok: false, enabled: false, peers: [], labManaged: true };
           else if (request.method === 'external.workers.list' || request.method === 'external.workers.status') reply = { ok: true, enabled: false, active: [], recent: [], workers: [], labManaged: true };
           else reply = { ok: false, enabled: false, labManaged: true, error: '请直接使用 AGY Lab 原生第三方模型与编排功能' };
@@ -279,22 +255,8 @@ async function adaptBackendModules(libDir) {
         else if (labMode && request.method === 'mods.list') {
           reply = { ok: true, mods: [], catalog: [], labManaged: true };
         }
-        else if (labMode && request.method === 'htmlPreview.register') {
-          throw new Error('AGY Lab 暂不支持本地 HTML 预览服务');
-        }
-        else if (labMode && ['beta.ensureLoaded', 'beta.translateThinking', 'beta.translateBatch', 'beta.abortTranslate', 'beta.clearTranslateCache', 'beta.enhancePrompt', 'beta.abortEnhance', 'beta.retitleConversation'].includes(request.method)) {
-          reply = { ok: false, code: 'disabled', labManaged: true, error: 'AGY Lab 不向外部服务发送会话内容用于翻译' };
-        }
-        else if (labMode && ['beta.providersList', 'beta.providerSave', 'beta.providerDelete', 'beta.aiListModels', 'beta.aiTest', 'beta.predictIntent', 'beta.abortPredict'].includes(request.method)) {
-          reply = request.method === 'beta.providersList'
-            ? { ok: true, providers: [], labManaged: true }
-            : { ok: false, suggestion: '', skipped: true, labManaged: true, error: '自定义 AI 供应商已由 AGY Lab 原生模型连接管理替代' };
-        }
         else if (request.method === 'state') {`;
     src = replaceOnce(src, "        else if (request.method === 'state') {", labRpcGuard, 'native-host.mjs labMode RPC guard');
-    src = replaceOnce(src, '        if (webdavRequest) {', `        if (labMode && webdavRequest) {
-          reply = { ok: false, enabled: false, labManaged: true, error: 'AGY Lab 已停用 WebDAV 同步' };
-        } else if (webdavRequest) {`, 'native-host.mjs Lab WebDAV guard');
     src = replaceOnce(
       src,
       `      const port = Number(readFileSync(activePortFile, 'utf8').split('\\n')[0]);
@@ -328,46 +290,19 @@ async function adaptBackendModules(libDir) {
 }
 
 async function adaptFrontendModules(libDir) {
-  // Zero outgoing CascadeConfig mutation & no side-question fork bypass.
+  // Gate side-question fork fallback and forced quota refresh behind explicit Lab opt-ins.
   await patchFile(path.join(libDir, 'native-client.js'), src => {
     src = replaceOnce(
       src,
       'const forceRefresh = Boolean(opts?.forceRefresh);',
-      'const forceRefresh = !globalThis.__agyLabManaged && Boolean(opts?.forceRefresh);',
-      'native-client.js disable forced cloud quota refresh',
+      'const forceRefresh = (!globalThis.__agyLabManaged || (opts?.__labManualForce === true && globalThis.__agyLabForceQuotaRefresh === true)) && Boolean(opts?.forceRefresh);',
+      'native-client.js require explicit manual quota refresh',
     );
-    src = replaceOnce(
-      src,
-      "  function configureRequest(base,cascadeId='') {\n    const config=tc(I.CascadeConfigSchema,base);",
-      "  function configureRequest(base,cascadeId='') {\n    if(globalThis.__agyLabManaged)return base;\n    const config=tc(I.CascadeConfigSchema,base);",
-      'native-client.js configureRequest guard',
-    );
-    src = replaceOnce(
-      src,
-      '    const hasConfigOverride=contextLimit>0||sessionContextLimits.size>0||stageUpdatesEnabled||efficientIOEnabled;',
-      '    const hasConfigOverride=!globalThis.__agyLabManaged&&(contextLimit>0||sessionContextLimits.size>0||stageUpdatesEnabled||efficientIOEnabled);',
-      'native-client.js hasConfigOverride guard',
-    );
-    src = replaceOnce(
-      src,
-      '        const activeConfigOverride=runtimeEnabled&&(contextLimit>0||(cid&&sessionContextLimits.has(cid))||stageUpdatesEnabled||efficientIOEnabled);',
-      '        const activeConfigOverride=!globalThis.__agyLabManaged&&runtimeEnabled&&(contextLimit>0||(cid&&sessionContextLimits.has(cid))||stageUpdatesEnabled||efficientIOEnabled);',
-      'native-client.js activeConfigOverride guard',
-    );
-    src = replaceOnce(
-      src,
-      '  function setStageUpdates(enabled){\n    stageUpdatesEnabled=enabled===true;installRequestOverrides();',
-      '  function setStageUpdates(enabled){\n    stageUpdatesEnabled=!globalThis.__agyLabManaged&&enabled===true;installRequestOverrides();',
-      'native-client.js setStageUpdates guard',
-    );
-    src = replaceOnce(src, '  function setSessionContextLimit(cascadeId,limit){',
-      '  function setSessionContextLimit(cascadeId,limit){\n    if(globalThis.__agyLabManaged)return 0;',
-      'native-client.js setSessionContextLimit guard');
     return replaceOnce(
       src,
       '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {',
-      '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {\n    if (globalThis.__agyLabManaged) allowSideQuestionFallback = false;',
-      'native-client.js disable forkViaSideQuestion bypass',
+      '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {\n    if (globalThis.__agyLabManaged && !(globalThis.__agyPowertools?.settings?.enabled === true && globalThis.__agyPowertools?.settings?.labSideQuestionFork === true)) allowSideQuestionFallback = false;',
+      'native-client.js gate forkViaSideQuestion fallback',
     );
   });
 
@@ -396,19 +331,6 @@ async function adaptFrontendModules(libDir) {
       "        ['beta',text('高级功能','Advanced')]",
       "        ...(globalThis.__agyLabManaged?[]:[['beta',text('高级功能','Advanced')]])",
       'native-panels.js settingsCategories advanced tab',
-    );
-    // Keep overviewCodexQuota sub-toggle visible so Lab users can toggle ChatGPT subscription quota in Overview.
-    src = replaceOnce(
-      src,
-      '      for(const sec of sections){\n        if(!trimmedQuery&&sec.category!==activeCat)continue;',
-      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync','system-webdav']);\n      const labHiddenItems=new Set(['externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota','extraUsageSources','localHtmlPreview','sessionContextLimit']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&(sec.category==='beta'||labHiddenSections.has(sec.id)))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
-      'native-panels.js hide conflicting sections',
-    );
-    src = replaceOnce(
-      src,
-      '        const matched=trimmedQuery?sec.items.filter(it=>matchesSearch(it.search)):sec.items;',
-      '        const visibleItems=globalThis.__agyLabManaged?sec.items.filter(it=>!labHiddenItems.has(it.id)):sec.items;\n        const matched=trimmedQuery?visibleItems.filter(it=>matchesSearch(it.search)):visibleItems;',
-      'native-panels.js hide conflicting items',
     );
     src = replaceOnce(
       src,
@@ -444,7 +366,7 @@ async function adaptFrontendModules(libDir) {
         const validUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password;}catch{return false;}};
         const projectName=validUrl(project.githubUrl)?h('a',{href:project.githubUrl,target:'_blank',rel:'noopener noreferrer','data-testid':'agy-project-link',className:'inline-flex items-center gap-1.5 text-foreground hover:underline rounded-sm focus-visible:outline-2 outline-ring'},project.name,icon('open_in_new',14,{'aria-hidden':true})):h('span',{'data-testid':'agy-project-name'},project.name);
         const labelNode=h('span',{className:'pt-about-head'},projectName,h('span',{className:'pt-about-ver'},'v',h('span',{'data-testid':'agy-about-version'},env.version)));
-        const desc=text('已集成于 AGY Lab（MIT 许可）；已停用协议改写、高频云端轮询与冲突功能，账号与应用更新由 AGY Lab 统一管理。','Integrated into AGY Lab (MIT License). Protocol overrides, background quota polling, and conflicting modules are disabled; accounts and updates are managed by AGY Lab.');
+        const desc=text('已集成于 AGY Lab（MIT 许可）。实验功能默认关闭，可在「实验与风险」中逐项开启。账号与应用更新由 AGY Lab 管理。','Integrated into AGY Lab (MIT License). Experimental features are off by default and can be enabled separately under Experimental & Risky. AGY Lab manages accounts and updates.');
         return section(text('关于','About'),h(TP,null,h(UP,{label:labelNode,description:desc,'data-testid':'agy-setting-row-project'})));
       }`,
       'native-panels.js About Lab attribution',
@@ -473,29 +395,24 @@ async function adaptFrontendModules(libDir) {
     );
   });
 
-  // Zero background Google quota polling, never pass forceRefresh:true, skip conflict startup RPCs.
   await patchFile(path.join(libDir, 'native-ui.js'), src => {
-    src = replaceOnce(
-      src,
-      '    function syncBetaAi() {',
-      '    function syncBetaAi() {\n      if (globalThis.__agyLabManaged) return;',
-      'native-ui.js disable cloud-backed beta features',
-    );
-    src = replaceOnce(
-      src,
-      '    function needsBackgroundQuotaSync() {',
-      '    function needsBackgroundQuotaSync() {\n      if (globalThis.__agyLabManaged) return false;',
-      'native-ui.js disable background quota polling',
-    );
-    for (const [service, args] of [
-      ['svc', 'isForce ? { forceRefresh: true } : {}'],
-      ['adapter', 'isForce ? { forceRefresh: true } : {}'],
-      ['ccs', 'Boolean(isForce)'],
-    ]) {
-      const call = `return ${service}.retrieveUserQuotaSummary(`;
-      src = replaceOnce(src, `${call}${args});`, `${call}!globalThis.__agyLabManaged && ${args});`,
-        `native-ui.js disable forced cloud quota refresh (${service})`);
-    }
+    src = replaceOnce(src, "forceSource = 'manual', preferredAutoSwitchGroup = '' } = {}){",
+      "forceSource = 'manual', preferredAutoSwitchGroup = '', explicitManual = false } = {}){", 'native-ui.js explicit quota action');
+    src = replaceOnce(src, 'refreshAccount(force, { allowAutoSwitch, forceSource, preferredAutoSwitchGroup })',
+      'refreshAccount(force, { allowAutoSwitch, forceSource, preferredAutoSwitchGroup, explicitManual })', 'native-ui.js retain quota action on retry');
+    src = replaceOnce(src, '      const isForce = Boolean(force && !onCooldown);',
+      `      const allowForceRefresh = !globalThis.__agyLabManaged ||
+        (options.labForceQuotaRefresh === true && forceSource === 'manual' && explicitManual === true);
+      const isForce = Boolean(force && allowForceRefresh && !onCooldown);`, 'native-ui.js gate quota force and cooldown');
+    src = replaceOnce(src, 'return adapter.retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {});',
+      'return adapter.retrieveUserQuotaSummary(isForce ? { forceRefresh: true, ...(globalThis.__agyLabManaged && { __labManualForce: true }) } : {});',
+      'native-ui.js pass explicit quota action to adapter');
+    for (const [before, after] of [
+      ['syncRes = await refreshAccount(true);', 'syncRes = await refreshAccount(true, { explicitManual: true });'],
+      ['void Promise.resolve(refreshAccount(true))', 'void Promise.resolve(refreshAccount(true, { explicitManual: true }))'],
+      ['const shouldForceQuota = Boolean(isForce);', 'const shouldForceQuota = Boolean(isForce && (!globalThis.__agyLabManaged || manualQuota === true));'],
+      ['void refreshAccount(shouldForceQuota).catch', 'void refreshAccount(shouldForceQuota, { explicitManual: manualQuota === true }).catch'],
+    ]) src = replaceOnce(src, before, after, 'native-ui.js label manual quota actions');
     src = replaceOnce(
       src,
       '    function loadProxyStatus() {',
@@ -540,13 +457,15 @@ async function adaptFrontendModules(libDir) {
           showSessionLimitControl && h('div', { className: 'agy-ctx-limit-box', 'data-testid': 'agy-session-context-limit-box' },`,
       `      const showStepCache = !cw.compactedPending && stepTotalIn > 0;
       return h(R.Fragment, null,
-        (!extrasOnly || showStepCache) && h(R.Fragment, null,
+        (!extrasOnly || showStepCache || showSessionLimitControl) && h(R.Fragment, null,
           extrasOnly && separator('step-cache-separator'),
           h('div', { className: extrasOnly ? 'flex flex-col px-2 pt-1 pb-1.5' : 'flex flex-col px-2 pt-1.5 pb-1', 'data-testid': 'agy-context-breakdown' },
-            !extrasOnly && h(R.Fragment, null,
-              showSessionLimitControl && h('div', { className: 'agy-ctx-limit-box', 'data-testid': 'agy-session-context-limit-box' },`,
+            showSessionLimitControl && h('div', { className: 'agy-ctx-limit-box', 'data-testid': 'agy-session-context-limit-box' },`,
       'native-ui.js ContextDetails extrasOnly open',
     );
+    const contextHeading = "          h('div', { className: 'flex items-center justify-between gap-2 mb-1.5', 'data-pt-tip': sectionTip },";
+    src = replaceOnce(src, contextHeading, `          !extrasOnly && h(R.Fragment, null,\n${contextHeading}`,
+      'native-ui.js ContextDetails keep session switcher outside context breakdown');
     src = replaceOnce(
       src,
       `            })),
@@ -631,9 +550,11 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   await copyRuntimeTree(projectDir, outputDir);
   const libDir = path.join(outputDir, 'lib');
   await adaptBackendModules(libDir);
+  await adaptRiskyBackend(libDir, { patchFile, replaceOnce, labDisabledSettings: LAB_DISABLED_SETTINGS });
   await adaptExternalModelBackend(libDir, { patchFile, replaceOnce });
   await adaptPricingBackend(libDir, { patchFile, replaceOnce });
   await adaptFrontendModules(libDir);
+  await adaptRiskyFrontend(libDir, { patchFile, replaceOnce });
   await adaptExternalModelFrontend(libDir, { patchFile, replaceOnce });
   await adaptPricingFrontend(libDir, { patchFile, replaceOnce });
   await adaptSpeedCore(libDir, { patchFile, replaceOnce });

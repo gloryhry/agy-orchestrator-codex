@@ -6,7 +6,31 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { effortsFor } = require('./reasoning.cjs');
-const { SUBSCRIPTION_SPEEDS } = require('./subscription-speed.cjs');
+const { speedsFor } = require('./subscription-speed.cjs');
+
+// Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
+// stay on the host's native file-path fallback.
+const TEXT_MIME_TYPES = Object.freeze({
+  'text/*': true,
+  'text/plain': true,
+  'text/csv': true,
+  'text/markdown': true,
+  'text/html': true,
+  'text/css': true,
+  'text/javascript': true,
+  'text/x-typescript': true,
+  'text/x-python': true,
+  'text/xml': true,
+  'application/json': true,
+});
+const SUPPORTED_MIME_TYPES = Object.freeze({
+  ...TEXT_MIME_TYPES,
+  'image/png': true,
+  'image/jpeg': true,
+  'image/gif': true,
+  'image/webp': true,
+  'image/svg+xml': true,
+});
 
 const MODEL_PREFIX = 'agy-ext-';
 const SLOT_FIRST = 1200;
@@ -91,6 +115,7 @@ function groupsFor(connection) {
     connectionId: connection.id,
     contextTokens,
     outputTokens: outputTokensFor(connection, contextTokens),
+    ...(connection.supportsImages === true && { supportsImages: true }),
     ...(iconDetails ? { iconDetails } : {}),
   };
 
@@ -104,10 +129,8 @@ function groupsFor(connection) {
   }
 
   const groups = [family(group, label)];
-  if (connection.authType === 'siwc') {
-    for (const speed of SUBSCRIPTION_SPEEDS) {
-      if (connection[speed.field] === true) groups.push(family(`${group}-${speed.id}`, `${label} ${speed.label}`, speed.id));
-    }
+  for (const speed of speedsFor(connection)) {
+    if (connection[speed.field] === true) groups.push(family(`${group}-${speed.id}`, `${label} ${speed.label}`, speed.id));
   }
   return groups;
 }
@@ -171,12 +194,14 @@ function placeholderNumber(value) {
 }
 
 function catalogueEntry(variant, slot) {
+  const supportsImages = variant.supportsImages === true;
   return {
     displayName: variant.label,
     model: `MODEL_PLACEHOLDER_M${slot}`,
     apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
     modelProvider: 'MODEL_PROVIDER_GOOGLE',
-    supportsImages: false,
+    supportsImages,
+    supportedMimeTypes: { ...(supportsImages ? SUPPORTED_MIME_TYPES : TEXT_MIME_TYPES) },
     supportsThinking: Boolean(variant.effort),
     recommended: true,
     maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
@@ -251,5 +276,6 @@ function contextTokensOf(value) {
 }
 
 module.exports = {
-  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS, SlotTable, contextTokensOf, groupsFor, iconDetailsFor, injectCatalogue, resolveVariant, variantsFor,
+  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS, SUPPORTED_MIME_TYPES,
+  SlotTable, contextTokensOf, groupsFor, iconDetailsFor, injectCatalogue, resolveVariant, variantsFor,
 };

@@ -208,6 +208,31 @@ test('in-place installer rejects an agy source downgraded after the updater prob
   assert.doesNotMatch(update.stdout.text, /已更新至/);
 });
 
+test('in-place update keeps the existing CLI when the source would remove Google login', {
+  skip: skipShellFixture,
+}, async t => {
+  const update = makeUpdate(t);
+  update.installInfo.googleLogin = true;
+  fs.writeFileSync(update.marker, JSON.stringify(update.installInfo));
+  const source = path.join(update.dir, 'local-only-agy');
+  fs.writeFileSync(source, agyFixture('1.5.25', 'local-only executable'), { mode: 0o755 });
+  fs.mkdirSync(update.dataDir);
+  const modeFile = path.join(update.dataDir, 'mode.json');
+  const mode = JSON.stringify({ mode: 'google' });
+  fs.writeFileSync(modeFile, mode);
+  const entry = path.join(update.binDir, 'agy-lab');
+  const command = '#!/bin/sh\n# Antigravity Lab CLI\n# original entry\n';
+  fs.writeFileSync(entry, command, { mode: 0o755 });
+  const before = installedFiles(update);
+
+  await assert.rejects(update.run(realInstallerFiles(), { args: ['--source', source] }),
+    error => /原地更新不能移除现有的 Google 登录能力.*--source/.test(error.stderr));
+  assert.deepEqual(installedFiles(update), before);
+  assert.equal(fs.readFileSync(entry, 'utf8'), command);
+  assert.equal(fs.readFileSync(modeFile, 'utf8'), mode);
+  assert.doesNotMatch(update.stdout.text, /已更新至/);
+});
+
 test('CLI updater rejects wrong or invalid package versions before running archive code', {
   skip: skipShellFixture,
 }, async t => {

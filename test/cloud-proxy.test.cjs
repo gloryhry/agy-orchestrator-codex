@@ -17,7 +17,7 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function fixture(context, handler, external) {
+async function fixture(context, handler, external, options) {
   const received = [];
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
@@ -28,7 +28,7 @@ async function fixture(context, handler, external) {
   const origin = await listen(upstream);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-proxy-test-'));
   const inventoryFile = path.join(directory, 'inventory.json');
-  const proxy = await startCloudProxy({ upstream: origin + '/', inventoryFile, external });
+  const proxy = await startCloudProxy({ upstream: origin + '/', inventoryFile, external, ...options });
   context.after(async () => {
     await proxy.close();
     upstream.closeAllConnections();
@@ -59,6 +59,269 @@ test('forwards requests unchanged and streams responses back', async context => 
   assert.equal(received[0].headers['x-goog-custom'], 'kept');
 });
 
+
+test('forwards a generation larger than 64 MiB without changing its body', async context => {
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const external = { matches: model => model === 'agy-ext-fixture', handle };
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), external);
+  const pathname = '/v1internal:streamGenerateContent';
+  const prefix = Buffer.from('{"request":{"contents":[{"parts":[{"text":"');
+  const suffix = Buffer.from('"}]}]},"model":"gemini-test"}');
+  const block = Buffer.alloc(1024 * 1024, 'x');
+  const blockCount = 65;
+  const bodySize = prefix.length + blockCount * block.length + suffix.length;
+  const body = Readable.from((function* () {
+    yield prefix;
+    for (let i = 0; i < blockCount; i++) yield block;
+    yield suffix;
+  })());
+  const response = await fetch(proxy.url + pathname, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(bodySize) },
+    body, duplex: 'half',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'upstream');
+  assert.equal(handle.mock.callCount(), 0);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].body.length, bodySize);
+  const forwarded = received[0].body;
+  assert.ok(forwarded.subarray(0, prefix.length).equals(prefix));
+  assert.ok(forwarded.subarray(-suffix.length).equals(suffix));
+  for (let offset = prefix.length; offset < bodySize - suffix.length; offset += block.length) {
+    assert.ok(forwarded.subarray(offset, offset + block.length).equals(block));
+  }
+  const [row] = proxy.inventory.snapshot();
+  assert.deepEqual(row.statuses, { 200: 1 });
+  assert.deepEqual(row.models, { 'gemini-test': 1 });
+  assert.equal(row.requestShape, undefined);
+});
+
+test('rejects oversized buffered uploads from the headers or as chunks arrive', { timeout: 5000 }, async context => {
+  const limit = 1024;
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'),
+    { matches: () => false }, { maxRequestBody: limit });
+  const path = '/v1internal:streamGenerateContent';
+  const fixed = http.request(proxy.url, { method: 'POST', path, headers: { 'content-length': String(limit + 1) } });
+  const chunked = http.request(proxy.url, { method: 'POST', path, headers: { 'transfer-encoding': 'chunked' } });
+  context.after(() => { fixed.destroy(); chunked.destroy(); });
+
+  const fixedResponse = once(fixed, 'response');
+  fixed.flushHeaders(); // The proxy must return 413 even though the client never sends any body bytes.
+  const chunkedResponse = once(chunked, 'response');
+  chunked.write(Buffer.alloc(limit));
+  chunked.write(Buffer.alloc(1)); // No terminating chunk: the limit is enforced during the upload.
+
+  for (const [response] of await Promise.all([fixedResponse, chunkedResponse])) {
+    const chunks = [];
+    for await (const chunk of response) chunks.push(chunk);
+    assert.equal(response.statusCode, 413);
+    assert.equal(response.headers.connection, 'close');
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
+  }
+  assert.equal(received.length, 0);
+  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === path).statuses, { rejected: 2 });
+});
+
+for (const streaming of [false, true]) {
+  test(`records an interrupted ${streaming ? 'streamed' : 'buffered'} request body as aborted`, { timeout: 5000 },
+    context => interruptedUpload(context, streaming));
+}
+
+async function interruptedUpload(context, streaming) {
+  const resolving = Promise.withResolvers();
+  const options = streaming ? {
+    allowLoopback: true,
+    resolveProxy(_url, { signal }) {
+      resolving.resolve();
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  } : {};
+  const external = streaming ? undefined : { matches: () => false };
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), external, options);
+  const recorded = Promise.withResolvers();
+  const record = proxy.inventory.record.bind(proxy.inventory);
+  context.mock.method(proxy.inventory, 'record', event => {
+    record(event);
+    recorded.resolve(event);
+  });
+  const path = '/v1internal:streamGenerateContent';
+  const request = http.request(proxy.url, {
+    method: 'POST', path, headers: { expect: '100-continue', 'content-length': '1024' },
+  });
+  const continued = once(request, 'continue');
+  request.write('{}');
+  await continued;
+  if (streaming) await resolving.promise;
+  request.on('error', () => {});
+  request.destroy();
+
+  assert.equal((await recorded.promise).status, 'aborted');
+  assert.deepEqual(proxy.inventory.snapshot()[0].statuses, { aborted: 1 });
+  assert.equal(received.length, 0);
+}
+
+for (const external of [undefined, { matches: () => false }]) {
+  const path = external ? '/v1internal:uploadPerformanceProfile' : '/v1internal:streamGenerateContent';
+  test(`streams ${path} above the buffer cap with either HTTP framing`, async context => {
+    const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), external,
+      { maxRequestBody: 1024 });
+    const body = Buffer.alloc(64 * 1024, 0xa5);
+    const fixed = await fetch(proxy.url + path, { method: 'POST', body });
+    assert.equal(fixed.status, 200);
+    assert.equal(await fixed.text(), 'upstream');
+    assert.equal(received[0].headers['content-length'], String(body.length));
+    assert.deepEqual(received[0].body, body);
+
+    // Node does not auto-enable chunking for every method (including DELETE).
+    const chunked = http.request(proxy.url, { path, method: 'DELETE', headers: { 'transfer-encoding': 'chunked' } });
+    const ready = once(chunked, 'response');
+    chunked.write(body.subarray(0, 1024));
+    chunked.end(body.subarray(1024));
+    const [response] = await ready;
+    for await (const _ of response) { /* Drain the response. */ }
+    assert.equal(response.statusCode, 200);
+    assert.equal(received[1].headers['transfer-encoding'], 'chunked');
+    assert.equal(received[1].headers['content-length'], undefined);
+    assert.deepEqual(received[1].body, body);
+  });
+}
+
+test('delivers a complete early upstream rejection before the upload finishes', { timeout: 5000 }, async context => {
+  const upstream = http.createServer((request, response) => {
+    request.once('data', () => {
+      response.writeHead(413);
+      response.write('upstream rejected ');
+      setImmediate(() => response.end('the upload'));
+    });
+  });
+  const origin = await listen(upstream);
+  const proxy = await startCloudProxy({ upstream: origin, maxRequestBody: 1024 });
+  context.after(async () => {
+    await proxy.close();
+    upstream.closeAllConnections();
+    await new Promise(resolve => upstream.close(resolve));
+  });
+  const path = '/v1internal:uploadPerformanceProfile';
+  const request = http.request(proxy.url, { method: 'POST', path, headers: { 'content-length': '131072' } });
+  context.after(() => request.destroy());
+  const ready = once(request, 'response');
+  request.write(Buffer.alloc(4096));
+  const [response] = await ready;
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  assert.equal(response.statusCode, 413);
+  assert.equal(response.headers.connection, 'close');
+  assert.equal(Buffer.concat(chunks).toString(), 'upstream rejected the upload');
+  assert.deepEqual(proxy.inventory.snapshot()[0].statuses, { 413: 1 });
+});
+
+for (const { name, model, prompt, local, skipsParse, streaming } of [
+  { name: 'ordinary Google model', model: 'gemini-large', skipsParse: true },
+  { name: 'ordinary Google model without an external route', model: 'gemini-large', skipsParse: true, streaming: true },
+  { name: 'escaped external model', model: String.raw`\u0061gy-ext-demo`, local: true },
+  { name: 'Google prompt with a Lab prefix', model: 'gemini-large', prompt: 'agy-ext-' },
+]) {
+  test(`routes a large request with ${name} safely`, async context => {
+    const handle = context.mock.fn((_value, response) => response.writeHead(204).end());
+    const external = { modelPrefix: 'agy-ext-', matches: model => model?.startsWith('agy-ext-'), handle };
+    const { proxy, received } = await fixture(context, (_request, response) => response.writeHead(204).end(),
+      streaming ? undefined : external);
+    const original = JSON.parse;
+    let largeParses = 0;
+    context.mock.method(JSON, 'parse', (value, reviver) => {
+      if (typeof value === 'string' && value.length > 8 * 1024 * 1024) largeParses++;
+      return original(value, reviver);
+    });
+    const body = Buffer.from(`{"request":{"contents":[{"parts":[{"text":"${prompt ?? ''}${'x'.repeat(9 * 1024 * 1024)}"}]}]},"model":"${model}"}`);
+    const response = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+      method: 'POST', body, headers: { 'content-type': 'application/json' },
+    });
+    assert.equal(response.status, 204);
+    assert.equal(largeParses, skipsParse ? 0 : 1);
+    assert.equal(handle.mock.callCount(), local ? 1 : 0);
+    if (local) {
+      assert.equal(handle.mock.calls[0].arguments[0].model, 'agy-ext-demo');
+      assert.equal(received.length, 0);
+      assert.equal(proxy.inventory.snapshot()[0].unparsedJsonRequests, undefined);
+      return;
+    }
+    assert.equal(received.length, 1);
+    assert.deepEqual(received[0].body, body);
+    const [row] = proxy.inventory.snapshot();
+    assert.deepEqual(row.statuses, { 204: 1 });
+    assert.deepEqual(row.models, skipsParse ? {} : { 'gemini-large': 1 });
+    assert.equal(row.unparsedJsonRequests, skipsParse ? 1 : undefined);
+  });
+}
+
+for (const active of [true, false]) {
+  test(`${active ? 'locally reviews' : 'forwards unparsed'} a large native-model verdict request when Auto Review is ${active ? 'active' : 'default'}`, async context => {
+    const { createNativeRoute } = require('../lab/native-route.cjs');
+    const { createAutoReviewController } = require('../lab/auto-review.cjs');
+    const { SignatureStore } = require('../lab/native-signatures.cjs');
+    const { PromptStability } = require('../lab/prompt-stability.cjs');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-proxy-review-'));
+    context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const connections = [{ id: 'reviewer', model: 'third-reviewer', baseUrl: 'https://example.test/v1', reviewOnly: true }];
+    const autoReview = createAutoReviewController({
+      directory, listConnections: () => connections,
+      getConnection: async () => ({ ...connections[0], apiKey: 'third-party-key' }),
+      getChatgptAccessToken: async () => { throw new Error('ChatGPT must not be used'); },
+    });
+    if (active) autoReview.write({ mode: 'connection', connectionId: 'reviewer' });
+    const generated = [];
+    const route = createNativeRoute({
+      listConnections: () => connections,
+      getConnection: async () => { throw new Error('normal route must not be used'); },
+      autoReview,
+      signatures: new SignatureStore(path.join(directory, 'signatures.json')),
+      stability: new PromptStability(path.join(directory, 'native-tool-catalog.json')),
+      generate: async ({ connection, onChunk }) => {
+        generated.push(connection.model);
+        await onChunk({ candidates: [{ content: { role: 'model', parts: [{
+          functionCall: { id: 'call_verdict', name: 'submit_verdict', args: { reversible: true, reason: 'read only' } },
+        }] }, finishReason: 'STOP' }] });
+      },
+    });
+    const canSkipParse = context.mock.method(route, 'canSkipParse');
+    const { proxy, received } = await fixture(context, (_request, response) => response.writeHead(204).end(), route);
+    const original = JSON.parse;
+    let largeParses = 0;
+    context.mock.method(JSON, 'parse', (value, reviver) => {
+      if (typeof value === 'string' && value.length > 8 * 1024 * 1024) largeParses++;
+      return original(value, reviver);
+    });
+    const envelope = { model: 'gemini-4-hydrogen-medium', request: {
+      systemInstruction: { parts: [{ text: 'You are a command safety adjudicator.' }] },
+      contents: [{ role: 'user', parts: [{ text: `Classify command: ls -la ${'x'.repeat(9 * 1024 * 1024)}` }] }],
+      tools: [{ functionDeclarations: [
+        { name: 'submit_verdict', parameters: { type: 'OBJECT', properties: { reversible: { type: 'BOOLEAN' } } } },
+      ] }],
+    } };
+    const body = Buffer.from(JSON.stringify(envelope));
+    const response = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+      method: 'POST', body, headers: { 'content-type': 'application/json' },
+    });
+    const text = await response.text();
+    assert.equal(canSkipParse.mock.callCount(), 1);
+    assert.equal(canSkipParse.mock.calls[0].result, !active);
+    if (active) {
+      assert.equal(response.status, 200);
+      assert.match(text, /submit_verdict/);
+      assert.equal(largeParses, 1);
+      assert.deepEqual(generated, ['third-reviewer']);
+      assert.equal(received.length, 0, 'an active review must never reach Google');
+      return;
+    }
+    assert.equal(response.status, 204);
+    assert.equal(largeParses, 0);
+    assert.deepEqual(generated, []);
+    assert.equal(received.length, 1);
+    assert.deepEqual(received[0].body, body);
+    const [row] = proxy.inventory.snapshot();
+    assert.equal(row.unparsedJsonRequests, 1);
+  });
+}
 
 test('answers a probe once without forwarding or recording it', async context => {
   const { proxy, received } = await fixture(context, (_request, response) => response.end('{}'));

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bundle_cli import google_login_target, identify_foreign_cli, patch_cli  # noqa: E402
 
-SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26")
+SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26", "1.5.27")
 SUPPORTED_CLI_VERSION = SUPPORTED_CLI_VERSIONS[-1]
 PRODUCT = "Antigravity Lab CLI"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -153,15 +153,18 @@ def check_existing(cli_dir, entry, source, windows):
     if source == cli_dir or cli_dir in source.parents:
         raise RuntimeError("请选择原版 agy，不能将 Lab 副本作为安装源。")
     marker = cli_dir / "install.json"
+    existing = {}
     if marker.exists():
         with marker.open(encoding="utf-8") as stream:
-            if json.load(stream).get("product") != PRODUCT:
-                raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
+            existing = json.load(stream)
+        if existing.get("product") != PRODUCT:
+            raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
     elif cli_dir.exists() and any(not path.name.startswith(STAGING_PREFIX) for path in cli_dir.iterdir()):
         # An installer killed during its first run leaves only its staging directory.
         raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
     if entry and os.path.lexists(entry) and (entry.is_symlink() or not entry.is_file() or not is_owned_entry(entry, windows)):
         raise RuntimeError(f"命令已存在，已保留：{entry}")
+    return existing
 
 
 def read_lab_version():
@@ -197,7 +200,7 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     entry = None if portable else bin_dir / command
     if portable and installed_version is None and cli_dir.exists() and any(cli_dir.iterdir()):
         raise RuntimeError(f"构建目录必须为空：{cli_dir}")
-    check_existing(cli_dir, entry, source, windows)
+    existing = check_existing(cli_dir, entry, source, windows)
     check_node(node)
     # For a foreign target the exact official executable digest identifies the version.
     if not foreign:
@@ -207,6 +210,9 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
         require_non_downgrade(version, installed_version)
     if not foreign:
         target = google_login_target(source, version)
+    if installed_version is not None and existing.get("googleLogin") is True and target is None:
+        raise RuntimeError("原地更新不能移除现有的 Google 登录能力。"
+                           "请为 --source 指定支持 Google 登录的官方 agy。")
     modules = cli_modules(launcher_source)
 
     cli_dir.mkdir(parents=True, exist_ok=True)

@@ -19,6 +19,12 @@ function reportedContext(model) {
   return Number.isInteger(value) && value > 0 ? { contextTokens: value } : {};
 }
 
+function reportedImageSupport(model) {
+  if (typeof model.supports_vision === 'boolean') return { supportsImages: model.supports_vision };
+  const modalities = model.input_modalities ?? model.architecture?.input_modalities;
+  return Array.isArray(modalities) ? { supportsImages: modalities.includes('image') } : {};
+}
+
 async function discoverModels({ baseUrl, apiKey, authType }, signal) {
   const url = (authType === 'siwc' ? SIWC_RESOURCE_URL : normalizeBaseUrl(baseUrl.trim())) + '/models';
   const headers = { accept: 'application/json', ...clientHeaders({ baseUrl, authType }) };
@@ -35,7 +41,7 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
       const reasoningEfforts = normalizeReasoningEfforts(model.supported_reasoning_efforts ?? model.reasoning_efforts);
       entries.set(model.slug, {
         id: model.slug, ...(displayName ? { displayName } : {}),
-        ...(reasoningEfforts.length ? { reasoningEfforts } : {}), ...reportedContext(model),
+        ...(reasoningEfforts.length ? { reasoningEfforts } : {}), ...reportedContext(model), ...reportedImageSupport(model),
       });
     }
     return [...entries.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -49,7 +55,10 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
     const reasoningEfforts = normalizeReasoningEfforts(
       model.supported_reasoning_efforts ?? model.reasoning_efforts,
     );
-    models.set(model.id, { id: model.id, ...(reasoningEfforts.length ? { reasoningEfforts } : {}), ...reportedContext(model) });
+    models.set(model.id, {
+      id: model.id, ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
+      ...reportedContext(model), ...reportedImageSupport(model),
+    });
   }
   return [...models.values()].sort((left, right) => left.id.localeCompare(right.id, undefined, { numeric: true }));
 }

@@ -77,8 +77,8 @@ function detectTargetPath({ platform = process.platform, appPath, execPath = pro
     if (resolved.includes('/AppTranslocation/')) {
       return { path: resolved, translocated: true, relaunch: resolved };
     }
-    const launcher = path.join(resolved, 'Contents', 'MacOS', 'AGYLabLauncher');
-    if (!fs.existsSync(launcher)) return null;
+    const executables = path.join(resolved, 'Contents', 'MacOS');
+    if (![DISPLAY_NAME, 'AGYLabLauncher'].some(name => fs.existsSync(path.join(executables, name)))) return null;
     return { path: resolved, translocated: false, relaunch: resolved };
   }
   if (!execPath) return null;
@@ -296,13 +296,35 @@ async function isPythonUsable(command, args = []) {
   }
 }
 
+async function findMacPython() {
+  const applePython = '/usr/bin/python3';
+  const onPath = (process.env.PATH || '').split(path.delimiter)
+    .filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, 'python3'));
+  const framework = 'Library/Frameworks/Python.framework/Versions/Current/bin/python3';
+  // Keep the standalone locations in sync with Install.command.
+  const candidates = new Set([
+    ...onPath, path.join(os.homedir(), framework), `/${framework}`,
+    '/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/opt/local/bin/python3',
+  ]);
+  candidates.delete(applePython);
+  for (const command of candidates) {
+    if (await isPythonUsable(command)) return { command, args: [] };
+  }
+  // Don't invoke Apple's shim if it would open a developer-tools installation prompt.
+  try {
+    await execFileAsync('/usr/bin/xcode-select', ['-p'], { timeout: 5000 });
+  } catch {
+    return null;
+  }
+  return await isPythonUsable(applePython) ? { command: applePython, args: [] } : null;
+}
+
 async function findPython({ cacheDir, platform = process.platform } = {}) {
+  if (platform === 'darwin') return findMacPython();
   const candidates = [];
   if (platform === 'win32') {
     if (cacheDir) candidates.push([path.join(cacheDir, 'python', `python-${WIN_PYTHON_VERSION}`, 'python.exe'), []]);
     candidates.push(['py', ['-3']], ['python', []], ['python3', []]);
-  } else if (platform === 'darwin') {
-    candidates.push(['python3', []], ['/usr/bin/python3', []]);
   } else {
     if (cacheDir) candidates.push([path.join(cacheDir, 'python', LINUX_PYTHON_DIR, 'bin', 'python3'), []]);
     candidates.push(['python3', []]);
@@ -317,7 +339,7 @@ async function ensurePython({ cacheDir, platform = process.platform, fetchImpl =
   const existing = await findPython({ cacheDir, platform });
   if (existing) return existing;
   if (platform === 'darwin') {
-    throw new Error('找不到可用的 Python 3.9+。请先在终端运行 xcode-select --install。');
+    throw new Error('找不到可用的 Python 3.9+。请安装 Python（https://www.python.org/downloads/macos/）后再更新。');
   }
   if (!cacheDir) throw new Error('找不到 Python 3.9+，且未提供缓存目录。');
   const pythonBase = path.join(cacheDir, 'python');

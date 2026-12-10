@@ -36,11 +36,9 @@ def archive_for_source(source):
 
 def check_build_tools(source):
     if (Path(source) / "Contents" / "Resources" / "bin" / "language_server").is_file():
-        xcrun = shutil.which("xcrun")
-        if not xcrun or subprocess.run(
-            [xcrun, "--find", "clang"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ).returncode:
-            raise RuntimeError("请先安装 Xcode Command Line Tools：在终端运行 xcode-select --install。")
+        missing = [tool for tool in ("ditto", "codesign") if not shutil.which(tool)]
+        if missing:
+            raise RuntimeError(f"macOS 构建缺少系统工具：{', '.join(missing)}。")
 
 
 def cached_asar_path(cache_dir):

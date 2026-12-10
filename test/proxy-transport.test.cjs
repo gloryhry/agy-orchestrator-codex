@@ -720,3 +720,101 @@ test('DIRECT uses its own transport even when Node is configured to proxy local 
   assert.equal(stdout.trim(), 'direct fixture');
   assert.equal(proxyHits, 0);
 });
+
+test('subscription retries transient proxy tunnel setup disconnects before the origin sees a POST', TIME_LIMIT, async t => {
+  const credentials = createTestCertificate(t);
+  if (!credentials) return;
+  const received = [];
+  const origin = await listening(t, https.createServer(credentials, async (request, response) => {
+    received.push([request.method, await bodyText(request)]);
+    response.end('tunnel recovered');
+  }));
+  let connects = 0;
+  const server = http.createServer();
+  server.on('connect', (_request, socket) => {
+    connects++;
+    if (connects === 1) {
+      socket.end();
+      return;
+    }
+    if (connects === 2) {
+      socket.end('HTTP/1.1 200 Connection Established\r\n\r\n');
+      return;
+    }
+    bridge(socket, origin, () => socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'));
+  });
+  const proxy = await listening(t, server);
+  const options = useProxy(t, proxy.url, 'http', { ca: credentials.cert });
+  const failures = [];
+  const response = await postStream(`https://${origin.authority}/responses`, { method: 'POST', body: 'fixture prompt' }, {
+    avoidReplay: true, delay: 0,
+    fetch: (url, init) => proxyFetch(url, init, options),
+    onTransportFailure: failure => failures.push(failure),
+  });
+  assert.equal(await response.text(), 'tunnel recovered');
+  assert.equal(connects, 3);
+  assert.deepEqual(received, [['POST', 'fixture prompt']]);
+  assert.deepEqual(failures.map(({ elapsedMs, ...fields }) => fields), [
+    { stage: 'connect', code: 'ECONNRESET', retry: 'connect' },
+    { stage: 'connect', code: 'ECONNRESET', retry: 'connect' },
+  ]);
+});
+
+test('proxy tunnel refusal fails immediately at connect stage without claiming replay risk', TIME_LIMIT, async t => {
+  let connects = 0;
+  const server = http.createServer();
+  server.on('connect', (_request, socket) => {
+    connects++;
+    socket.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n');
+  });
+  const proxy = await listening(t, server);
+  const options = useProxy(t, proxy.url);
+  for (const avoidReplay of [true, false]) {
+    const failures = [];
+    await assert.rejects(
+      postStream(`https://${proxy.authority}/responses`, { method: 'POST', body: 'fixture' }, {
+        avoidReplay, delay: 0,
+        fetch: (url, init) => proxyFetch(url, init, options),
+        onTransportFailure: failure => failures.push(failure),
+      }),
+      error => /EPROTO: HTTP proxy refused CONNECT \(status 407\)/.test(error.message)
+        && !/服务端可能已收到请求|已自动重试/.test(error.message),
+    );
+    assert.deepEqual(failures.map(({ elapsedMs, ...fields }) => fields), [{ stage: 'connect', code: 'EPROTO' }]);
+  }
+  assert.equal(connects, 2);
+});
+
+test('subscription retries proxy tunnel establishment timeouts as connect failures', TIME_LIMIT, async t => {
+  const { createTunnelAgent } = require('../lab/proxy-tunnel.cjs');
+  const pendingSockets = [];
+  const server = http.createServer();
+  server.on('connect', (_request, socket) => {
+    pendingSockets.push(socket);
+  });
+  t.after(() => { for (const socket of pendingSockets) socket.destroy(); });
+  const proxy = await listening(t, server);
+  const agent = createTunnelAgent({ type: 'http', host: LOOPBACK, port: proxy.port }, 'https:', { timeoutMs: 40 });
+  t.after(() => agent.destroy());
+  const pool = {
+    open(target, _route, options, callback) {
+      return https.request(target, { ...options, agent, tunnelSignal: options.signal }, callback);
+    },
+  };
+  let attempts = 0;
+  const failures = [];
+  await assert.rejects(
+    postStream('https://example.invalid/responses', { method: 'POST', body: 'fixture' }, {
+      avoidReplay: true, delay: 0, onPost: () => { attempts++; },
+      fetch: (url, init) => proxyFetch(url, init, { pool, resolver: () => ({ type: 'http', url: proxy.url }) }),
+      onTransportFailure: failure => failures.push(failure),
+    }),
+    /ETIMEDOUT: Proxy tunnel establishment timed out\)，已自动重试 5 次/,
+  );
+  assert.equal(attempts, 6);
+  assert.ok(pendingSockets.length >= 1);
+  assert.deepEqual(failures.map(({ elapsedMs, ...fields }) => fields), [
+    ...Array.from({ length: 5 }, () => ({ stage: 'connect', code: 'ETIMEDOUT', retry: 'connect' })),
+    { stage: 'connect', code: 'ETIMEDOUT' },
+  ]);
+});

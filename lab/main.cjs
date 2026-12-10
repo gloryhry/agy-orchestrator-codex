@@ -14,7 +14,19 @@ if (process.platform === 'linux') {
 const proxy = require('./proxy-desktop.cjs').initProxy(app, session);
 const mcpImport = require('./mcp-import.cjs');
 const powertoolsEnabled = Boolean(require('./powertools.cjs').enablePowertools(app, session, ipcMain));
-const labShell = require('./lab-shell.cjs').createLabShell({ app, session, BrowserWindow, powertoolsEnabled });
+const labShell = require('./lab-shell.cjs').createLabShell({
+  app,
+  session,
+  BrowserWindow,
+  powertoolsEnabled,
+  onHubReady: contents => {
+    // Do not touch the keyring until the Hub has loaded and Lab UI listeners are attached.
+    setImmediate(() => {
+      if (!labShell.isEligibleHubSender({ sender: contents })) return;
+      try { contents.send('agy-lab:siwc-quota-changed', chatgptQuota.warmUp()); } catch { /* window closing */ }
+    });
+  },
+});
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
@@ -34,7 +46,7 @@ app.once('ready', () => {
 // Optional build features are initialized here before the language server starts.
 const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
-const { subscriptionSpeed } = require('./subscription-speed.cjs');
+const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
 const { inventoryPath, skippedModelLabels, autoReviewController } = require('./cloud-desktop.cjs');
 const { probeAutoReview } = require('./auto-review-probe.cjs');
@@ -67,16 +79,21 @@ app.once('ready', () => {
     broadcastUiEvent('agy-lab:google-renewal-changed');
     googleQuota.notifyChanged();
   });
-  const unsubscribeSiwcQuota = chatgptQuota.subscribe(() => broadcastUiEvent('agy-lab:siwc-quota-changed'));
+  const unsubscribeSiwcQuota = chatgptQuota.subscribe(event =>
+    broadcastUiEvent('agy-lab:siwc-quota-changed', event?.snapshot ?? null));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
+  const onResume = () => {
+    renew();
+    chatgptQuota.warmUp();
+  };
   const timer = setInterval(renew, 60000);
   timer.unref();
-  powerMonitor.on('resume', renew);
+  powerMonitor.on('resume', onResume);
   app.once('will-quit', () => {
     clearInterval(timer);
-    powerMonitor.off('resume', renew);
+    powerMonitor.off('resume', onResume);
     unsubscribe();
     unsubscribeSiwcQuota();
     labShell.dispose();
@@ -217,6 +234,7 @@ register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
 register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-placement', connections.setPlacement);
+register('set-image-support', connections.setImageSupport);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
 register('auto-review-get', () => {
   try { return { config: autoReviewController().read() }; }
@@ -289,9 +307,8 @@ register('test', async (id, mode) => {
     }
     const speed = subscriptionSpeed(mode);
     if (speed) {
-      if (connection.authType !== 'siwc' || !connection[speed.field]) {
-        throw new Error(`请先为这个订阅模型勾选「同时提供 ${speed.label} 版」。`);
-      }
+      if (!supportsSpeed(connection, speed.id)) throw new Error(`该连接不支持 ${speed.label} 版。`);
+      if (connection[speed.field] !== true) throw new Error(`请先为这个模型勾选「同时提供 ${speed.label} 版」。`);
       return await probeChat(connection, signal, { serviceTier: speed.id });
     }
     return await probeChat(connection, signal);

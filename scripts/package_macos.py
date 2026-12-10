@@ -47,10 +47,10 @@ def package_macos(app, version, output, edition='basic'):
         shutil.copytree(app, staged, symlinks=True)
         set_release_version(staged, values["version"], edition)
         (volume / "Applications").symlink_to("/Applications", target_is_directory=True)
-        run("codesign", "--force", "--sign", "-", "--options", "runtime", "--timestamp=none", staged)
+        # Electron runs V8 JIT without hardened runtime entitlements.
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", staged)
         run("codesign", "--verify", "--deep", "--strict", staged)
-        for executable in [staged / "Contents/MacOS/AGYLabLauncher",
-                           staged / "Contents/Resources/Electron.app/Contents/MacOS/Electron",
+        for executable in [staged / "Contents/MacOS" / DISPLAY_NAME,
                            staged / "Contents/Resources/bin/language_server"]:
             run("lipo", executable, "-verify_arch", "arm64")
         image = scratch / "release.dmg"

@@ -161,6 +161,23 @@ function wireApiField(row) {
   return select;
 }
 
+function imageField(row) {
+  const label = document.createElement('label');
+  label.className = 'check';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = row.supportsImages === true;
+  box.disabled = busy;
+  box.onchange = () => runBusy('正在保存…', async () => {
+    try {
+      await api.setImageSupport(row.id, box.checked);
+      $('status').textContent = '重启 Lab 后生效。';
+    } finally { await renderConnections(); }
+  });
+  label.append(box, '图片附件');
+  return label;
+}
+
 // Chooses catalogue placement; review-only connections stay out of all model pickers.
 function placementField(row) {
   const select = document.createElement('select');
@@ -184,7 +201,7 @@ function placementField(row) {
   return select;
 }
 
-function subscriptionSpeedField(row, speed, test) {
+function speedField(row, speed, test) {
   const field = document.createElement('div');
   const label = document.createElement('label');
   const box = document.createElement('input');
@@ -192,7 +209,7 @@ function subscriptionSpeedField(row, speed, test) {
   const caption = `同时提供 ${speed.label} 版`;
   field.className = 'subscription-speed';
   label.className = 'check';
-  label.title = `选用 ${speed.label} 版可能消耗更多订阅额度`;
+  label.title = row.authType === 'siwc' ? `选用 ${speed.label} 版可能消耗更多订阅额度` : '选用 Fast 版可能产生更高的 API 费用';
   box.type = 'checkbox';
   box.checked = speed.enabled;
   box.disabled = busy;
@@ -338,9 +355,9 @@ async function renderConnections() {
     actions.className = 'model-actions';
     header.append(title, remove);
     actions.append(add, chat, tools);
-    for (const speed of row.speedOptions || []) controls.append(subscriptionSpeedField(row, speed, test));
+    for (const speed of row.speedOptions || []) controls.append(speedField(row, speed, test));
     if (row.wireApiChoosable) controls.append(wireApiField(row));
-    controls.append(placementField(row), effortsField(row), contextField(row), actions);
+    controls.append(placementField(row), imageField(row), effortsField(row), contextField(row), actions);
     item.append(header, controls);
     $('list').append(item);
   }

@@ -59,9 +59,10 @@ function outboundRequests(t, connection) {
   let outgoing;
   mockUpstream(t, async (url, options) => {
     outgoing = { url, headers: options.headers, payload: JSON.parse(options.body) };
+    const output = [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }];
     const event = String(url).endsWith('/responses')
-      ? { type: 'response.completed', response: { status: 'completed', output: [] } }
-      : { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] };
+      ? { type: 'response.completed', response: { status: 'completed', output } }
+      : { choices: [{ index: 0, delta: { content: 'Done' }, finish_reason: 'stop' }] };
     return new Response(`data: ${JSON.stringify(event)}\n\n`);
   });
   const model = variantsFor(connection).find(variant => variant.effort === 'high').id;

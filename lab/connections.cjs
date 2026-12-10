@@ -7,7 +7,7 @@ const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
 const { effortsFor, wireApiChoosable } = require('./reasoning.cjs');
-const { SUBSCRIPTION_SPEEDS, subscriptionSpeed } = require('./subscription-speed.cjs');
+const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
 const credentials = require('./credential-storage.cjs').credentialStorage(safeStorage);
@@ -31,20 +31,19 @@ function write(rows) {
 }
 
 function publicRow(row) {
-  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly, reviewOnly } = row;
+  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly, reviewOnly, supportsImages } = row;
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(wireApi ? { wireApi } : {}),
     ...(reviewOnly ? { reviewOnly: true } : orchestratorOnly ? { orchestratorOnly } : {}),
+    ...(typeof supportsImages === 'boolean' ? { supportsImages } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
     ...(effortOverride ? { effortOverride } : {}),
   };
-  if (authType === 'siwc') {
-    result.authType = authType;
-    for (const { field } of SUBSCRIPTION_SPEEDS) {
-      if (row[field] === true) result[field] = true;
-    }
+  if (authType === 'siwc') result.authType = authType;
+  for (const { field } of speedsFor(result)) {
+    if (row[field] === true) result[field] = true;
   }
   return result;
 }
@@ -75,12 +74,13 @@ function setContextTokens(id, value) {
 
 // What the connections window shows: the levels in effect and whether the user chose them.
 function describeConnections() {
-  return listConnections().map(row => ({
-    ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
-    ...(row.authType === 'siwc' && {
-      speedOptions: SUBSCRIPTION_SPEEDS.map(({ id, field, label }) => ({ id, label, enabled: row[field] === true })),
-    }),
-  }));
+  return listConnections().map(row => {
+    const speedOptions = speedsFor(row).map(({ id, field, label }) => ({ id, label, enabled: row[field] === true }));
+    return {
+      ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
+      ...(speedOptions.length && { speedOptions }),
+    };
+  });
 }
 
 // Sets the user's own levels for a connection, in the standard order; `null` returns to the
@@ -135,13 +135,23 @@ function setOrchestratorOnly(id, enabled) {
   return setPlacement(id, enabled ? 'orchestrator' : 'all');
 }
 
+function setImageSupport(id, enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('图片支持设置无效。');
+  const rows = records();
+  const row = rows.find(item => item.id === id);
+  if (!row) throw new Error('该连接已移除。');
+  row.supportsImages = enabled;
+  write(rows);
+  return publicRow(row);
+}
+
 function setSubscriptionSpeed(id, selection, enabled) {
   const speed = subscriptionSpeed(selection);
   if (!speed || typeof enabled !== 'boolean') throw new Error('速度档位设置无效。');
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
-  if (row.authType !== 'siwc') throw new Error('此设置仅适用于 ChatGPT 订阅连接。');
+  if (!supportsSpeed(row, speed.id)) throw new Error(`该连接不支持 ${speed.label} 版。`);
   if (enabled) row[speed.field] = true;
   else delete row[speed.field];
   write(rows);
@@ -205,6 +215,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.
     const reported = contextTokensOf(details.contextTokens);
     if (reported && !row.contextTokens) row.contextTokens = reported;
+    if (row.supportsImages === undefined && typeof details.supportsImages === 'boolean') row.supportsImages = details.supportsImages;
     if (isSiwc) row.authType = 'siwc';
     if (key) row.key = key;
     else delete row.key;
@@ -219,6 +230,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
-  setReasoningEfforts, setWireApi, setPlacement, setOrchestratorOnly, setSubscriptionSpeed,
+  setReasoningEfforts, setWireApi, setPlacement, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels,
 };

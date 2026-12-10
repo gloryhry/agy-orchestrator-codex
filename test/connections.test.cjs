@@ -7,6 +7,26 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
+const { speedsFor, supportsSpeed } = require('../lab/subscription-speed.cjs');
+
+test('offers API Fast based on model codes, including relay prefixes, not the endpoint', () => {
+  const eligible = [
+    'gpt-4o', 'gpt-5.4', 'gpt-6.2-sol', 'gpt5.4', 'gpt6.2sol', 'openai/gpt-6.2-sol', '[官]gpt-6.2-sol',
+    '【官】gpt-5.4', 'vip-gpt-5.4', 'ft:gpt-4.1:org', 'o3', 'o4-mini', '[官]o4-mini', 'codex-mini-latest',
+  ];
+  for (const model of eligible) {
+    const connection = { model, baseUrl: 'https://proxy.example/v1' };
+    assert.deepEqual(speedsFor(connection).map(speed => speed.id), ['fast'], model);
+    assert.equal(supportsSpeed(connection, 'ultrafast'), false, model);
+  }
+  for (const model of ['gpt-oss-120b', 'openai/gpt-oss-20b', 'gpt-image-1', 'gpt-3.5-turbo',
+    'autogpt-5', 'foo-o3', 'glm-5.3', 'claude-opus-4', 'deepseek-v4']) {
+    for (const baseUrl of ['https://proxy.example/v1', 'https://api.openai.com/v1']) {
+      assert.deepEqual(speedsFor({ model, baseUrl }), [], `${baseUrl} ${model}`);
+    }
+  }
+  assert.deepEqual(speedsFor({ authType: 'siwc', model: 'alias' }).map(speed => speed.id), ['fast', 'ultrafast']);
+});
 
 test('adds discovered models with an existing connection credential', context => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-connection-test-'));
@@ -96,6 +116,16 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(described().reviewOnly, undefined);
   assert.equal(described().orchestratorOnly, undefined);
   assert.throws(() => connections.setPlacement(same.id, 'bogus'), /显示位置无效/);
+
+  assert.equal(connections.listConnections().find(row => row.id === same.id).supportsImages, undefined);
+  const rediscover = supportsImages => connections.saveDiscoveredModels({
+    connectionId: source.id, models: [{ id: 'new-model', supportsImages }],
+  })[0];
+  assert.equal(rediscover(true).supportsImages, true);
+  assert.equal(connections.setImageSupport(same.id, false).supportsImages, false);
+  assert.equal(rediscover(true).supportsImages, false);
+  assert.equal(connections.getConnection(same.id).supportsImages, false);
+  assert.throws(() => connections.setImageSupport(same.id, 'yes'), /图片支持设置无效/);
 });
 
 test('keeps SIWC and API key connections separate for the same model', async context => {
@@ -142,7 +172,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
 
   const speeds = () => connections.describeConnections().find(row => row.id === subscription.id).speedOptions;
   assert.deepEqual(speeds().map(({ enabled }) => enabled), [false, false]);
-  assert.throws(() => connections.setSubscriptionSpeed(key.id, 'ultrafast', true), /仅适用于 ChatGPT 订阅/);
+  assert.throws(() => connections.setSubscriptionSpeed(key.id, 'ultrafast', true), /不支持 Ultra Fast/);
   assert.throws(() => connections.setSubscriptionSpeed(subscription.id, 'fast', 'true'), /设置无效/);
   assert.throws(() => connections.setSubscriptionSpeed(subscription.id, 'priority', true), /设置无效/);
   assert.equal(connections.setSubscriptionSpeed(subscription.id, 'fast', true).fastMode, true);
@@ -164,4 +194,23 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, true);
   assert.equal(connections.setSubscriptionSpeed(subscription.id, 'ultrafast', false).ultraFastMode, undefined);
   assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, undefined);
+
+  const [compatible, unsupported] = connections.saveDiscoveredModels({
+    baseUrl: 'https://example.test/v1', models: [{ id: 'openai/gpt-5.4' }, { id: 'other-model' }],
+  });
+  const describe = id => connections.describeConnections().find(row => row.id === id);
+  assert.deepEqual(describe(key.id).speedOptions, [{ id: 'fast', label: 'Fast', enabled: false }]);
+  assert.deepEqual(describe(compatible.id).speedOptions, [{ id: 'fast', label: 'Fast', enabled: false }]);
+  assert.equal(describe(unsupported.id).speedOptions, undefined);
+  assert.throws(() => connections.setSubscriptionSpeed(unsupported.id, 'fast', true), /不支持 Fast/);
+  assert.equal(connections.setSubscriptionSpeed(compatible.id, 'fast', true).fastMode, true);
+  const [refetched, newModel] = connections.saveDiscoveredModels({
+    connectionId: compatible.id, models: [{ id: 'openai/gpt-5.4' }, { id: 'openai/gpt-6' }],
+  });
+  assert.equal(refetched.fastMode, true);
+  assert.equal(newModel.fastMode, undefined);
+  assert.equal((await connections.resolveConnection(compatible.id, signal)).fastMode, true);
+  assert.deepEqual(describe(compatible.id).speedOptions, [{ id: 'fast', label: 'Fast', enabled: true }]);
+  assert.equal(connections.setSubscriptionSpeed(compatible.id, 'fast', false).fastMode, undefined);
+  assert.equal((await connections.resolveConnection(compatible.id, signal)).fastMode, undefined);
 });

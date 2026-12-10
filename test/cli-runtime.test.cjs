@@ -317,7 +317,7 @@ async function concurrentCliState(t, mode) {
     const output = index <= 2 ? [
       { type: 'reasoning', encrypted_content: 'private-reasoning-' + index },
       { type: 'function_call', call_id: 'call_' + index, name: 'read_file', arguments: '{"Path":"fixture.txt"}' },
-    ] : [];
+    ] : [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }];
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(events([
       { type: 'response.completed', response: { status: 'completed', output } },
@@ -688,7 +688,7 @@ test('existing local reasoning references survive when session routing is introd
     const output = calls.length === 1 ? [
       { type: 'reasoning', encrypted_content: 'existing-private-reasoning' },
       { type: 'function_call', call_id: 'call_existing', name: 'read_file', arguments: '{}' },
-    ] : [];
+    ] : [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }];
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(events([{ type: 'response.completed', response: { status: 'completed', output } }]));
   });

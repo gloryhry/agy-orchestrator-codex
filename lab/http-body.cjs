@@ -1,16 +1,26 @@
 'use strict';
 
 const MAX_BODY = 64 * 1024 * 1024;
+const MAX_REQUEST_BODY = 256 * 1024 * 1024;
 
-async function readBody(request) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > MAX_BODY) throw new Error('Request body exceeds the proxy limit');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
+function bodyTooLargeError() {
+  return Object.assign(new Error('Request body exceeds the proxy limit'), { code: 'BODY_TOO_LARGE' });
 }
 
-module.exports = { readBody, MAX_BODY };
+async function readBody(request, limit = MAX_BODY) {
+  const inbound = Boolean(request.method);
+  if (inbound && Number(request.headers['content-length']) > limit) throw bodyTooLargeError();
+
+  const chunks = [];
+  let size = 0;
+  // Keep inbound requests open long enough to send a 413; close oversized upstream responses.
+  const stream = inbound ? request.iterator({ destroyOnReturn: false }) : request;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > limit) throw bodyTooLargeError();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+module.exports = { readBody, MAX_BODY, MAX_REQUEST_BODY };

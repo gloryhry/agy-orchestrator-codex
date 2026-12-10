@@ -1,7 +1,7 @@
 'use strict';
 
 const { timingSafeEqual } = require('node:crypto');
-const { readBody } = require('./http-body.cjs');
+const { readBody, MAX_REQUEST_BODY } = require('./http-body.cjs');
 const { cliConversationId } = require('./cli-session.cjs');
 const { resolveVariant, variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
@@ -9,8 +9,8 @@ const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signat
 const STREAM_PATH = /^\/v1beta\/models\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?\/models\/)?(agy-ext-[a-z0-9-]+):streamGenerateContent$/;
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
-function reply(response, status, message) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+function reply(response, status, message, extraHeaders) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...extraHeaders });
   response.end(JSON.stringify({ error: { code: status, message } }));
 }
 
@@ -27,7 +27,7 @@ function requestStatus(response, streamFailed) {
 
 // This endpoint only accepts Lab's local capability key; provider credentials are resolved
 // by the existing native route and do not come from the caller's request headers.
-function createCliHandler({ route, listConnections, token, appDataDir, inventory }) {
+function createCliHandler({ route, listConnections, token, appDataDir, inventory, maxRequestBody = MAX_REQUEST_BODY }) {
   const accessKey = Buffer.from(token);
   if (!accessKey.length) throw new Error('CLI access key is required');
 
@@ -57,9 +57,13 @@ function createCliHandler({ route, listConnections, token, appDataDir, inventory
     observed.model = model;
     let body;
     try {
-      body = await readBody(request);
-    } catch {
-      return reply(response, 413, 'Request body exceeds the proxy limit');
+      body = await readBody(request, maxRequestBody);
+    } catch (error) {
+      if (error.code === 'BODY_TOO_LARGE') {
+        return reply(response, 413, error.message, { connection: 'close' });
+      }
+      if (request.aborted || response.destroyed || response.writableEnded) return;
+      throw error;
     }
     let generation;
     try {

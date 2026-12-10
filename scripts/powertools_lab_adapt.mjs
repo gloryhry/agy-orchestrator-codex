@@ -1,7 +1,6 @@
 // Fuse AGY Lab's native account management, model connections, environment settings, and tools
 // directly into Powertools' native UI surfaces:
-// - Quotas tab ("账号与额度"): unified multi-Google quota + account switching/import + ChatGPT management
-// - Models tab ("模型"): third-party & ChatGPT subscription model connections
+// - Accounts & Models tab: Google and ChatGPT accounts, quotas, and model connections
 // - Settings tab -> "AGY Lab" category: Proxy, History sync, Global MCP sync/import, Diagnostics & Updates
 // - Menu bar / tray shortcut routing via window.__agyLabBridge.on('open-panel', ...)
 import path from 'node:path';
@@ -14,7 +13,7 @@ function patchUi(src, replaceOnce) {
     `    const offLabOpenPanel=globalThis.__agyLabManaged&&typeof globalThis.__agyLabBridge?.on==='function'
       ?globalThis.__agyLabBridge.on('open-panel',payload=>{
         if(disposed)return;
-        const tab=payload?.tab==='models'?'models':(payload?.tab==='settings'||payload?.tab==='env'?'settings':'quota');
+        const tab=(payload?.tab==='settings'||payload?.tab==='env')?'settings':'quota';
         openManagementTab(tab);
       }):null;
 ${consumeRequestedTab}`,
@@ -63,9 +62,8 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return fallback?fallback():null;
       return h('div',{ref:hostRef});
     }
-    function LabChatgptAccountsHost({lang,onFetchModels,onChanged,fallback}){
-      const hostRef=R.useRef(null),fetchRef=R.useRef(onFetchModels),changedRef=R.useRef(onChanged);
-      fetchRef.current=onFetchModels;
+    function LabChatgptAccountsHost({lang,onChanged,fallback}){
+      const hostRef=R.useRef(null),changedRef=R.useRef(onChanged);
       changedRef.current=onChanged;
       const hasUi=useLabUiReady('mountChatgptAccounts');
       R.useEffect(()=>{
@@ -73,7 +71,6 @@ function patchPanels(src, replaceOnce) {
         if(!node||!hasUi||!globalThis.__agyLabUi?.mountChatgptAccounts)return;
         const handle=globalThis.__agyLabUi.mountChatgptAccounts(node,{
           lang,
-          onFetchModels:()=>fetchRef.current?.(),
           onChanged:()=>changedRef.current?.()
         });
         return()=>{handle?.destroy?.();};
@@ -81,17 +78,15 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return fallback?fallback():null;
       return h('div',{ref:hostRef});
     }
-    function LabModelsHost({lang}){
+    function LabModelsHost({lang,scope='api'}){
       const hostRef=R.useRef(null);
       const hasUi=useLabUiReady('mountModelsPanel');
       R.useEffect(()=>{
         const node=hostRef.current;
         if(!node||!hasUi||!globalThis.__agyLabUi?.mountModelsPanel)return;
-        const autoFetchSiwc=Boolean(globalThis.__agyLabAutoFetchSiwc);
-        globalThis.__agyLabAutoFetchSiwc=false;
-        const handle=globalThis.__agyLabUi.mountModelsPanel(node,{lang,autoFetchSiwc});
+        const handle=globalThis.__agyLabUi.mountModelsPanel(node,{lang,scope});
         return()=>{handle?.destroy?.();};
-      },[lang,hasUi]);
+      },[lang,hasUi,scope]);
       if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载 AGY Lab 模型管理…','Loading AGY Lab models…'));
       return h('div',{ref:hostRef});
     }
@@ -107,21 +102,23 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载 AGY Lab 设置…','Loading AGY Lab settings…'));
       return h('div',{ref:hostRef});
     }
-    function Quotas({dashboard:quotaDashboard=null,onOpenLabModels=null}={}){`,
+    function Quotas({dashboard:quotaDashboard=null}={}){`,
     'native-panels.js Lab React host wrappers',
   );
 
   src = replaceOnce(
     src,
     '      const labSectionTitle=',
-    `      const labGoogleOverlay=useMemo(()=>({
+    `      const liveFetchedAt=env.accountFetchedAt?.();
+      const labGoogleOverlay=useMemo(()=>({
         byEmail:new Map(labGoogleAccounts.map(a=>[String(a.email||'').trim().toLowerCase(),a])),
         liveGroups,
+        liveFetchedAt,
         capEmail,
         capPlan:cap.plan||'',
         usageByEmail:labUsageByGoogleEmail,
         formatMoney:money
-      }),[labQuota,groups,capEmail,cap.plan,quotaDashboard]);
+      }),[labQuota,groups,liveFetchedAt,capEmail,cap.plan,quotaDashboard]);
       const labSectionTitle=`,
     'native-panels.js Quotas memoize labGoogleOverlay unconditionally',
   );
@@ -136,13 +133,10 @@ function patchPanels(src, replaceOnce) {
         }),
         globalThis.__agyLabManaged&&!isRemoteSsh&&h(LabChatgptAccountsHost,{
           lang,
-          onFetchModels:()=>{
-            if(typeof onOpenLabModels==='function')onOpenLabModels();
-            else{globalThis.__agyLabAutoFetchSiwc=true;env.openManagementTab?.('models');}
-          },
           onChanged:()=>{void env.refreshLabQuota?.(true);env.refreshCodexQuota?.(true);},
           fallback:renderLabChatgptCards
-        }),`,
+        }),
+        globalThis.__agyLabManaged&&h(LabModelsHost,{lang,scope:isRemoteSsh?'all':'api'}),`,
     'native-panels.js Quotas unified Lab accounts & quota hosts',
   );
 
@@ -171,53 +165,41 @@ function patchPanels(src, replaceOnce) {
     'native-panels.js Settings AGY Lab section',
   );
 
-  // Add dedicated "模型" (Models) tab to Powertools Page and rename "额度" to "账号与额度" in Lab mode.
+  // Keep the native quota tab ID and redirect older model-tab links and saved selections.
   src = replaceOnce(
     src,
-    '      const [tab,setTab]=R.useState(()=>{\n        const req=env.consumeRequestedTab?.()||\'\';\n        if(req===\'subagents\'){initReqSubagents=true;return readSavedUiKey(\'agy_powertools_page_tab\',QUICK_TABS,\'overview\');}\n        return QUICK_TABS.includes(req)?req:readSavedUiKey(\'agy_powertools_page_tab\',QUICK_TABS,\'overview\');\n      })',
-    `      const pageAllowedTabs=globalThis.__agyLabManaged?['overview','requests','errors','quota','models','pricing','settings']:QUICK_TABS;
-      const [tab,setTab]=R.useState(()=>{
+    `      const [tab,setTab]=R.useState(()=>{
         const req=env.consumeRequestedTab?.()||'';
-        if(req==='subagents'){initReqSubagents=true;return readSavedUiKey('agy_powertools_page_tab',pageAllowedTabs,'overview');}
-        return pageAllowedTabs.includes(req)?req:readSavedUiKey('agy_powertools_page_tab',pageAllowedTabs,'overview');
+        if(req==='subagents'){initReqSubagents=true;return readSavedUiKey('agy_powertools_page_tab',QUICK_TABS,'overview');}
+        return QUICK_TABS.includes(req)?req:readSavedUiKey('agy_powertools_page_tab',QUICK_TABS,'overview');
       })`,
-    'native-panels.js Page allowed tabs with models',
+    `      const [tab,setTab]=R.useState(()=>{
+        const req=env.consumeRequestedTab?.()||'';
+        if(req==='subagents')initReqSubagents=true;
+        if(globalThis.__agyLabManaged&&req==='models')return 'quota';
+        if(QUICK_TABS.includes(req))return req;
+        const saved=readSavedUiKey('agy_powertools_page_tab',globalThis.__agyLabManaged?[...QUICK_TABS,'models']:QUICK_TABS,'overview');
+        return saved==='models'?'quota':saved;
+      })`,
+    'native-panels.js Page restore legacy model tab',
   );
   src = replaceOnce(
     src,
-    '        const resolved=QUICK_TABS.includes(next)?next:\'overview\';',
-    '        const resolved=pageAllowedTabs.includes(next)?next:\'overview\';',
-    'native-panels.js Page applyTab allowed tabs',
+    "        const resolved=QUICK_TABS.includes(next)?next:'overview';",
+    "        const resolved=globalThis.__agyLabManaged&&next==='models'?'quota':(QUICK_TABS.includes(next)?next:'overview');",
+    'native-panels.js Page redirect legacy model tab',
   );
   src = replaceOnce(
     src,
-    `      const pageTabs=[
-        ['overview','概览'],
-        ['requests','请求事件'],
-        ['errors','错误事件'],
-        ['quota',opts.multiAccount?text('账号与额度','Accounts & Quota'):'额度'],
-        ['pricing','价格'],
-        ['settings','设置']
-      ];`,
-    `      const pageTabs=[
-        ['overview','概览'],
-        ['requests','请求事件'],
-        ['errors','错误事件'],
-        ['quota',(globalThis.__agyLabManaged||opts.multiAccount)?text('账号与额度','Accounts & Quota'):'额度'],
-        ...(globalThis.__agyLabManaged?[['models',text('模型','Models')]]:[]),
-        ['pricing','价格'],
-        ['settings','设置']
-      ];`,
-    'native-panels.js Page tabs include models and Accounts & Quota',
+    "        ['quota',opts.multiAccount?text('账号与额度','Accounts & Quota'):'额度'],",
+    "        ['quota',globalThis.__agyLabManaged?text('账号与模型','Accounts & Models'):(opts.multiAccount?text('账号与额度','Accounts & Quota'):'额度')],",
+    'native-panels.js Page Accounts & Models label',
   );
   return replaceOnce(
     src,
-    `              :tab==='quota'?h(Quotas,{dashboard})
-              :tab==='pricing'?h(Pricing,{dashboard})`,
-    `              :tab==='quota'?h(Quotas,{dashboard,onOpenLabModels:()=>{globalThis.__agyLabAutoFetchSiwc=true;handleTabChange('models');}})
-              :tab==='models'?h(LabModelsHost,{lang:opts.language})
-              :tab==='pricing'?h(Pricing,{dashboard})`,
-    'native-panels.js Page render LabModelsHost on models tab',
+    "        ['quota',opts.multiAccount?text('账号与额度','Accounts & Quota'):text('额度','Quota')],",
+    "        ['quota',globalThis.__agyLabManaged?text('账号与模型','Accounts & Models'):(opts.multiAccount?text('账号与额度','Accounts & Quota'):text('额度','Quota'))],",
+    'native-panels.js QuickPopover Accounts & Models label',
   );
 }
 

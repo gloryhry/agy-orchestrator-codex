@@ -1,24 +1,19 @@
-// Dead/high-risk upstream modules removed or replaced with zero-risk stubs when bundling
+// Upstream modules omitted or replaced to preserve Lab's runtime boundaries when bundling
 // WhiteBr1ck/agy-powertools (MIT) into AGY Lab. Eliminates keychain/account switching,
 // relaunch/taskkill workers, standalone updaters, external MCP/Codex scrapers, plaintext
-// AI-key storage, SSH remote scrapers, and DOM auto-allow clickers from the built app.
+// AI-key storage, and SSH remote scrapers from the built app. The auto-allow clicker is
+// kept but gated by the off-by-default Experimental & Risky setting.
 
 export const REMOVED_LIB_FILES = [
   'mac-switch-worker.mjs',
   'sidecar-ui.mjs',
   'package.mjs',
   'runtime-control.mjs',
-  'external-compaction.mjs',
   'worker-process.mjs',
-  'model-context.mjs',
-  'native-beta-ai.js',
   'claude-bridge.mjs',
   'companion-adapter-bridge.mjs',
   'external-wakeup.mjs',
-  'local-html-preview.mjs',
   'sidecar-office-ui.mjs',
-  'webdav-local.mjs',
-  'webdav-snapshot.mjs',
 ];
 
 export const STUBBED_LIB_MODULES = Object.freeze({
@@ -46,31 +41,58 @@ export const isOrcaAcpEnabled = () => false;
 export const discoverExternalAcpSources = () => [];
 export const clearAcpDiscoveryCaches = () => {};
 `,
-  'safety-monitor.mjs': `export function createSafetyMonitor() {
-  return { requests: async () => ({ events: [], revision: '' }), clear() {} };
-}
-`,
   'companion-mods.mjs': `export const isValidCompanionModId = () => false;
 export const isValidCompanionAdapterId = () => false;
 export const listCompanionMods = () => ({ ok: true, mods: [], catalog: [], labManaged: true });
 `,
-  'prompt-enhancer.mjs': `export const ENHANCE_TIMEOUT_MS = 45_000;
-export function createPromptEnhancer() {
-  return { enhance: async () => ({ ok: false, code: 'disabled', labManaged: true }), abort() {} };
-}
-`,
-  'webdav-client.mjs': `export const SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
-export const webdavError = code => Object.assign(new Error('AGY Lab 已停用 WebDAV 同步'), { code });
-`,
-  'webdav-keyring.mjs': `export function createWebdavKeyring() {
-  return { present: async () => false, read: async () => '', write: async () => {}, remove: async () => {} };
-}
-`,
-  'webdav-sync.mjs': `export function createWebdavSync() {
+  'webdav-keyring.mjs': `import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { atomicWriteJson } from './atomic-fs.mjs';
+import { readWebdavLocalFile } from './webdav-local.mjs';
+import { webdavError } from './webdav-client.mjs';
+
+export function createWebdavKeyring(dataDir) {
+  const file = join(dataDir, 'webdav-secrets.json');
+  const key = origin => createHash('sha256').update(origin).digest('hex');
+  const checked = fn => {
+    try { return fn(); }
+    catch (cause) { throw Object.assign(webdavError('webdavKeyring'), { cause }); }
+  };
+  const encryption = () => {
+    const storage = globalThis.__agyLabPowertoolsPaths?.secretEncryption;
+    if (!storage?.isAvailable()) throw webdavError('webdavKeyring');
+    return storage;
+  };
+  const records = () => {
+    const data = readWebdavLocalFile(file, 1024 * 1024);
+    if (!data) return {};
+    const value = JSON.parse(data.toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw webdavError('webdavKeyring');
+    return value;
+  };
+  const save = value => atomicWriteJson(file, value, { mode: 0o600, dirMode: 0o700 });
+  async function remove(origin) {
+    checked(() => {
+      const saved = records();
+      const id = key(origin);
+      if (!Object.hasOwn(saved, id)) return;
+      delete saved[id];
+      save(saved);
+    });
+  }
   return {
-    configure: async () => { throw new Error('AGY Lab 已停用 WebDAV 同步'); },
-    dispatch: async () => ({ ok: false, enabled: false, labManaged: true }),
-    invalidate() {},
+    async present(origin) { return checked(() => Boolean(records()[key(origin)])); },
+    async read(origin) {
+      return checked(() => {
+        const encoded = records()[key(origin)];
+        return encoded ? encryption().decrypt(Buffer.from(encoded, 'base64')) : '';
+      });
+    },
+    async write(origin, password) {
+      checked(() => save({ ...records(), [key(origin)]: encryption().encrypt(password).toString('base64') }));
+    },
+    delete: remove,
+    remove,
   };
 }
 `,
@@ -198,52 +220,6 @@ export function createExternalAgentService() {
   'proxy-detect.mjs': `export async function detectLocalProxies() {
   return { ok: false, labManaged: true };
 }
-`,
-  'ai-provider.mjs': `export const AI_PROTOCOLS = Object.freeze([]);
-export const DEFAULT_BASE_URLS = Object.freeze({});
-export function validateAiEndpoint() {
-  return { ok: false, code: 'lab-disabled', error: '自定义 AI 供应商已由 AGY Lab 原生管理替代' };
-}
-export async function listModels() {
-  return { ok: false, models: [], code: 'lab-disabled', error: '自定义 AI 供应商已由 AGY Lab 原生管理替代' };
-}
-export async function testConnection() {
-  return { ok: false, latencyMs: 0, model: '', code: 'lab-disabled', error: '自定义 AI 供应商已由 AGY Lab 原生管理替代' };
-}
-export async function completeText() {
-  throw new Error('AGY Lab 不向外部服务发送会话内容用于翻译');
-}
-export async function streamText() {
-  throw new Error('AGY Lab 不向外部服务发送会话内容用于翻译');
-}
-`,
-  'ai-providers-store.mjs': `export function createAiProvidersStore() {
-  return {
-    list: () => [],
-    get: () => null,
-    resolveModel: () => ({ ok: false, code: 'lab-disabled', error: '自定义 AI 供应商已由 AGY Lab 原生管理替代' }),
-    upsert: () => ({ ok: false, code: 'lab-disabled', error: '自定义 AI 供应商已由 AGY Lab 原生管理替代' }),
-    remove: () => ({ removed: false, providers: [] }),
-  };
-}
-`,
-  'intent-predictor.mjs': `export function createIntentPredictor() {
-  return {
-    predict: async () => ({ ok: false, suggestion: '', skipped: true, code: 'lab-disabled' }),
-    clear() {},
-  };
-}
-`,
-  'translator.mjs': `export function createThinkingTranslator() {
-  return { purgeCache() {} };
-}
-`,
-  'conversation-title-translator.mjs': `export function createConversationTitleAutoRenamer() {
-  return { sync() {}, stop() {}, pollOnce: async () => {} };
-}
-`,
-  'native-auto-allow.mjs': `export function sanitizeAutoAllowLogEntry() { return null; }
-export function installAutoAllow() { return { sync() {}, dispose() {} }; }
 `,
   'relaunch-worker.mjs': `import { resolve } from 'node:path';
 export function samePath(a, b) {
