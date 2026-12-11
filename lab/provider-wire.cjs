@@ -9,6 +9,7 @@ const {
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
 const { isLoopbackHost } = require('./proxy-config.cjs');
+const { orderedJsonObject } = require('./canonical-json.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
@@ -324,20 +325,35 @@ async function httpError(response, apiKey, formatError) {
   return withProviderDetails(error, response, problem, apiKey);
 }
 
-const CACHE_PROFILES = ['auto', 'openai', 'anthropic', 'xai', 'off'];
+const CACHE_PROFILES = ['auto', 'key-only', 'openai', 'anthropic', 'xai', 'off'];
 
-// Unknown gateways must opt in to optional fields rather than receive speculative ones.
+function orderedToolJson(value) {
+  // The host can rebuild structured tool objects in a different key order on a later turn.
+  return JSON.stringify(orderedJsonObject(value));
+}
+
+// Unknown Chat gateways must opt in to optional fields rather than receive speculative ones.
+// Responses gateways send `prompt_cache_key` by default under `auto` unless explicitly `off`,
+// without forcing OpenAI-only extras (`include`, `developer` role updates).
 // Anthropic's direct OpenAI compatibility layer does not support prompt caching;
 // OpenRouter's Claude adapter does support Anthropic-style cache_control blocks.
 function cacheProfileFor(connection) {
   if (connection?.cacheProfile === 'off') return 'off';
-  if (['openai', 'anthropic', 'xai'].includes(connection?.cacheProfile)) return connection.cacheProfile;
+  if (['key-only', 'openai', 'anthropic', 'xai'].includes(connection?.cacheProfile)) return connection.cacheProfile;
   if (connection?.authType === 'siwc') return 'openai';
   const origin = connection?.baseUrl ? new URL(connection.baseUrl).origin : '';
   if (origin === 'https://api.openai.com') return 'openai';
   if (origin === XAI_ORIGIN) return 'xai';
   if (origin === 'https://openrouter.ai' && /^(?:anthropic\/)?claude-/i.test(connection?.model || '')) return 'anthropic';
   return 'none';
+}
+
+function sendsPromptCacheKey(connection, wireApi = 'chat') {
+  const profile = cacheProfileFor(connection);
+  if (profile === 'off') return false;
+  if (profile === 'openai' || profile === 'key-only') return true;
+  if (wireApi === 'responses' && profile === 'none') return true;
+  return false;
 }
 
 async function requestProviderStream(url, init, {
@@ -418,13 +434,15 @@ function isOpencodeUrl(baseUrl) {
 // Headers that say who calls and which conversation a call belongs to. `session` is a hash,
 // never the language server's own session ID. The subscription keeps its own client headers.
 // `x-session-id` lets gateways keep a conversation on one account and group its usage;
+// when prompt cache keys are enabled, `session-id` is also sent for Codex/Responses relays;
 // xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`;
 // OpenCode Go requires `x-opencode-session` on conversation requests for routing and caching.
-function clientHeaders(connection, session) {
+function clientHeaders(connection, session, { wireApi } = {}) {
   if (connection.authType === 'siwc') return session ? { 'session-id': session } : {};
   const headers = { 'user-agent': USER_AGENT };
   if (!session) return headers;
   headers['x-session-id'] = session;
+  if (sendsPromptCacheKey(connection, wireApi)) headers['session-id'] = session;
   const url = new URL(connection.baseUrl);
   if (cacheProfileFor(connection) === 'xai') headers['x-grok-conv-id'] = session;
   if (isOpencodeUrl(url)) headers['x-opencode-session'] = session;
@@ -481,5 +499,5 @@ function responseMetadataTracker(fallbackModel) {
 module.exports = {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, httpError, postStream,
-  CACHE_PROFILES, cacheProfileFor,
+  CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
 };

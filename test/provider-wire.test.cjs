@@ -510,16 +510,36 @@ test('merges assistant image and text blocks without dropping image details', ()
 });
 
 test('cache profiles only auto-detect documented endpoints and support explicit proxy headers', () => {
-  const { cacheProfileFor, clientHeaders } = require('../lab/provider-wire.cjs');
+  const { CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey, clientHeaders, orderedToolJson } = require('../lab/provider-wire.cjs');
+  assert.ok(CACHE_PROFILES.includes('key-only'));
   assert.equal(cacheProfileFor({ baseUrl: 'https://api.openai.com/v1' }), 'openai');
   assert.equal(cacheProfileFor({ baseUrl: 'https://api.x.ai/v1' }), 'xai');
   assert.equal(cacheProfileFor({ model: 'anthropic/claude-fixture', baseUrl: 'https://openrouter.ai/api/v1' }), 'anthropic');
   assert.equal(cacheProfileFor({ model: 'claude-fixture', baseUrl: 'https://api.anthropic.com/v1' }), 'none');
   assert.equal(cacheProfileFor({ model: 'claude-fixture', baseUrl: 'https://api.openai.com.evil.test/v1' }), 'none');
+  assert.equal(cacheProfileFor({ baseUrl: 'https://gateway.example.test/v1', cacheProfile: 'key-only' }), 'key-only');
+
+  const gateway = { baseUrl: 'https://gateway.example.test/v1' };
+  assert.equal(sendsPromptCacheKey(gateway, 'chat'), false);
+  assert.equal(sendsPromptCacheKey(gateway, 'responses'), true);
+  assert.equal(sendsPromptCacheKey({ ...gateway, cacheProfile: 'off' }, 'responses'), false);
+  assert.equal(sendsPromptCacheKey({ ...gateway, cacheProfile: 'key-only' }, 'chat'), true);
+  assert.equal(sendsPromptCacheKey({ ...gateway, cacheProfile: 'openai' }, 'chat'), true);
+  assert.equal(sendsPromptCacheKey({ ...gateway, cacheProfile: 'anthropic' }, 'responses'), false);
+
+  const respHeaders = clientHeaders(gateway, 'session-hash', { wireApi: 'responses' });
+  assert.equal(respHeaders['x-session-id'], 'session-hash');
+  assert.equal(respHeaders['session-id'], 'session-hash');
+  assert.equal(clientHeaders({ ...gateway, cacheProfile: 'off' }, 'session-hash', { wireApi: 'responses' })['session-id'], undefined);
+  assert.equal(clientHeaders(gateway, 'session-hash', { wireApi: 'chat' })['session-id'], undefined);
+  assert.equal(clientHeaders({ ...gateway, cacheProfile: 'key-only' }, 'session-hash', { wireApi: 'chat' })['session-id'], 'session-hash');
+
   const proxy = { baseUrl: 'https://gateway.example.test/v1', cacheProfile: 'xai' };
   assert.equal(clientHeaders(proxy, 'session-hash')['x-grok-conv-id'], 'session-hash');
   assert.equal(clientHeaders({ ...proxy, cacheProfile: 'off' }, 'session-hash')['x-grok-conv-id'], undefined);
   assert.equal(clientHeaders(proxy, undefined)['x-grok-conv-id'], undefined);
+
+  assert.equal(orderedToolJson({ b: 1, a: { d: 2, c: 3 } }), orderedToolJson({ a: { c: 3, d: 2 }, b: 1 }));
 });
 
 test('usage tracking retains gateway cache aliases across partial cumulative reports', () => {
@@ -560,4 +580,16 @@ test('modelFailureMessage includes uppercase system error codes without exposing
     modelFailureMessage(Object.assign(new Error('ChatGPT 拒绝了请求。 (HTTP 403)'), { code: 'siwc_request_failed' })),
     'ChatGPT 拒绝了请求。 (HTTP 403)',
   );
+});
+
+test('cacheSample and validCacheSample reject inconsistent or non-integer counts', () => {
+  const { cacheSample, validCacheSample } = require('../lab/provider-usage.cjs');
+  assert.deepEqual(cacheSample({ promptTokenCount: 100, cachedContentTokenCount: 0 }), { promptTokens: 100, cachedTokens: 0 });
+  assert.deepEqual(cacheSample({ promptTokenCount: 100, cachedContentTokenCount: 100 }), { promptTokens: 100, cachedTokens: 100 });
+  assert.equal(cacheSample({ promptTokenCount: 100, cachedContentTokenCount: 150 }), undefined);
+  assert.equal(cacheSample({ promptTokenCount: -1, cachedContentTokenCount: 0 }), undefined);
+  assert.equal(cacheSample({ promptTokenCount: 100, cachedContentTokenCount: 1.5 }), undefined);
+  assert.equal(validCacheSample({ promptTokens: 100, cachedTokens: 101 }), undefined);
+  assert.equal(validCacheSample({ promptTokens: 100, cachedTokens: -5 }), undefined);
+  assert.deepEqual(validCacheSample({ promptTokens: 100, cachedTokens: 80 }), { promptTokens: 100, cachedTokens: 80 });
 });

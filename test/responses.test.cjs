@@ -704,7 +704,7 @@ test('replays compatible Responses history when the host omits or rewrites comme
   };
   const [thought, , firstPart] = await send();
   assert.equal(received[0].include, undefined);
-  assert.equal(received[0].prompt_cache_key, undefined);
+  assert.equal(received[0].prompt_cache_key, 'agy-lab-test');
   assert.equal(received[0].service_tier, undefined);
   assert.equal(received[0].store, false);
   assert.deepEqual(thought, { text: '想一想', thought: true });
@@ -740,22 +740,44 @@ test('official OpenAI retains cache routing and encrypted replay with redundant 
   assert.deepEqual(payload.input.at(-1), { role: 'developer', content: 'Updated rule.' });
 });
 
-test('OpenAI proxy profile opts in to cache fields without changing unknown gateway defaults', () => {
+test('compatible Responses gateways send prompt_cache_key by default under auto while preserving opt-out and full openai profile', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const connection = { model: 'fixture', baseUrl: 'https://gateway.example.test/v1', wireApi: 'responses' };
   const request = { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
   const cache = { key: 'stable-key', historyUpdates: [{ after: 1, text: 'Updated rule.' }] };
   const unknown = requestFor(connection, request, undefined, cache);
-  assert.equal(unknown.prompt_cache_key, undefined);
+  assert.equal(unknown.prompt_cache_key, 'stable-key');
   assert.equal(unknown.include, undefined);
   assert.deepEqual(unknown.input.at(-1), { role: 'user', content: 'Updated rule.' });
+  const keyOnly = requestFor({ ...connection, cacheProfile: 'key-only' }, request, undefined, cache);
+  assert.equal(keyOnly.prompt_cache_key, 'stable-key');
+  assert.equal(keyOnly.include, undefined);
+  assert.deepEqual(keyOnly.input.at(-1), { role: 'user', content: 'Updated rule.' });
   const opted = requestFor({ ...connection, cacheProfile: 'openai' }, request, undefined, cache);
   assert.equal(opted.prompt_cache_key, 'stable-key');
   assert.deepEqual(opted.include, ['reasoning.encrypted_content']);
   assert.deepEqual(opted.input.at(-1), { role: 'developer', content: 'Updated rule.' });
+  const gatewayOff = requestFor({ ...connection, cacheProfile: 'off' }, request, undefined, cache);
+  assert.equal(gatewayOff.prompt_cache_key, undefined);
+  assert.equal(gatewayOff.include, undefined);
   const off = requestFor({ ...connection, baseUrl: 'https://api.openai.com/v1', cacheProfile: 'off' }, request, undefined, cache);
   assert.equal(off.prompt_cache_key, undefined);
   assert.deepEqual(off.include, ['reasoning.encrypted_content']);
+});
+
+test('third-party Responses normalizes tool JSON key order identically across turns', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const connection = { model: 'gpt-6-astra', baseUrl: 'https://gateway.example.test/v1', wireApi: 'responses' };
+  const makeRequest = (args, response) => ({
+    contents: [
+      { role: 'user', parts: [{ text: 'run tool' }] },
+      { role: 'model', parts: [{ functionCall: { id: 'c1', name: 'read_file', args } }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'c1', name: 'read_file', response } }] },
+    ],
+  });
+  const first = requestFor(connection, makeRequest({ b: 2, a: { z: 1, y: 2 } }, { ok: true, data: { k2: 'b', k1: 'a' } }));
+  const second = requestFor(connection, makeRequest({ a: { y: 2, z: 1 }, b: 2 }, { data: { k1: 'a', k2: 'b' }, ok: true }));
+  assert.equal(JSON.stringify(first), JSON.stringify(second));
 });
 
 test('subscription Option A never emits allowed_tools for direct callable subsets', () => {

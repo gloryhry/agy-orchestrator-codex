@@ -1488,3 +1488,136 @@ test('Auto reviewer overrides native models immediately, fails closed and record
   assert.equal(lines.filter(line => line.autoReview).length, 7);
   assert.doesNotMatch(fs.readFileSync(inventoryFile, 'utf8'), /subscription-secret|google-secret|third-party-key|Classify command/);
 });
+
+test('Auto Review shares a static cache key across sessions while main conversations stay isolated', async () => {
+  const { PassThrough } = require('node:stream');
+  const { createAutoReviewController } = require('../lab/auto-review.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-review-cache-key-'));
+  const connection = { id: 'review-conn', model: 'codex-auto-review', baseUrl: 'https://gateway.example.test/v1', wireApi: 'responses' };
+  const autoReview = createAutoReviewController({
+    directory: dir,
+    listConnections: () => [connection],
+    getConnection: () => ({ ...connection, apiKey: 'secret' }),
+  });
+  autoReview.write({ mode: 'connection', connectionId: connection.id });
+  const seen = [];
+  const route = createNativeRoute({
+    listConnections: () => [connection],
+    getConnection: () => ({ ...connection, apiKey: 'secret' }),
+    signatures: new SignatureStore(),
+    autoReview,
+    async generate({ cache, onPost, onUsage, onChunk }) {
+      seen.push({ key: cache.key, session: cache.session });
+      onPost({ wireApi: 'responses', cacheKeySent: true, sessionHeaderSent: true, bodyIdentityHash: 'hash1' });
+      onUsage({ promptTokenCount: 3000, cachedContentTokenCount: 2500 });
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] });
+    },
+  });
+  const makeReviewEnvelope = sessionId => ({
+    model: 'gemini-4-hydrogen-medium',
+    request: {
+      sessionId,
+      systemInstruction: { parts: [{ text: 'You are a command safety adjudicator.' }] },
+      contents: [{ role: 'user', parts: [{ text: 'Classify command: ls' }] }],
+      tools: [{ functionDeclarations: [{ name: 'submit_verdict', parameters: { type: 'OBJECT', properties: { reversible: { type: 'BOOLEAN' } } } }] }],
+    },
+  });
+  for (const sessionId of ['session-one', 'session-two']) {
+    const res = new PassThrough();
+    res.writeHead = () => { res.headersSent = true; };
+    await route.handle(makeReviewEnvelope(sessionId), res);
+  }
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].key, seen[1].key);
+  assert.equal(seen[0].session, seen[0].key);
+  assert.equal(seen[1].session, seen[1].key);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('bounds per-attempt wire diagnostics at 16 entries and classifies invalid usage without inflating reports', async () => {
+  const { PassThrough } = require('node:stream');
+  const connection = { id: '11111111-1111-1111-1111-111111111111', model: 'gpt-6-astra', baseUrl: 'https://gateway.example.test/v1', wireApi: 'responses' };
+  const [variant] = variantsFor(connection);
+  const route = createNativeRoute({
+    listConnections: () => [connection],
+    getConnection: () => ({ ...connection, apiKey: 'k' }),
+    signatures: new SignatureStore(),
+    async generate({ onPost, onUsage, onUsageDiagnostic, onChunk }) {
+      for (let index = 0; index < 18; index++) {
+        onPost({ wireApi: 'responses', cacheKeySent: true, sessionHeaderSent: true, bodyIdentityHash: `h${index}` });
+        if (index === 0) onUsageDiagnostic('invalid_or_inconsistent');
+      }
+      onUsage({ promptTokenCount: 100, cachedContentTokenCount: 50 });
+      onUsageDiagnostic('positive');
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'done' }] }, finishReason: 'STOP' }] });
+    },
+  });
+  const res = new PassThrough();
+  res.writeHead = () => { res.headersSent = true; };
+  const result = await route.handle({
+    model: variant.id,
+    request: { sessionId: 's-1', contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+  }, res);
+  assert.equal(result.postAttempts, 18);
+  assert.equal(result.attempts.length, 16);
+  assert.equal(result.attemptsTruncated, true);
+  assert.equal(result.usageReports, 1);
+  assert.equal(result.usageStatus, 'invalid_or_inconsistent');
+  assert.deepEqual(result.cacheUsage, { promptTokens: 100, cachedTokens: 50 });
+});
+
+test('isolates inconsistent cache counts from cacheUsage and tags pre-send connect failures on attempts', async () => {
+  const { PassThrough } = require('node:stream');
+  const connection = { id: '22222222-2222-2222-2222-222222222222', model: 'gpt-6-astra', baseUrl: 'https://gateway.example.test/v1', wireApi: 'responses' };
+  const [variant] = variantsFor(connection);
+
+  // Case 1: inconsistent cached > prompt must never pollute result.cacheUsage.
+  const inconsistentRoute = createNativeRoute({
+    listConnections: () => [connection],
+    getConnection: () => ({ ...connection, apiKey: 'k' }),
+    signatures: new SignatureStore(),
+    async generate({ onPost, onUsage, onUsageDiagnostic, onChunk }) {
+      onPost({ wireApi: 'responses', cacheKeySent: true, sessionHeaderSent: true, bodyIdentityHash: 'bad1' });
+      onUsage({ promptTokenCount: 100, cachedContentTokenCount: 150 });
+      onUsageDiagnostic('invalid_or_inconsistent');
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] });
+    },
+  });
+  const res1 = new PassThrough();
+  res1.writeHead = () => { res1.headersSent = true; };
+  const invalidResult = await inconsistentRoute.handle({
+    model: variant.id,
+    request: { sessionId: 's-invalid', contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+  }, res1);
+  assert.equal(invalidResult.usageStatus, 'invalid_or_inconsistent');
+  assert.deepEqual(invalidResult.cacheUsage, { promptTokens: 0, cachedTokens: 0 });
+
+  // Case 2: pre-send connect failure followed by successful retry tags attempts[0].failedBeforeSending.
+  const retryRoute = createNativeRoute({
+    listConnections: () => [connection],
+    getConnection: () => ({ ...connection, apiKey: 'k' }),
+    signatures: new SignatureStore(),
+    async generate({ onPost, onTransportFailure, onUsage, onUsageDiagnostic, onChunk }) {
+      onPost({ wireApi: 'responses', cacheKeySent: true, sessionHeaderSent: true, bodyIdentityHash: 'same-body' });
+      onTransportFailure({ stage: 'connect', elapsedMs: 5, code: 'ECONNREFUSED', syscall: 'connect', retry: 'connect' });
+      onPost({ wireApi: 'responses', cacheKeySent: true, sessionHeaderSent: true, bodyIdentityHash: 'same-body' });
+      onUsage({ promptTokenCount: 200, cachedContentTokenCount: 160 });
+      onUsageDiagnostic('positive');
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] });
+    },
+  });
+  const res2 = new PassThrough();
+  res2.writeHead = () => { res2.headersSent = true; };
+  const retryResult = await retryRoute.handle({
+    model: variant.id,
+    request: { sessionId: 's-retry', contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+  }, res2);
+  assert.equal(retryResult.postAttempts, 2);
+  assert.equal(retryResult.attempts.length, 2);
+  assert.equal(retryResult.attempts[0].failedBeforeSending, true);
+  assert.equal(retryResult.attempts[0].transportStage, 'connect');
+  assert.equal(retryResult.attempts[0].usageStatus, 'no_usage');
+  assert.equal(retryResult.attempts[1].failedBeforeSending, undefined);
+  assert.equal(retryResult.attempts[1].usageStatus, 'positive');
+  assert.deepEqual(retryResult.cacheUsage, { promptTokens: 200, cachedTokens: 160 });
+});

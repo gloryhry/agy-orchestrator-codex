@@ -236,6 +236,7 @@ register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
+register('set-cache-profile', connections.setCacheProfile);
 register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-placement', connections.setPlacement);
 register('set-image-support', connections.setImageSupport);

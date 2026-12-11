@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('modelConnections', {
   setContext: (id, tokens) => ipcRenderer.invoke('agy-lab:set-context', id, tokens),
   setEfforts: (id, efforts) => ipcRenderer.invoke('agy-lab:set-efforts', id, efforts),
   setWireApi: (id, value) => ipcRenderer.invoke('agy-lab:set-wire-api', id, value),
+  setCacheProfile: (id, value) => ipcRenderer.invoke('agy-lab:set-cache-profile', id, value),
   setOrchestratorOnly: (id, enabled) => ipcRenderer.invoke('agy-lab:set-orchestrator-only', id, enabled),
   setPlacement: (id, placement) => ipcRenderer.invoke('agy-lab:set-placement', id, placement),
   setImageSupport: (id, enabled) => ipcRenderer.invoke('agy-lab:set-image-support', id, enabled),

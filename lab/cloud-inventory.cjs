@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { cacheSample } = require('./provider-usage.cjs');
+const { cacheSample, validCacheSample, classifyUsageCounts } = require('./provider-usage.cjs');
 
 const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
@@ -255,17 +255,45 @@ class Inventory {
     model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled, autoReview, originalModel,
     durationMs, transportFailures, compact, compactFallback, autoCompactTriggered,
+    wire, usageStatus, attempts, attemptsTruncated,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
-    const sample = cacheUsage ?? cacheSample(usage);
-    const input = usage?.promptTokenCount ?? 0;
+    const effectiveUsageStatus = usageStatus ?? classifyUsageCounts(usage);
+    const rawSample = cacheUsage !== undefined ? validCacheSample(cacheUsage) : cacheSample(usage);
+    const sample = cacheUsage === undefined && effectiveUsageStatus === 'invalid_or_inconsistent'
+      ? undefined
+      : rawSample;
+    const input = Number.isSafeInteger(usage?.promptTokenCount) && usage.promptTokenCount >= 0
+      ? usage.promptTokenCount
+      : 0;
     totals.promptTokens += input;
     totals.cachedTokens += sample?.cachedTokens ?? 0;
-    const unreported = input - (sample?.promptTokens ?? 0);
+    const unreported = Math.max(0, input - (sample?.promptTokens ?? 0));
     if (unreported) totals.unreportedPromptTokens = (totals.unreportedPromptTokens ?? 0) + unreported;
     const knownInput = totals.promptTokens - (totals.unreportedPromptTokens ?? 0);
     totals.hitRate = knownInput ? Number((totals.cachedTokens / knownInput).toFixed(3)) : null;
+    const diagnostics = entry.cacheDiagnostics ??= {
+      calls: 0,
+      usageKnownCalls: 0,
+      cachePositiveCalls: 0,
+      cacheExplicitZeroCalls: 0,
+      cacheUnreportedCalls: 0,
+      invalidUsageCalls: 0,
+    };
+    diagnostics.calls += 1;
+    if (effectiveUsageStatus === 'positive') {
+      diagnostics.usageKnownCalls += 1;
+      diagnostics.cachePositiveCalls += 1;
+    } else if (effectiveUsageStatus === 'explicit_zero') {
+      diagnostics.usageKnownCalls += 1;
+      diagnostics.cacheExplicitZeroCalls += 1;
+    } else if (effectiveUsageStatus === 'cache_not_reported') {
+      diagnostics.usageKnownCalls += 1;
+      diagnostics.cacheUnreportedCalls += 1;
+    } else if (effectiveUsageStatus === 'invalid_or_inconsistent') {
+      diagnostics.invalidUsageCalls += 1;
+    }
     entry.systemVariants = withVariant(entry.systemVariants, shape.system, shape.systemSections);
     entry.toolVariants = withVariant(entry.toolVariants, shape.tools, shape.toolList);
     const call = {
@@ -282,6 +310,10 @@ class Inventory {
       ...(compactFallback ? { compactFallback: true } : {}),
       ...(autoCompactTriggered ? { autoCompactTriggered: true } : {}),
       ...(transportFailures?.length ? { durationMs, transportFailures } : {}),
+      ...(usageStatus ? { usageStatus } : {}),
+      ...(wire ? { wire } : {}),
+      ...(attempts?.length ? { attempts } : {}),
+      ...(attemptsTruncated ? { attemptsTruncated: true } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
     this.logCall(url, call, shape);

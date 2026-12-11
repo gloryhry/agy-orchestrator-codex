@@ -613,6 +613,35 @@
       return select;
     }
 
+    function cacheProfileControl(row) {
+      const options = [
+        ['auto', txt('缓存：自动', 'Cache: Auto')],
+        ['key-only', txt('缓存：仅键', 'Cache: Key only')],
+        ['openai', txt('缓存：OpenAI', 'Cache: OpenAI')],
+        ['anthropic', txt('缓存：Anthropic', 'Cache: Anthropic (Chat)')],
+        ['xai', txt('缓存：xAI', 'Cache: xAI')],
+        ['off', txt('缓存：关闭提示', 'Cache: Off (hints)')],
+      ];
+      const select = el('select', {
+        className: 'agy-lab-select compact',
+        title: txt(
+          '缓存策略（下一次请求生效；Responses 自动模式默认发送 prompt_cache_key 与 session-id 头，关闭提示不关闭服务商自动缓存）',
+          'Prompt-cache profile (applies on next request; Responses Auto sends prompt_cache_key and session-id; Off omits optional hints without disabling provider caching)'
+        ),
+        disabled: busy,
+      });
+      const current = row.cacheProfile || 'auto';
+      for (const [val, lbl] of options) select.append(new Option(lbl, val, false, current === val));
+      select.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
+        try {
+          await api.setCacheProfile(row.id, select.value);
+          const chosen = options.find(([val]) => val === select.value)?.[1] || select.value;
+          setStatus(txt(`${row.model} 的缓存策略已设为「${chosen}」，下一次请求生效。`, `${row.model} cache profile set to ${chosen} (applies on next request).`));
+        } finally { await renderConnections(); }
+      }));
+      return select;
+    }
+
     function imageControl(row) {
       const box = el('input', { type: 'checkbox', checked: row.supportsImages === true, disabled: busy });
       const label = txt('图片附件', 'Image attachments');
@@ -709,6 +738,7 @@
         const controls = el('div', { className: 'agy-lab-model-controls' });
         for (const speed of row.speedOptions || []) controls.append(speedControl(row, speed, runTest));
         if (row.wireApiChoosable) controls.append(wireApiControl(row));
+        if (row.cacheProfileChoosable) controls.append(cacheProfileControl(row));
         controls.append(
           placementControl(row),
           imageControl(row),

@@ -161,6 +161,37 @@ function wireApiField(row) {
   return select;
 }
 
+const CACHE_PROFILE_OPTIONS = [
+  ['auto', '缓存：自动'],
+  ['key-only', '缓存：仅键'],
+  ['openai', '缓存：OpenAI'],
+  ['anthropic', '缓存：Anthropic'],
+  ['xai', '缓存：xAI'],
+  ['off', '缓存：关闭提示'],
+];
+
+// Picks the prompt-cache profile of an API connection; applies from the next request.
+function cacheProfileField(row) {
+  const select = document.createElement('select');
+  select.className = 'choice';
+  select.title = '缓存策略（下一次请求生效；Responses 自动模式默认发送 prompt_cache_key 与 session-id 头，关闭提示不关闭服务商自动缓存）';
+  select.disabled = busy;
+  const current = row.cacheProfile || 'auto';
+  for (const [value, label] of CACHE_PROFILE_OPTIONS) {
+    select.append(new Option(label, value, false, current === value));
+  }
+  select.onchange = () => runBusy('正在保存…', async () => {
+    try {
+      await api.setCacheProfile(row.id, select.value);
+      const chosen = CACHE_PROFILE_OPTIONS.find(([value]) => value === select.value)?.[1] || select.value;
+      $('status').textContent = `${row.model} 的缓存策略已设为「${chosen}」，下一次请求生效。`;
+    } finally {
+      await renderConnections();
+    }
+  });
+  return select;
+}
+
 function imageField(row) {
   const label = document.createElement('label');
   label.className = 'check';
@@ -357,6 +388,7 @@ async function renderConnections() {
     actions.append(add, chat, tools);
     for (const speed of row.speedOptions || []) controls.append(speedField(row, speed, test));
     if (row.wireApiChoosable) controls.append(wireApiField(row));
+    if (row.cacheProfileChoosable) controls.append(cacheProfileField(row));
     controls.append(placementField(row), imageField(row), effortsField(row), contextField(row), actions);
     item.append(header, controls);
     $('list').append(item);

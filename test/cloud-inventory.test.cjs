@@ -216,3 +216,98 @@ test('experiment responses keep Orchestrator and routing diagnostics without ext
   ]);
   assert.doesNotMatch(JSON.stringify(entry), /private-value|private-account/);
 });
+
+test('tracks five-state usage diagnostics and wire attempt metadata without breaking cache totals', () => {
+  const inventory = new Inventory();
+  const url = '/agy-lab-external/v1internal:streamGenerateContent';
+  const shape = { system: 's1', systemSections: [], tools: 't1', toolList: [] };
+  const wire = { wireApi: 'responses', cacheKeySent: true, sessionHeaderSent: true, bodyIdentityHash: 'abcd1234' };
+  inventory.externalCall(url, {
+    model: 'm', shape, usage: { promptTokenCount: 100, cachedContentTokenCount: 80 },
+    usageStatus: 'positive', wire, attempts: [{ attempt: 1, cacheKeySent: true, usageStatus: 'positive' }],
+  });
+  inventory.externalCall(url, {
+    model: 'm', shape, usage: { promptTokenCount: 100, cachedContentTokenCount: 0 },
+    usageStatus: 'explicit_zero', wire,
+  });
+  inventory.externalCall(url, {
+    model: 'm', shape, usage: { promptTokenCount: 100 },
+    usageStatus: 'cache_not_reported', wire,
+  });
+  inventory.externalCall(url, {
+    model: 'm', shape, usage: undefined,
+    usageStatus: 'no_usage', failed: true,
+  });
+  inventory.externalCall(url, {
+    model: 'm', shape, usage: undefined,
+    usageStatus: 'invalid_or_inconsistent', attemptsTruncated: true,
+  });
+
+  const [entry] = inventory.snapshot();
+  assert.deepEqual(entry.cache, {
+    promptTokens: 300,
+    cachedTokens: 80,
+    unreportedPromptTokens: 100,
+    hitRate: 0.4,
+  });
+  assert.deepEqual(entry.cacheDiagnostics, {
+    calls: 5,
+    usageKnownCalls: 3,
+    cachePositiveCalls: 1,
+    cacheExplicitZeroCalls: 1,
+    cacheUnreportedCalls: 1,
+    invalidUsageCalls: 1,
+  });
+  assert.equal(entry.recentCalls[0].wire.cacheKeySent, true);
+  assert.equal(entry.recentCalls[0].usageStatus, 'positive');
+  assert.equal(entry.recentCalls[4].attemptsTruncated, true);
+});
+
+test('excludes invalid or inconsistent cache counts from aggregate hitRate', () => {
+  const url = '/agy-lab-external/v1internal:streamGenerateContent';
+  const shape = { system: 's1', systemSections: [], tools: 't1', toolList: [] };
+
+  // Sole inconsistent call must yield hitRate = null, never > 1.0.
+  const onlyInvalid = new Inventory();
+  onlyInvalid.externalCall(url, {
+    model: 'm', shape,
+    usage: { promptTokenCount: 100, cachedContentTokenCount: 150 },
+    usageStatus: 'invalid_or_inconsistent',
+  });
+  const [invalidEntry] = onlyInvalid.snapshot();
+  assert.deepEqual(invalidEntry.cache, {
+    promptTokens: 100,
+    cachedTokens: 0,
+    unreportedPromptTokens: 100,
+    hitRate: null,
+  });
+  assert.equal(invalidEntry.cacheDiagnostics.invalidUsageCalls, 1);
+
+  // Mixed valid + inconsistent usage + inconsistent explicit cacheUsage must keep valid hitRate = 0.8.
+  const mixed = new Inventory();
+  mixed.externalCall(url, {
+    model: 'm', shape,
+    usage: { promptTokenCount: 100, cachedContentTokenCount: 80 },
+    usageStatus: 'positive',
+  });
+  mixed.externalCall(url, {
+    model: 'm', shape,
+    usage: { promptTokenCount: 100, cachedContentTokenCount: 150 },
+    usageStatus: 'invalid_or_inconsistent',
+  });
+  mixed.externalCall(url, {
+    model: 'm', shape,
+    usage: { promptTokenCount: 100, cachedContentTokenCount: 150 },
+    cacheUsage: { promptTokens: 100, cachedTokens: 150 },
+    usageStatus: 'invalid_or_inconsistent',
+  });
+  const [mixedEntry] = mixed.snapshot();
+  assert.deepEqual(mixedEntry.cache, {
+    promptTokens: 300,
+    cachedTokens: 80,
+    unreportedPromptTokens: 200,
+    hitRate: 0.8,
+  });
+  assert.equal(mixedEntry.cacheDiagnostics.invalidUsageCalls, 2);
+  assert.equal(mixedEntry.cacheDiagnostics.cachePositiveCalls, 1);
+});

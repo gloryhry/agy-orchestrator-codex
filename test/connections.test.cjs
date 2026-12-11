@@ -251,4 +251,29 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.deepEqual(describe(compatible.id).speedOptions, [{ id: 'fast', label: 'Fast', enabled: true }]);
   assert.equal(connections.setSubscriptionSpeed(compatible.id, 'fast', false).fastMode, undefined);
   assert.equal((await connections.resolveConnection(compatible.id, signal)).fastMode, undefined);
+
+  // Desktop cacheProfile persistence, validation, SIWC protection, and rediscovery retention.
+  assert.equal(describe(subscription.id).cacheProfileChoosable, false);
+  assert.equal(describe(compatible.id).cacheProfileChoosable, true);
+  assert.throws(() => connections.setCacheProfile(subscription.id, 'off'), /不可更改/);
+  assert.throws(() => connections.setCacheProfile(compatible.id, 'bogus'), /缓存策略无效/);
+  assert.throws(() => connections.setCacheProfile('missing-id', 'off'), /已移除/);
+
+  assert.equal(connections.setWireApi(compatible.id, 'responses').wireApi, 'responses');
+  assert.equal(describe(compatible.id).sendsPromptCacheKey, true);
+  assert.equal(connections.setCacheProfile(compatible.id, 'off').cacheProfile, 'off');
+  assert.equal(describe(compatible.id).sendsPromptCacheKey, false);
+  assert.equal(connections.getConnection(compatible.id).cacheProfile, 'off');
+  assert.equal((await connections.resolveConnection(compatible.id, signal)).cacheProfile, 'off');
+
+  assert.equal(connections.setCacheProfile(compatible.id, 'key-only').cacheProfile, 'key-only');
+  assert.equal(describe(compatible.id).effectiveCacheProfile, 'key-only');
+  assert.equal(describe(compatible.id).sendsPromptCacheKey, true);
+  const [keptAfterRefetch] = connections.saveDiscoveredModels({
+    connectionId: compatible.id, models: [{ id: 'openai/gpt-5.4' }],
+  });
+  assert.equal(keptAfterRefetch.cacheProfile, 'key-only');
+
+  assert.equal(connections.setCacheProfile(compatible.id, 'auto').cacheProfile, undefined);
+  assert.equal(describe(compatible.id).sendsPromptCacheKey, true);
 });
