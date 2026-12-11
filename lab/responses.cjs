@@ -192,8 +192,18 @@ function toolFields(request, allowedTools, preserveTools = false) {
   };
 }
 
-// `cache` carries the prompt-cache key, the callable tools when `request.tools` is a stable
-// superset, and a system-instruction update to append after the history.
+function hasStrippedToolIds(request) {
+  for (const content of request.contents || []) {
+    for (const part of content.parts || []) {
+      if (part.functionCall && !part.functionCall.id) return true;
+      if (part.functionResponse && !part.functionResponse.id) return true;
+    }
+  }
+  return false;
+}
+
+// `cache` carries the prompt-cache key, callable tools for a stable tool superset,
+// and checkpointed instruction updates to insert at history boundaries.
 function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
@@ -206,17 +216,17 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   const updateRole = openaiStyle ? 'developer' : 'user';
   const isSiwc = connection.authType === 'siwc';
   const input = inputFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
-  if (cache.systemUpdate) input.push({ role: updateRole, content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools, Boolean(cache.preserveTools) || isSiwc);
-  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
+  // Fall back to single tool calls if the host omitted call IDs from this session's history.
+  const singleToolCall = Boolean(tools.tools) && (Boolean(cache.singleToolCall) || hasStrippedToolIds(request));
+  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
   const payload = {
     model: connection.model,
     input,
     store: false,
     stream: true,
-    // The AGY language server discards call IDs from tool results.
-    parallel_tool_calls: false,
   };
+  if (singleToolCall) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
   // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
@@ -233,10 +243,10 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
 }
 
 // The ChatGPT subscription endpoint rejects system-role items, an output-token limit and
-// `prompt_cache_options` (tested 2026-11-26); reasoning replay and the single-call rule apply only
-// when tools are sent. The system prompt goes in a leading developer message: from GPT-6.2 on,
-// top-level `instructions` follow the input and are never cached.
-function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier) {
+// `prompt_cache_options` (tested 2026-11-26); reasoning replay applies only when tools are
+// sent. The system prompt goes in a leading developer message: from GPT-6.2 on, top-level
+// `instructions` follow the input and are never cached.
+function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier, singleToolCall) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
   const tier = requestServiceTier(connection, serviceTier);
@@ -244,7 +254,7 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
   if (effort) payload.reasoning = { effort };
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
-    payload.parallel_tool_calls = false;
+    if (singleToolCall) payload.parallel_tool_calls = false;
     payload.include = ['reasoning.encrypted_content'];
   }
   return { ...payload, ...tools };
@@ -253,6 +263,7 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
 // Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
 async function generateResponses({
   connection, request, signal, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase, reasoningEffort, serviceTier, cache,
+  canRetryStream, streamRetries, streamRetryDelay,
 }) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
@@ -267,10 +278,12 @@ async function generateResponses({
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders },
-  response => readResponses(response, onChunk, {
+  }, {
+    apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders,
+    onChunk, canRetryStream, streamRetries, streamRetryDelay,
+  }, (response, emitChunk) => readResponses(response, emitChunk, {
     openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
   }));
 }
 
-module.exports = { generateResponses, requestFor };
+module.exports = { generateResponses, hasStrippedToolIds, requestFor };

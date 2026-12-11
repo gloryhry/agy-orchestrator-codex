@@ -119,9 +119,10 @@ test('streams tool calls and replays encrypted reasoning with tool results', asy
   assert.equal(received[0].googleKey, undefined);
   assert.deepEqual(received[0].payload.reasoning, { effort: 'high' });
   assert.equal(received[0].payload.store, false);
-  assert.equal(received[0].payload.parallel_tool_calls, false);
+  assert.equal(received[0].payload.parallel_tool_calls, undefined);
   assert.equal(received[0].payload.tools[0].parameters.properties.path.type, 'string');
   assert.equal(received[0].payload.tool_choice, 'required');
+  assert.equal(received[1].payload.parallel_tool_calls, false);
   assert.deepEqual(received[1].payload.input.slice(-4), [
     reasoning,
     priorMessage,
@@ -162,6 +163,7 @@ function mockSubscription(context, replies, onChunk = () => {}) {
       tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
     },
     onChunk,
+    streamRetries: 0,
   });
 }
 
@@ -169,13 +171,111 @@ function subscriptionSse(body, contentType = 'text/event-stream') {
   return new Response(body, { headers: { 'content-type': contentType } });
 }
 
+function sseFrame(event) {
+  return `data: ${JSON.stringify(event)}\n\n`;
+}
+
 function subscriptionEvents(events) {
-  return subscriptionSse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  return subscriptionSse(events.map(sseFrame).join(''));
 }
 
 function replyParts(chunks) {
   return chunks.flatMap(chunk => chunk.candidates?.[0].content.parts ?? []);
 }
+
+const subscriptionConnection = { model: 'fixture', authType: 'siwc' };
+const resetError = () => Object.assign(new Error('fixture socket reset'), { code: 'ECONNRESET' });
+
+function interruptibleSubscription(event) {
+  let readerSource;
+  const response = subscriptionSse(new ReadableStream({
+    start(stream) {
+      readerSource = stream;
+      stream.enqueue(Buffer.from(sseFrame(event)));
+    },
+  }));
+  return { response, reset: () => readerSource.error(resetError()) };
+}
+
+test('retries a body read reset after a tool argument delta and sends only the terminal tool', { timeout: 2000 }, async t => {
+  const interrupted = interruptibleSubscription({
+    type: 'response.function_call_arguments.delta', item_id: 'fc_interrupted', delta: '{"abandoned":',
+  });
+  const completed = subscriptionEvents([{ type: 'response.completed', response: { status: 'completed', output: [
+    { type: 'function_call', call_id: 'call_final', name: 'read_file', arguments: '{"path":"result.txt"}' },
+  ] } }]);
+  const chunks = [];
+  const failures = [];
+  let posts = 0;
+  mockUpstream(t, () => ++posts === 1 ? interrupted.response : completed);
+  await generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk), onTransportFailure: failure => failures.push(failure),
+    onPhase({ phase }) {
+      assert.equal(phase, 'tool-args');
+      assert.equal(chunks.length, 0);
+      interrupted.reset();
+    },
+  });
+  assert.equal(posts, 2);
+  assert.deepEqual(replyParts(chunks).map(part => part.functionCall), [
+    { id: 'call_final', name: 'read_file', args: { path: 'result.txt' } },
+  ]);
+  assert.deepEqual(failures.map(({ stage, code, retry }) => [stage, code, retry]), [
+    ['response_stream', 'ECONNRESET', 'stream_reset'],
+  ]);
+});
+
+test('does not replay a read reset after emitting text', { timeout: 2000 }, async t => {
+  const interrupted = interruptibleSubscription({ type: 'response.output_text.delta', delta: 'partial' });
+  const fetch = mockUpstream(t, () => interrupted.response);
+  const chunks = [];
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk(chunk) { chunks.push(chunk); interrupted.reset(); },
+  }), { code: 'ECONNRESET', transientStreamFailure: true });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(replyParts(chunks), [{ text: 'partial' }]);
+});
+
+test('does not treat the downstream chunk callback throwing ECONNRESET as an upstream interruption', async t => {
+  const fetch = mockUpstream(t, () => subscriptionEvents([{ type: 'response.output_text.delta', delta: 'partial' }]));
+  const downstreamError = resetError();
+  let deliveries = 0;
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk() { deliveries++; throw downstreamError; },
+  }), error => {
+    assert.equal(error.code, 'ECONNRESET');
+    assert.notEqual(error.transientStreamFailure, true);
+    return true;
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(deliveries, 1);
+});
+
+test('does not retry complete Responses protocol failures', async t => {
+  const cases = [
+    ['provider error', () => subscriptionEvents([
+      { type: 'response.failed', response: { error: { code: 'model_not_found' } } },
+    ]), /code=model_not_found/],
+    ['DONE without a terminal event', () => subscriptionSse('data: [DONE]\n\n'), /end=\[DONE\]/],
+  ];
+  for (const [name, reply, message] of cases) {
+    await t.test(name, async context => {
+      const fetch = mockUpstream(context, reply);
+      await assert.rejects(generateResponses({
+        connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+        onChunk() { assert.fail('an invalid response must not emit a success chunk'); },
+      }), error => {
+        assert.match(error.message, message);
+        assert.notEqual(error.transientStreamFailure, true);
+        return true;
+      });
+      assert.equal(fetch.mock.callCount(), 1);
+    });
+  }
+});
 
 test('finishes at the Responses terminal event and preserves split usage without double counting reasoning', { timeout: 2000 }, async t => {
   const frames = [
@@ -216,7 +316,73 @@ test('finishes at the Responses terminal event and preserves split usage without
   assert.equal(outcome.cacheWriteTokens, 1000);
 });
 
-test('rejects empty Responses JSON and reasoning-only SSE completions', async context => {
+function emptyResponsesReply() {
+  return subscriptionEvents([{ type: 'response.completed', response: {
+    status: 'completed', output: [
+      { type: 'reasoning', summary: [], encrypted_content: 'fixture-reasoning' },
+      { type: 'message', content: [{ type: 'output_text', text: '' }] },
+    ], usage: { output_tokens: 316, output_tokens_details: { reasoning_tokens: 310 } },
+  } }]);
+}
+
+function assertEmptyOutput(error) {
+  assert.equal(error.code, 'MODEL_OUTPUT_EMPTY');
+  assert.notEqual(error.transientStreamFailure, true);
+  assert.match(error.message, /end=empty_output · output_shape=list;message=1;text=0/);
+  return true;
+}
+
+test('retries an empty official Responses reply before any output', async context => {
+  const posts = [], chunks = [], failures = [];
+  mockUpstream(context, (_url, init) => {
+    posts.push(init.body);
+    if (posts.length === 1) return emptyResponsesReply();
+    return subscriptionEvents([{ type: 'response.completed', response: { status: 'completed', output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'Recovered' }] },
+    ] } }]);
+  });
+  await generateResponses({
+    connection: { baseUrl: 'https://api.openai.com/v1', model: 'fixture' }, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk), onTransportFailure: failure => failures.push(failure),
+  });
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0], posts[1]);
+  assert.deepEqual(replyParts(chunks), [{ text: 'Recovered' }]);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0].finishReason || []), ['STOP']);
+  assert.deepEqual(failures.map(({ stage, retry, httpStatus }) => [stage, retry, httpStatus]), [
+    ['response_stream', 'empty_output', 200],
+  ]);
+});
+
+test('returns the empty output error after one retry without marking it transient', async context => {
+  const failures = [];
+  const fetch = mockUpstream(context, emptyResponsesReply);
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk() { assert.fail('an empty response must not emit a success chunk'); },
+    onTransportFailure: failure => failures.push(failure),
+  }), assertEmptyOutput);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.deepEqual(failures.map(({ retry }) => retry), ['empty_output', undefined]);
+});
+
+test('does not retry empty output once transient retries spent the shared budget', async context => {
+  let posts = 0;
+  const failures = [];
+  mockUpstream(context, () => {
+    if (++posts <= 2) throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET', syscall: 'read' } });
+    return emptyResponsesReply();
+  });
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk() { assert.fail('an empty response must not emit a success chunk'); },
+    onTransportFailure: failure => failures.push(failure),
+  }), assertEmptyOutput);
+  assert.equal(posts, 3);
+  assert.deepEqual(failures.map(({ retry }) => retry), ['read_reset', 'read_reset', undefined]);
+});
+
+test('rejects empty Responses JSON with retries disabled and does not retry after visible reasoning', async context => {
   const terminal = { status: 'completed', output: [], usage: { input_tokens: 12, output_tokens: 5 } };
   const replies = [
     Response.json(terminal),
@@ -227,13 +393,16 @@ test('rejects empty Responses JSON and reasoning-only SSE completions', async co
       { type: 'response.completed', response: terminal },
     ]),
   ];
-  mockUpstream(context, () => replies.shift());
-  for (const parts of [[], [{ text: 'internal reasoning', thought: true }, { text: ' \n' }]]) {
+  const fetch = mockUpstream(context, () => replies.shift());
+  for (const [streamRetries, parts] of [[0, []], [undefined, [{ text: 'internal reasoning', thought: true }, { text: ' \n' }]]]) {
+    const before = fetch.mock.callCount();
     const chunks = [];
     let usage;
     await assert.rejects(generateResponses({ connection: { model: 'fixture', authType: 'siwc' },
-      request: { contents: [] }, onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
+      request: { contents: [] }, streamRetries, streamRetryDelay: 0,
+      onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
     }), { code: 'MODEL_OUTPUT_EMPTY', message: /no text or tool calls.*end=empty_output/ });
+    assert.equal(fetch.mock.callCount(), before + 1);
     assert.deepEqual(replyParts(chunks), parts);
     assert.equal(chunks.some(chunk => chunk.candidates?.[0].finishReason), false);
     assert.equal(usage.outputTokenCount, 5);
@@ -556,7 +725,7 @@ test('replays compatible Responses history when the host omits or rewrites comme
 test('states host updates to compatible providers as a user message', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
-  const update = { systemUpdate: 'Note from the host application.' };
+  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }] };
   assert.equal(requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update).input.at(-1).role, 'user');
   assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
 });
@@ -565,25 +734,25 @@ test('official OpenAI retains cache routing and encrypted replay with redundant 
   const { requestFor } = require('../lab/responses.cjs');
   const connection = { model: 'gpt-5.4', baseUrl: 'https://api.openai.com/v1', wireApi: 'responses' };
   const request = { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
-  const payload = requestFor(connection, request, 'high', { key: 'stable-key', systemUpdate: 'Updated rule.' });
+  const payload = requestFor(connection, request, 'high', { key: 'stable-key', historyUpdates: [{ after: 1, text: 'Updated rule.' }] });
   assert.equal(payload.prompt_cache_key, 'stable-key');
   assert.deepEqual(payload.include, ['reasoning.encrypted_content']);
-  assert.equal(payload.input.at(-1).role, 'developer');
+  assert.deepEqual(payload.input.at(-1), { role: 'developer', content: 'Updated rule.' });
 });
 
 test('OpenAI proxy profile opts in to cache fields without changing unknown gateway defaults', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const connection = { model: 'fixture', baseUrl: 'https://gateway.example.test/v1', wireApi: 'responses' };
   const request = { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
-  const cache = { key: 'stable-key', systemUpdate: 'Updated rule.' };
+  const cache = { key: 'stable-key', historyUpdates: [{ after: 1, text: 'Updated rule.' }] };
   const unknown = requestFor(connection, request, undefined, cache);
   assert.equal(unknown.prompt_cache_key, undefined);
   assert.equal(unknown.include, undefined);
-  assert.equal(unknown.input.at(-1).role, 'user');
+  assert.deepEqual(unknown.input.at(-1), { role: 'user', content: 'Updated rule.' });
   const opted = requestFor({ ...connection, cacheProfile: 'openai' }, request, undefined, cache);
   assert.equal(opted.prompt_cache_key, 'stable-key');
   assert.deepEqual(opted.include, ['reasoning.encrypted_content']);
-  assert.equal(opted.input.at(-1).role, 'developer');
+  assert.deepEqual(opted.input.at(-1), { role: 'developer', content: 'Updated rule.' });
   const off = requestFor({ ...connection, baseUrl: 'https://api.openai.com/v1', cacheProfile: 'off' }, request, undefined, cache);
   assert.equal(off.prompt_cache_key, undefined);
   assert.deepEqual(off.include, ['reasoning.encrypted_content']);
@@ -680,6 +849,57 @@ test('preserves each signed call and result when the host merges calls and omits
     { role: 'assistant', content: hostText }, reasoning, first, nextReasoning, second,
     providerResult(1, 'file A'), providerResult(2, 'file B'),
   ]);
+});
+
+test('allows parallel tool calls when IDs are intact and falls back only when history strips IDs', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{"path":"b.txt"}');
+  const reasoning = { type: 'reasoning', encrypted_content: 'shared-state' };
+  const commentary = providerMessage('Reading both.', 'msg_1');
+  const callPart = (call, id, prefix) => ({
+    functionCall: { id, name: call.name, args: JSON.parse(call.arguments) },
+    thoughtSignature: Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64'),
+  });
+  const intact = {
+    tools,
+    contents: [
+      { role: 'user', parts: [{ text: 'Read a and b.' }] },
+      { role: 'model', parts: [
+        { text: 'Reading both.' },
+        callPart(first, 'host_1', [reasoning, commentary]),
+        callPart(second, 'host_2', []),
+      ] },
+      { role: 'model', parts: [
+        { functionResponse: { id: 'host_2', name: 'read_file', response: { content: 'file B' } } },
+        { functionResponse: { id: 'host_1', name: 'read_file', response: { content: 'file A' } } },
+      ] },
+    ],
+  };
+  for (const connection of [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.2-sol', authType: 'siwc' }]) {
+    const payload = requestFor(connection, intact, 'high');
+    assert.equal(payload.parallel_tool_calls, undefined);
+    assert.deepEqual(payload.input.slice(1), [
+      reasoning, commentary, first, second,
+      providerResult(2, '{"content":"file B"}'), providerResult(1, '{"content":"file A"}'),
+    ]);
+    const strippedBoth = structuredClone(intact);
+    delete strippedBoth.contents[1].parts[1].functionCall.id;
+    delete strippedBoth.contents[1].parts[2].functionCall.id;
+    delete strippedBoth.contents[2].parts[0].functionResponse.id;
+    delete strippedBoth.contents[2].parts[1].functionResponse.id;
+    assert.equal(requestFor(connection, strippedBoth, 'high').parallel_tool_calls, false);
+    const strippedResult = {
+      tools,
+      contents: [
+        { role: 'user', parts: [{ text: 'Read a.' }] },
+        { role: 'model', parts: [callPart(first, 'host_1', [reasoning])] },
+        { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { content: 'file A' } } }] },
+      ],
+    };
+    assert.equal(requestFor(connection, strippedResult, 'high').parallel_tool_calls, false);
+  }
 });
 
 test('attaches response modelVersion and responseId across Responses SSE and JSON replies', async context => {

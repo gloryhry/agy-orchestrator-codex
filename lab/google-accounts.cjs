@@ -14,12 +14,20 @@ const AUTO_REFRESH_MARGIN = 10 * 60 * 1000;
 const AUTO_REFRESH_COOLDOWN = 15 * 60 * 1000;
 const NATIVE_VERIFICATION_MAX_AGE = 45 * 60 * 1000;
 
+function extractProfileEmail(data) {
+  if (typeof data?.id_token_email === 'string' && data.id_token_email) return data.id_token_email;
+  try {
+    const payload = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8'));
+    return typeof payload.email === 'string' && payload.email ? payload.email : undefined;
+  } catch { return undefined; }
+}
 function credentialOf(slot, value) {
   try {
     const data = JSON.parse(slot.payloadOf(value));
-    if (typeof data?.token?.refresh_token !== 'string' || !data.token.refresh_token ||
-        typeof data.id_token_email !== 'string' || !data.id_token_email) throw new Error();
-    return { profile: data, email: data.id_token_email, refreshToken: data.token.refresh_token,
+    const email = extractProfileEmail(data);
+    if (typeof data?.token?.refresh_token !== 'string' || !data.token.refresh_token || !email) throw new Error();
+    const profile = data.id_token_email === email ? data : { ...data, id_token_email: email };
+    return { profile, email, refreshToken: data.token.refresh_token,
       hasAccess: typeof data.token.access_token === 'string' && data.token.access_token.length > 0,
       expiry: typeof data.token.expiry === 'string' ? data.token.expiry : undefined };
   } catch {

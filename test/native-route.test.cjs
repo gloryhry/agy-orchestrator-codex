@@ -300,7 +300,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     provider.push({ method: request.method, headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
-    const reply = providerReplies[provider.length - 1];
+    const reply = providerReplies[provider.length - 1] ?? { status: 500, body: 'Unexpected fixture request' };
     if (reply.status) {
       response.writeHead(reply.status, reply.headers);
       response.end(reply.body);
@@ -322,7 +322,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
       await new Promise(resolve => setImmediate(resolve));
       return { ...connection, apiKey: 'test-oauth-token' };
     } : () => ({ ...connection, apiKey: 'provider-key' }),
-    generate,
+    generate: options => generate({ ...options, streamRetryDelay: 0 }),
     slotTable: new SlotTable(path.join(directory, 'slots.json')),
     signatures: new SignatureStore(path.join(directory, 'signatures.json')),
     stability,
@@ -351,6 +351,29 @@ function generation(proxy, envelope) {
 function events(text) {
   return text.split('\r\n\r\n').filter(Boolean).map(event => JSON.parse(event.slice(6)));
 }
+
+test('counts the last cumulative usage report for each upstream POST', async () => {
+  const connection = { id: CONNECTION_ID, model: 'local-coder', baseUrl: 'https://provider.example.test/v1' };
+  const route = createNativeRoute({
+    listConnections: () => [connection],
+    getConnection: () => connection,
+    signatures: { track: async () => ({ conceal: async () => {} }) },
+    async generate({ onPost, onUsage }) {
+      onPost();
+      onUsage({ promptTokenCount: 100, outputTokenCount: 4, cachedContentTokenCount: 30 }, 5);
+      onUsage({ promptTokenCount: 120, outputTokenCount: 10, cachedContentTokenCount: 40 }, 7);
+      onPost();
+      onUsage({ promptTokenCount: 80, outputTokenCount: 6, cachedContentTokenCount: 20 }, 3);
+      onUsage({ promptTokenCount: 90, outputTokenCount: 8, cachedContentTokenCount: 25 }, 4);
+    },
+  });
+  const response = { on() {}, end() {}, writeHead() {} };
+  const result = await route.handle({ model: GROUP, request: { contents: [] } }, response);
+  assert.deepEqual([result.postAttempts, result.usageReports], [2, 2]);
+  assert.deepEqual(result.usage, { promptTokenCount: 210, outputTokenCount: 18, cachedContentTokenCount: 65 });
+  assert.deepEqual(result.cacheUsage, { promptTokens: 210, cachedTokens: 65 });
+  assert.equal(result.cacheWriteTokens, 11);
+});
 
 test('reports upstream HTTP and partial-stream errors in the same Cloud Code generation', async context => {
   const { proxy } = await nativeFixture(context, [
@@ -391,6 +414,105 @@ test('reports upstream HTTP and partial-stream errors in the same Cloud Code gen
     [[1, 0, undefined], [1, 0, undefined]]);
 });
 
+const streamedReply = { candidates: [{ content: { role: 'model', parts: [{ text: 'Partial reply' }] } }] };
+const terminalCall = { id: 'call_terminal', name: 'read_file', args: { path: 'example.txt' } };
+
+async function hostStreamFixture(context, geminiRest) {
+  const connection = { id: CONNECTION_ID, model: 'local-coder', baseUrl: 'https://provider.example.test/v1' };
+  let mode;
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection, signatures: new SignatureStore(),
+    async generate({ onChunk }) {
+      if (mode !== 'exhausted') await onChunk(structuredClone(streamedReply));
+      if (mode === 'success') return;
+      if (mode === 'terminal') {
+        await onChunk({ candidates: [{ finishReason: 'STOP', content: {
+          role: 'model', parts: [{ functionCall: terminalCall }],
+        } }] });
+      }
+      if (mode === 'business') throw new Error('Provider rejected the reply');
+      if (mode === 'downstream') {
+        // A local failure while forwarding a later chunk must not look like a provider read error.
+        const part = { get functionCall() {
+          throw Object.assign(new Error('Local write failed'), { code: 'ECONNRESET' });
+        } };
+        return onChunk({ candidates: [{ content: { parts: [part] } }] });
+      }
+      throw Object.assign(new Error('Provider stream interrupted'), { code: 'ECONNRESET', transientStreamFailure: true });
+    },
+  });
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const envelope = JSON.parse(Buffer.concat(chunks));
+    await route.handle(envelope, response, { geminiRest, cacheSessionId: 'same-session' });
+  });
+  const url = await listen(server);
+  context.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  return (prompt, nextMode) => {
+    mode = nextMode;
+    return fetch(url, { method: 'POST', body: JSON.stringify({ model: GROUP, request: {
+      sessionId: 'same-session', contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    } }) });
+  };
+}
+
+for (const geminiRest of [false, true]) {
+  test(`bounds host stream recovery by prompt and success (${geminiRest ? 'Gemini REST' : 'Cloud Code'})`, async context => {
+    const send = await hostStreamFixture(context, geminiRest);
+    const expectedStatus = { 400: 'FAILED_PRECONDITION', 503: 'UNAVAILABLE' };
+    const expectedMessage = {
+      interrupted: /Provider stream interrupted/, exhausted: /Provider stream interrupted/,
+      terminal: /Provider stream interrupted/,
+      business: /Provider rejected the reply/, downstream: /Local write failed/,
+    };
+    for (const [prompt, mode, code] of [
+      ['A', 'interrupted', 503], ['A', 'interrupted', 503],
+      ['B', 'interrupted', 503], ['A', 'interrupted', 400], ['B', 'interrupted', 503],
+      ['A', 'success'], ['A', 'interrupted', 503], ['B', 'interrupted', 400],
+      ['C', 'business', 400], ['C', 'downstream', 400], ['A', 'exhausted', 400], ['D', 'terminal', 400],
+    ]) {
+      const response = await send(prompt, mode);
+      const label = `${prompt}: ${mode}`;
+      if (mode === 'exhausted') {
+        assert.equal(response.status, 400, label);
+        const { error } = await response.json();
+        assert.equal(error.code, 400, label);
+        assert.equal(error.status, expectedStatus[400], label);
+        assert.match(error.message, expectedMessage[mode], label);
+        continue;
+      }
+      assert.equal(response.status, 200, label);
+      const [chunk, ...tail] = (await response.text()).split('\r\n\r\n');
+      assert.match(chunk, /^data: /, label);
+      assert.deepEqual(JSON.parse(chunk.slice(6)), geminiRest ? streamedReply : { response: streamedReply }, label);
+      if (mode === 'terminal') {
+        const terminal = tail.shift();
+        assert.match(terminal, /^data: /, label);
+        const frame = JSON.parse(terminal.slice(6));
+        const [candidate] = (geminiRest ? frame : frame.response).candidates;
+        assert.equal(candidate.finishReason, 'STOP', label);
+        assert.deepEqual(candidate.content.parts[0].functionCall, terminalCall, label);
+      }
+      const [errorBlock, end] = tail;
+      if (mode === 'success') {
+        assert.equal(errorBlock, '', label);
+        assert.equal(end, undefined, label);
+        continue;
+      }
+      assert.match(errorBlock, geminiRest ? /^data: \{/ : /^\{/, label);
+      const { error } = JSON.parse(geminiRest ? errorBlock.slice(6) : errorBlock);
+      assert.equal(error.code, code, label);
+      assert.equal(error.status, expectedStatus[code], label);
+      assert.match(error.message, expectedMessage[mode], label);
+      assert.equal(end, '', label);
+    }
+  });
+}
+
 test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
   const { proxy } = await nativeFixture(context, [], true);
   mockUpstream(context, url => {
@@ -422,11 +544,10 @@ const emptySuccessEvents = {
   ],
 };
 
-for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
-  test(`rejects an empty ${wireApi} success without retrying or falling back to Google`, async context => {
-    const { proxy, google, provider, connections } = await nativeFixture(context, [{
-      events, headers: { 'x-request-id': 'req-empty-output' },
-    }]);
+for (const [wireApi, emptyEvents] of Object.entries(emptySuccessEvents)) {
+  test(`rejects a second empty ${wireApi} success without falling back to Google`, async context => {
+    const emptyReply = { events: emptyEvents, headers: { 'x-request-id': 'req-empty-output' } };
+    const { proxy, google, provider, connections } = await nativeFixture(context, [emptyReply, emptyReply]);
     if (wireApi === 'responses') connections[0].wireApi = wireApi;
     const response = await generation(proxy, {
       model: GROUP,
@@ -448,12 +569,41 @@ for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
     } else {
       assert.doesNotMatch(error.message, /output_shape=/);
     }
-    assert.deepEqual(provider.map(call => call.method), ['POST']);
+    assert.deepEqual(provider.map(call => call.method), ['POST', 'POST']);
     assert.deepEqual(google, []);
     const [row] = proxy.inventory.snapshot();
     const [call] = row.recentCalls;
     assert.equal(call.failed, true);
-    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [1, 1, 125, 18]);
+    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [2, 2, 250, 36]);
+    const [firstFailure] = call.transportFailures;
+    assert.equal(firstFailure.stage, 'response_stream');
+    assert.equal(firstFailure.retry, 'empty_output');
+  });
+
+  test(`silently recovers an empty ${wireApi} success using the second reply`, async context => {
+    const text = 'Recovered on the second attempt.';
+    const successEvents = wireApi === 'chat'
+      ? [{ choices: [{ index: 0, delta: { content: text }, finish_reason: 'stop' }] }]
+      : [{ type: 'response.completed', response: {
+        status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+      } }];
+    const { proxy, google, provider, connections } = await nativeFixture(context, [
+      { events: emptyEvents }, { events: successEvents },
+    ]);
+    if (wireApi === 'responses') connections[0].wireApi = wireApi;
+    const response = await generation(proxy, {
+      model: GROUP,
+      request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+    });
+
+    assert.equal(response.status, 200);
+    const chunks = events(await response.text()).map(event => event.response);
+    assert.ok(chunks.every(chunk => !chunk.usageMetadata));
+    const candidates = chunks.flatMap(chunk => chunk.candidates ?? []);
+    assert.deepEqual(candidates.flatMap(candidate => candidate.content?.parts ?? []).map(part => part.text), [text]);
+    assert.deepEqual(candidates.map(candidate => candidate.finishReason).filter(Boolean), ['STOP']);
+    assert.deepEqual(provider.map(call => call.method), ['POST', 'POST']);
+    assert.deepEqual(google, []);
   });
 }
 
@@ -797,6 +947,114 @@ test('replays distinct Responses states for repeated calls after AGY strips thei
   assert.deepEqual(sent[2].input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content), ['state_1', 'state_2']);
 });
 
+test('routes parallel subscription tool calls end to end with omitted secondary signatures and leading unoffered screening', async context => {
+  const { proxy } = await nativeFixture(context, [], true, new PromptStability());
+  const sent = [];
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    sent.push(JSON.parse(options.body));
+    const step = sent.length;
+    const output = step === 1 ? [
+      { type: 'reasoning', id: 'reason_1', encrypted_content: 'parallel_state_1', summary: [] },
+      { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'Reading both.' }] },
+      { type: 'function_call', id: 'fc_1', call_id: 'call_a', name: 'read_file', arguments: '{"path":"a.txt"}' },
+      { type: 'function_call', id: 'fc_2', call_id: 'call_b', name: 'read_file', arguments: '{"path":"b.txt"}' },
+    ] : step === 2 ? [
+      { type: 'reasoning', id: 'reason_2', encrypted_content: 'screened_state_2', summary: [] },
+      { type: 'function_call', id: 'fc_3', call_id: 'call_blocked', name: 'write_file', arguments: '{"path":"x.txt"}' },
+      { type: 'function_call', id: 'fc_4', call_id: 'call_c', name: 'read_file', arguments: '{"path":"c.txt"}' },
+    ] : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'All done.' }] }];
+    const stream = step === 1 ? [`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Reading both.' })}\n\n`] : [];
+    stream.push(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`);
+    return new Response(stream.join(''));
+  });
+
+  const model = `${GROUP}-medium`;
+  const readTool = { name: 'read_file', parameters: { type: 'OBJECT', properties: {} } };
+  const writeTool = { name: 'write_file', parameters: { type: 'OBJECT', properties: {} } };
+  const contents = [{ role: 'user', parts: [{ text: 'Read files in parallel.' }] }];
+
+  // Step 1: parallel read_file + read_file; host keeps IDs and drops thoughtSignature on the 2nd call.
+  const first = await generation(proxy, { model, request: {
+    sessionId: 'parallel-e2e', tools: [{ functionDeclarations: [readTool, writeTool] }], contents,
+  } });
+  assert.equal(first.status, 200);
+  const firstParts = events(await first.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
+  const firstCalls = firstParts.filter(part => part.functionCall);
+  assert.deepEqual(firstCalls.map(part => part.functionCall.id), ['call_a', 'call_b']);
+  delete firstCalls[1].thoughtSignature;
+  contents.push(
+    { role: 'model', parts: firstParts },
+    { role: 'model', parts: [
+      { functionResponse: { id: 'call_b', name: 'read_file', response: { content: 'B' } } },
+      { functionResponse: { id: 'call_a', name: 'read_file', response: { content: 'A' } } },
+    ] },
+  );
+
+  // Step 2: write_file is removed; leading unoffered write_file is dropped and its reasoning carries onto read_file.
+  const second = await generation(proxy, { model, request: {
+    sessionId: 'parallel-e2e', tools: [{ functionDeclarations: [readTool] }], contents,
+  } });
+  assert.equal(second.status, 200);
+  const secondCalls = events(await second.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || [])
+    .filter(part => part.functionCall);
+  assert.deepEqual(secondCalls.map(part => part.functionCall.id), ['call_c']);
+  contents.push(
+    { role: 'model', parts: secondCalls },
+    { role: 'model', parts: [{ functionResponse: { id: 'call_c', name: 'read_file', response: { content: 'C' } } }] },
+  );
+
+  const third = await generation(proxy, { model, request: {
+    sessionId: 'parallel-e2e', tools: [{ functionDeclarations: [readTool] }], contents,
+  } });
+  assert.equal(third.status, 200);
+  await third.text();
+
+  assert.equal(sent[0].parallel_tool_calls, undefined);
+  assert.equal(sent[1].parallel_tool_calls, undefined);
+  assert.equal(sent[2].parallel_tool_calls, undefined);
+  assert.deepEqual(sent[2].tools, sent[1].tools);
+  const priorReasoning = sent[1].input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content);
+  const recoveredReasoning = sent[2].input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content);
+  assert.ok(priorReasoning.every(state => recoveredReasoning.includes(state)));
+  assert.ok(recoveredReasoning.includes('screened_state_2'));
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content),
+    ['parallel_state_1', 'screened_state_2']);
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'function_call').map(item => item.call_id),
+    ['call_a', 'call_b', 'call_c']);
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'function_call_output').map(item => item.call_id),
+    ['call_b', 'call_a', 'call_c']);
+  await proxy.close();
+  const row = proxy.inventory.snapshot().find(item => item.path === '/agy-lab-external/v1internal:streamGenerateContent');
+  assert.equal(row.recentCalls[1].unofferedCalls, 1);
+});
+
+test('remembers stripped tool IDs after a session history is compacted', async context => {
+  const { proxy } = await nativeFixture(context, [], true);
+  const sent = [];
+  mockUpstream(context, async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return Response.json({ status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] },
+    ] });
+  });
+  const model = `${GROUP}-medium`;
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const user = text => ({ role: 'user', parts: [{ text }] });
+  const send = async (sessionId, contents) => {
+    const response = await generation(proxy, { model, request: { sessionId, tools, contents } });
+    assert.equal(response.status, 200);
+    await response.text();
+  };
+  await send('stripped', [user('First turn.')]);
+  await send('stripped', [user('First turn.'),
+    { role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] },
+    { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { ok: true } } }] }]);
+  await send('stripped', [user('Compacted history.')]);
+  await send('another', [user('Unrelated session.')]);
+  assert.deepEqual(sent.map(payload => payload.parallel_tool_calls), [undefined, false, false, undefined]);
+});
+
 test('keeps third-party prefixes stable and answers calls to tools AGY did not offer', async context => {
   const { proxy, provider } = await nativeFixture(context, [
     { events: [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }] },
@@ -991,15 +1249,18 @@ test('SIWC Option A stabilizes plan prefixes and screens calls without losing ho
   assert.equal(sent.length, 3);
   for (const { body, headers } of sent) {
     assert.equal(body.input[0].role, 'developer');
-    assert.deepEqual(body.input[0], sent[0].body.input[0]);
-    assert.deepEqual(body.tools, sent[0].body.tools);
     assert.notEqual(body.tool_choice?.type, 'allowed_tools');
     assert.equal(body.prompt_cache_key, sent[0].body.prompt_cache_key);
     assert.equal(headers['session-id'], sent[0].headers['session-id']);
   }
+  const names = tools => tools.map(tool => tool.name).sort();
+  assert.deepEqual(names(sent[0].body.tools), ['enter_plan_mode', 'read_file']);
+  assert.deepEqual(names(sent[1].body.tools), ['enter_plan_mode', 'exit_plan_mode', 'read_file']);
+  assert.deepEqual(names(sent[2].body.tools), names(sent[1].body.tools));
   assert.equal(sent[1].body.input.at(-1).role, 'developer');
   assert.match(sent[1].body.input.at(-1).content, /Mode: plan/);
-  assert.deepEqual(sent[2].body.input.slice(0, sent[1].body.input.length), sent[1].body.input);
+  assert.ok(sent[2].body.input.some(item => item.type === 'function_call_output' &&
+    item.output.includes('not available at this step')));
   assert.ok(sent[2].body.input.some(item => item.type === 'function_call_output' &&
     item.output.includes('not available at this step')));
   assert.equal(reply.some(event => event.response.candidates?.[0]?.content?.parts?.some(part => part.functionCall)), false);
@@ -1030,7 +1291,7 @@ test('prompt-cache keys isolate sessions and retain the connection fallback', as
   assert.ok(keys.every(key => /^agy-lab-[0-9a-f]+$/.test(key)));
 });
 
-test('tool-less route requests still retain the system and baseline availability note', async context => {
+test('tool-less route requests stabilize the updated system without adding tools', async context => {
   const stability = new PromptStability();
   stability.stableTools(CONNECTION_ID, [{ name: 'read_file' }, { name: 'plugin_tool' }]);
   const reply = { events: [{ choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: 'stop' }] }] };
@@ -1046,9 +1307,9 @@ test('tool-less route requests still retain the system and baseline availability
   };
   await send(original, [{ functionDeclarations: [{ name: 'read_file' }] }]);
   await send([...original.slice(0, -1), 'New host rule.'], undefined);
-  assert.deepEqual(provider[1].payload.messages[0], provider[0].payload.messages[0]);
-  assert.match(provider[1].payload.messages[0].content, /plugin_tool/);
-  assert.match(provider[1].payload.messages.at(-1).content, /New host rule/);
+  assert.notEqual(provider[1].payload.messages[0].content, provider[0].payload.messages[0].content,
+    'plain-lane prompt changes establish their own checkpoint instead of inheriting the tools lane');
+  assert.match(provider[1].payload.messages[0].content, /New host rule/);
   assert.equal(provider[1].payload.tools, undefined);
 });
 

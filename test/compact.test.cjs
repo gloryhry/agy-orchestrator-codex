@@ -20,6 +20,8 @@ const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { SignatureStore } = require('../lab/native-signatures.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
 const { variantsFor } = require('../lab/native-models.cjs');
+const { generate: generateProvider } = require('../lab/provider.cjs');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 
 const ACCOUNT = '11111111-2222-4333-8444-555555555555';
 
@@ -264,7 +266,7 @@ function chunk(text) {
     usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, totalTokenCount: 12 } };
 }
 
-async function routeFixture(context, { upstreamReply } = {}) {
+async function routeFixture(context, { upstreamReply, providerGenerate } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-compact-route-'));
   const generated = [];
   const google = [];
@@ -294,8 +296,10 @@ async function routeFixture(context, { upstreamReply } = {}) {
     signatures: new SignatureStore(path.join(dir, 'signatures.json')),
     stability: new PromptStability(path.join(dir, 'catalog.json')),
     compact, compactTracker,
-    generate: async ({ connection, request, cache, onChunk, onUsage }) => {
+    generate: async options => {
+      const { connection, request, cache, onChunk, onUsage } = options;
       generated.push({ model: connection.model, cache, request: structuredClone(request) });
+      if (providerGenerate) return providerGenerate(options);
       if (behaviour.fail.has(connection.model)) throw new Error(`${connection.model} unavailable`);
       if (behaviour.empty) return;
       onUsage?.({ promptTokenCount: 10, candidatesTokenCount: 2, totalTokenCount: 12 });
@@ -481,4 +485,104 @@ test('catalogues are observed for context limits when the route does not rewrite
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.compactTracker.triggerTokensFor('gemini-big'), 3_000_000 + TRIGGER_MARGIN);
   } finally { await proxy.close(); }
+});
+
+function chatReply({ text, finished = true, promptTokens = 10, usage = true } = {}) {
+  const choices = [{ index: 0, delta: text ? { content: text } : {}, ...(finished ? { finish_reason: 'stop' } : {}) }];
+  const event = usage ? { choices, usage: { prompt_tokens: promptTokens, completion_tokens: 2 } } : { choices };
+  return new Response(`data: ${JSON.stringify(event)}\n\n`,
+    { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('provider internal retries count one successful auto-Compact turn and retain every POST usage', async context => {
+  let mode = 'recover', attempt = 0;
+  mockUpstream(context, () => {
+    attempt++;
+    return chatReply({ text: mode === 'recover' && attempt % 2 === 0 ? 'answer' : undefined });
+  });
+  const f = await routeFixture(context, { providerGenerate: options => generateProvider({ ...options, streamRetryDelay: 0 }) });
+  f.compact.write({ mode: 'default', autoCompactEnabled: true, autoCompactThreshold: 2 });
+  const first = await f.send(LAB_MODEL);
+  assert.match(first.text, /answer/);
+  assert.equal(attempt, 2);
+  assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 1);
+  assert.deepEqual(triggerFrames(first.text), []);
+  mode = 'empty';
+  assert.equal((await f.send(LAB_MODEL)).status, 400);
+  assert.equal(attempt, 4);
+  assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 1, 'exhausted empty-output retry does not count');
+  mode = 'recover';
+  const second = await f.send(LAB_MODEL);
+  assert.equal(attempt, 6);
+  assert.equal(triggerFrames(second.text).length, 1);
+  assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 2);
+  f.proxy.inventory.flush();
+  const calls = JSON.parse(fs.readFileSync(f.inventoryFile)).requests
+    .find(row => row.path === '/agy-lab-external/v1internal:streamGenerateContent').recentCalls;
+  assert.deepEqual(calls.map(call => [call.postAttempts, call.usageReports, call.promptTokens]), [[2, 2, 20], [2, 2, 20], [2, 2, 20]]);
+  assert.equal(calls.filter(call => call.autoCompactTriggered).length, 1);
+});
+
+test('Compact waits for the bounded provider retry budget before one fallback and only resets its model', async context => {
+  const posts = [];
+  mockUpstream(context, (_url, options) => {
+    const payload = JSON.parse(options.body);
+    posts.push(payload.model);
+    return payload.model === API.model ? chatReply({ finished: false, usage: false }) : chatReply({ text: 'fallback summary' });
+  });
+  const f = await routeFixture(context, { providerGenerate: options => generateProvider({ ...options, streamRetryDelay: 0 }) });
+  f.compact.write({ mode: 'connection', connectionId: API.id });
+  f.compactTracker.recordModelSuccess('conv-1', LAB_MODEL, 100);
+  f.compactTracker.recordModelSuccess('conv-1', 'another-model', 100);
+  const response = await f.send(LAB_MODEL, { requestType: 'checkpoint' });
+  assert.equal(response.status, 200);
+  assert.match(response.text, /fallback summary/);
+  assert.deepEqual(posts, [API.model, API.model, API.model, LAB.model]);
+  assert.deepEqual(f.generated.map(call => call.model), [API.model, LAB.model]);
+  assert.equal(f.google.length, 0);
+  assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 0);
+  assert.equal(f.compactTracker.countOf('conv-1', 'another-model'), 1);
+});
+
+test('a Compact stream interrupted after output neither retries internally nor falls back or resets counts', async context => {
+  let posts = 0;
+  mockUpstream(context, () => { posts++; return chatReply({ text: 'partial summary', finished: false }); });
+  const f = await routeFixture(context, { providerGenerate: options => generateProvider({ ...options, streamRetryDelay: 0 }) });
+  f.compact.write({ mode: 'connection', connectionId: API.id });
+  f.compactTracker.recordModelSuccess('conv-1', LAB_MODEL, 100);
+  const response = await f.send(LAB_MODEL, { requestType: 'checkpoint' });
+  assert.equal(response.status, 200);
+  assert.match(response.text, /partial summary/);
+  assert.match(response.text, /"code":503/);
+  assert.equal(posts, 1);
+  assert.deepEqual(f.generated.map(call => call.model), [API.model]);
+  assert.equal(f.google.length, 0);
+  assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 1);
+});
+
+test('cancelled Compact generation does not retry or fall back to the original model', async () => {
+  const { EventEmitter } = require('node:events');
+  const response = new EventEmitter();
+  const generated = [];
+  const tracker = createCompactTracker();
+  tracker.recordModelSuccess('cancelled', LAB_MODEL, 100);
+  const route = createNativeRoute({
+    listConnections: () => [LAB], getConnection: async () => LAB, signatures: new SignatureStore(),
+    compactTracker: tracker,
+    compact: { isModelOverrideActive: () => true, resolve: async () => ({
+      connection: API, variant: { connectionId: API.id }, targetKey: 'connection:api',
+    }) },
+    generate: async ({ connection, signal }) => {
+      generated.push(connection.model);
+      response.emit('close');
+      signal.throwIfAborted();
+    },
+  });
+  const result = await route.handle({ model: LAB_MODEL, requestType: 'checkpoint',
+    request: { sessionId: 'cancelled', contents: [{ role: 'user', parts: [{ text: 'Summarize.' }] }] } }, response);
+  assert.equal(result.cancelled, true);
+  assert.equal(result.fallbackToUpstream, undefined);
+  assert.equal(result.compactFallback, undefined);
+  assert.deepEqual(generated, [API.model]);
+  assert.equal(tracker.countOf('cancelled', LAB_MODEL), 1);
 });

@@ -13,6 +13,7 @@ const { SUBSCRIPTION_SPEEDS, supportsSpeed } = require('./subscription-speed.cjs
 const { withCliLock } = require('./cli-lock.cjs');
 
 const CONFIG_FILE = 'connections.json';
+const SPEEDS_FILE = 'connection-speeds.json';
 const SPEED_FIELDS = SUBSCRIPTION_SPEEDS.map(({ field }) => field);
 const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
   'effortOverride', 'reasoningEfforts', 'supportsImages', ...SPEED_FIELDS, 'cacheProfile', 'reviewOnly']);
@@ -161,6 +162,39 @@ function writeRows(directory, values) {
   }
 }
 
+function readSpeedSettings(directory) {
+  const file = path.join(directory, SPEEDS_FILE);
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch { throw new Error(`速度配置文件不是有效的 JSON：${file}`); }
+  if (parsed?.version !== 1 || !parsed.connections || typeof parsed.connections !== 'object' || Array.isArray(parsed.connections)) {
+    throw new Error(`速度配置文件格式无效：${file}`);
+  }
+  return parsed.connections;
+}
+
+function writeSpeedSettings(directory, connections) {
+  const file = path.join(directory, SPEEDS_FILE);
+  if (!Object.keys(connections).length) {
+    fs.rmSync(file, { force: true });
+    return;
+  }
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, connections }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
 function speedRestriction(field) {
   return field === 'fastMode' ? '仅适用于 ChatGPT 订阅或 GPT API 连接。' : '仅适用于 ChatGPT 订阅连接。';
 }
@@ -174,14 +208,37 @@ function setCliSpeedMode(directory, id, field, enabled) {
     if (index < 0) throw new Error(`没有 ID 为 ${id} 的连接。`);
     if (!supportsSpeed(connections[index], field)) throw new Error(`此设置${speedRestriction(field)}`);
     const row = values[index];
-    if (enabled) row[field] = true;
-    else delete row[field];
-    writeRows(directory, values);
+    if (row.auth === CHATGPT) {
+      if (enabled) row[field] = true;
+      else delete row[field];
+      writeRows(directory, values);
+      return;
+    }
+    const speeds = readSpeedSettings(directory);
+    const entry = speeds[id] && typeof speeds[id] === 'object' && !Array.isArray(speeds[id]) ? speeds[id] : {};
+    if (enabled) entry[field] = true;
+    else delete entry[field];
+    if (Object.keys(entry).length) speeds[id] = entry;
+    else delete speeds[id];
+    if (row[field] !== undefined) {
+      delete row[field];
+      writeRows(directory, values);
+    }
+    writeSpeedSettings(directory, speeds);
   });
 }
 
 function openCliConnections(directory, env = process.env, { chatgptToken, chatgptCredentials, listChatgptAccounts } = {}) {
-  const connections = parseRows(readRows(directory));
+  const values = readRows(directory);
+  const speedSettings = readSpeedSettings(directory);
+  const connections = parseRows(values).map((row, index) => {
+    const saved = speedSettings[row.id];
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return row;
+    for (const field of SPEED_FIELDS) {
+      if (values[index][field] === undefined && saved[field] === true && supportsSpeed(row, field)) row[field] = true;
+    }
+    return row;
+  });
   const publicConnection = ({ apiKeyEnv, ...row }) => {
     // The CLI picker folds a model family only by these suffixes; others would show as separate models.
     const efforts = effortsFor(row);

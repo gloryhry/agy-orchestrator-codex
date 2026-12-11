@@ -319,7 +319,9 @@ async function readResponses(response, onChunk, options) {
     }
     format ??= 'SSE';
     if (end !== '[DONE]') end = 'EOF';
-    throw new Error('The model stream ended before a finish event');
+    const error = new Error('The model stream ended before a finish event');
+    if (end === 'EOF') error.transientStream = true;
+    throw error;
   } catch (error) {
     if (signal?.aborted || !format) throw error;
     const details = [`format=${format}`];
@@ -333,4 +335,4 @@ async function readResponses(response, onChunk, options) {
   }
 }
 
-module.exports = { readResponses, signatureFrom };
+module.exports = { readResponses, signatureFor, signatureFrom };

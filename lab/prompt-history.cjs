@@ -4,11 +4,6 @@ const { isDeepStrictEqual } = require('node:util');
 const { digest } = require('./prefix-shape.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 
-const SHORT_HISTORY_CHARS = 24000;
-const MAX_ADOPTION_STEPS = 20;
-// A change larger than this share of the paragraphs is treated as a new prompt, not an update.
-const MAX_CHANGED_SHARE = 0.5;
-
 function paragraphs(instruction) {
   const text = (instruction?.parts || []).map(part => part.text || '').join('\n\n');
   return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim());
@@ -76,51 +71,15 @@ function instructionUpdate({ removed, added }) {
   return sections.join('\n\n');
 }
 
-function historyCharsOf(contents) {
-  let length = 0;
-  for (const content of contents || []) {
-    for (const part of content.parts || []) {
-      if (typeof part.text === 'string') length += part.text.length;
-      if (part.functionCall) length += JSON.stringify(part.functionCall).length;
-      if (part.functionResponse) length += JSON.stringify(part.functionResponse).length;
-    }
-  }
-  return length;
-}
-
-// Character counts are a heuristic, not a tokenizer or a provider billing estimate.
-function adoptionThreshold(historyChars, updateChars) {
-  if (historyChars <= SHORT_HISTORY_CHARS) return 2;
-  return Math.max(2, Math.min(MAX_ADOPTION_STEPS, Math.ceil(historyChars / Math.max(updateChars * 4, 2000))));
-}
-
-// Outside plan-mode workflows, short histories adopt repeated edits on the second request;
-// long histories defer rebuilding their opening prefix according to a bounded cost heuristic.
-function stableSystem(session, systemInstruction, historyChars) {
-  const current = paragraphs(systemInstruction);
-  if (session.base) {
-    const change = difference(session.base.paragraphs, current);
-    if (change.removed.length + change.added.length <= MAX_CHANGED_SHARE * session.base.paragraphs.length) {
-      const update = instructionUpdate(change);
-      if (!update) {
-        session.pending = undefined;
-        session.pendingCount = 0;
-        return { systemInstruction: session.base.systemInstruction };
-      }
-      if (isDeepStrictEqual(current, session.pending)) session.pendingCount = (session.pendingCount || 0) + 1;
-      else {
-        session.pending = current;
-        session.pendingCount = 1;
-      }
-      if (session.pendingCount < adoptionThreshold(historyChars, update.length)) {
-        return { systemInstruction: session.base.systemInstruction, update };
-      }
-    }
-  }
-  session.base = { systemInstruction, paragraphs: current };
-  session.pending = undefined;
-  session.pendingCount = 0;
-  return { systemInstruction };
+function exceedsStableChange(history, length, currentParagraphs) {
+  const last = history.updates.at(-1);
+  const before = last?.after === length
+    ? (history.updates.at(-2) ?? history.initial)
+    : (last ?? history.initial);
+  const baseLength = before.current.paragraphs.length;
+  if (!baseLength) return false;
+  const change = difference(before.current.paragraphs, currentParagraphs);
+  return change.removed.length + change.added.length > 0.5 * baseLength;
 }
 
 function availabilityUpdate(unavailable) {
@@ -203,13 +162,44 @@ function recordUpdate(history, length, keyAt, current) {
   history.updates.push({ after: length, text, mark, current });
 }
 
-// Older fork releases persisted only the last checkpoint, so earlier updates can be
-// replayed but cannot be independently rewound. Preserve them behind that checkpoint;
-// rewinding farther back safely starts a new baseline instead of inventing old state.
+function validMark(mark) {
+  return Number.isSafeInteger(mark?.length) && mark.length >= 0 && typeof mark.key === 'string';
+}
+
+function validCurrent(current) {
+  return Array.isArray(current?.paragraphs) && current.paragraphs.every(value => typeof value === 'string') &&
+    Array.isArray(current.unavailable) && current.unavailable.every(value => typeof value === 'string');
+}
+
+function validNotes(notes, limit = Infinity) {
+  if (!Array.isArray(notes)) return false;
+  let previous = 0;
+  return notes.every(note => {
+    const valid = Number.isSafeInteger(note?.after) && note.after >= previous && note.after <= limit &&
+      typeof note.text === 'string';
+    previous = note?.after;
+    return valid;
+  });
+}
+
+// Earlier fork versions stored only the final checkpoint. Reuse those updates only
+// after verifying that exact prefix; a rewind before it must establish a new baseline.
+// Old non-plan base/pending states have no opening checkpoint and are not reusable.
 function migrateHistory(history, contents, keyAt) {
-  if (history.initial) return history;
+  if (!history || !history.opening || !validNotes(history.updates)) return;
+  if (history.initial) {
+    if (!validMark(history.initial.mark) || !validCurrent(history.initial.current) ||
+        !validNotes(history.previousUpdates || [], history.initial.mark.length)) return;
+    let previous = history.initial.mark.length;
+    for (const update of history.updates) {
+      if (!validMark(update.mark) || !validCurrent(update.current) ||
+          update.after !== update.mark.length || update.after < previous) return;
+      previous = update.after;
+    }
+    return history;
+  }
   const mark = history.mark;
-  if (!mark || !history.current || !Array.isArray(history.updates) ||
+  if (!validMark(mark) || !validCurrent(history.current) || !validNotes(history.updates, mark.length) ||
       !continues(mark, contents.length, length => historyKey(contents, length, false))) return;
   return {
     opening: history.opening,
@@ -219,52 +209,42 @@ function migrateHistory(history, contents, keyAt) {
   };
 }
 
-function prepareInstructions(session, request, {
-  planTools, unavailable, normalizeToolJson = false, retainToolNote = false,
-}) {
+function prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson }) {
   const { systemInstruction, contents = [] } = request;
   if (!session) {
     if (!unavailable.length) return { systemInstruction };
-    return { systemInstruction: withNote(systemInstruction, availabilityUpdate(unavailable)) };
+    const parts = [...(systemInstruction?.parts || []), { text: '\n\n' + availabilityUpdate(unavailable) }];
+    return { systemInstruction: { ...systemInstruction, parts } };
   }
   const length = contents.length;
   const keyAt = size => historyKey(contents, size, normalizeToolJson);
-  let history = session.history;
-  if (history) {
-    history = session.history = migrateHistory(history, contents, keyAt);
-    if (!history || !continues(history.updates.at(-1)?.mark ?? history.initial.mark, length, keyAt)) {
-      if (!history || !rewind(history, length, keyAt)) {
-        history = session.history = undefined;
-        session.baseToolNote = undefined;
-      }
-      session.base = undefined;
-      session.pending = undefined;
-      session.pendingCount = 0;
-    }
+  let history = session.history = migrateHistory(session.history, contents, keyAt);
+  // These fields belonged to the removed repetition-based adoption algorithm.
+  delete session.base;
+  delete session.pending;
+  delete session.pendingCount;
+  delete session.baseToolNote;
+  if (history && !continues(history.updates.at(-1)?.mark ?? history.initial.mark, length, keyAt)) {
+    if (!rewind(history, length, keyAt)) history = session.history = undefined;
   }
-  const historyChars = historyCharsOf(contents);
-  const stable = planTools ? { systemInstruction } : stableSystem(session, systemInstruction, historyChars);
-  if (retainToolNote) {
-    return { ...stable, systemInstruction: withNote(stable.systemInstruction, session.baseToolNote) };
+  const current = { paragraphs: paragraphs(systemInstruction), unavailable };
+  if (history && !planTools && exceedsStableChange(history, length, current.paragraphs)) {
+    history = session.history = undefined;
   }
-  if (!planTools && !unavailable.length && !history) return stable;
-  const current = { paragraphs: planTools ? paragraphs(systemInstruction) : [], unavailable };
   if (!history) {
-    // Keep initial restrictions in the opening prefix, rather than moving a trailing
-    // availability update when the next host request arrives.
+    // Seed initial tool restrictions into the opening prefix. Subsequent changes stay
+    // checkpointed; otherwise a fresh session could offer catalogued-but-unavailable tools.
     const initialNote = unavailable.length ? availabilityUpdate(unavailable) : undefined;
-    if (!planTools) session.baseToolNote = initialNote;
+    const opening = planTools ? planOpening(systemInstruction) : systemInstruction;
     history = session.history = {
-      opening: planTools ? withNote(planOpening(systemInstruction), initialNote) : undefined,
+      opening: initialNote ? withNote(opening, initialNote) : opening,
       updates: [],
-      initial: { mark: { length, key: keyAt(length) },
-        current: { paragraphs: current.paragraphs, unavailable: [...unavailable] } },
+      initial: { mark: { length, key: keyAt(length) }, current: { paragraphs: current.paragraphs, unavailable: [...unavailable] } },
     };
   }
   recordUpdate(history, length, keyAt, current);
   const historyUpdates = [...(history.previousUpdates || []), ...history.updates].map(({ after, text }) => ({ after, text }));
-  const opening = planTools ? history.opening : withNote(stable.systemInstruction, session.baseToolNote);
-  return { ...stable, systemInstruction: opening, historyUpdates };
+  return { systemInstruction: history.opening, historyUpdates };
 }
 
 module.exports = { prepareInstructions };

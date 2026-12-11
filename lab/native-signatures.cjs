@@ -58,6 +58,7 @@ class SignatureStore {
 
   restoreHistory(contents, { sessionId, cliReferences, hash, keyForId, keyForCall, addCall }) {
     let lookup;
+    let pendingSiblings = [];
     const get = key => {
       if (!key) return undefined;
       if (this.desktop) {
@@ -70,23 +71,40 @@ class SignatureStore {
 
     try {
       for (const content of contents || []) {
+        if (content.role !== 'model') pendingSiblings = [];
         for (const part of content.parts || []) {
           if (part.functionCall) {
             const call = part.functionCall;
             if (cliReferences && part.thoughtSignature?.startsWith(CLI_SIGNATURE_PREFIX)) {
               const entry = this.readCliReference(part.thoughtSignature);
-              if (entry?.history === keyForCall(call) && entry.id === call.id) part.thoughtSignature = entry.signature;
-              else delete part.thoughtSignature;
-            }
-            if (isPlaceholder(part.thoughtSignature)) {
-              // A native placeholder only identifies private reasoning through its scoped
-              // call ID or position in the original conversation history.
+              if (entry?.history === keyForCall(call) && entry.id === call.id) {
+                part.thoughtSignature = entry.signature;
+                if (pendingSiblings[0]?.history === entry.history && pendingSiblings[0]?.id === entry.id) {
+                  pendingSiblings.shift();
+                } else {
+                  pendingSiblings = Array.isArray(entry.siblings) ? [...entry.siblings] : [];
+                }
+              } else {
+                delete part.thoughtSignature;
+                pendingSiblings = [];
+              }
+            } else if (cliReferences && !part.thoughtSignature && pendingSiblings.length) {
+              const sibling = pendingSiblings.shift();
+              if (sibling?.history === keyForCall(call) && sibling.id === call.id) part.thoughtSignature = sibling.signature;
+              else pendingSiblings = [];
+            } else if (isPlaceholder(part.thoughtSignature) || (sessionId && !part.thoughtSignature)) {
+              // A native placeholder (or an omitted signature on a secondary parallel call) only
+              // identifies private reasoning through its scoped call ID or conversation position.
               const signature = sessionId && (get(keyForId(call.id)) || get(keyForCall(call)));
               if (signature) part.thoughtSignature = signature;
               else delete part.thoughtSignature;
+              pendingSiblings = [];
+            } else {
+              pendingSiblings = [];
             }
             addCall(call);
           } else if (part.functionResponse) {
+            pendingSiblings = [];
             const { name, response, parts } = part.functionResponse;
             update(hash, ['result', name, response, parts]);
           } else if (content.role !== 'model') {
@@ -101,7 +119,7 @@ class SignatureStore {
 
   track(scope, contents) {
     if (this.cloud && scope.sessionId && contents?.some(content => content.parts?.some(part =>
-      part.functionCall && isPlaceholder(part.thoughtSignature)))) {
+      part.functionCall && (!part.thoughtSignature || isPlaceholder(part.thoughtSignature))))) {
       const pending = this.cloud.prepare();
       if (pending) return pending.then(() => this.trackReady(scope, contents));
     }
@@ -123,15 +141,14 @@ class SignatureStore {
 
     const conceal = parts => {
       const scoped = [];
+      const cliBatch = [];
       for (const part of parts) {
         if (!part.functionCall) continue;
         const call = part.functionCall;
         if (cliReferences && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
           const reference = CLI_SIGNATURE_PREFIX + randomBytes(24).toString('base64url');
           const entry = { history: keyForCall(call), id: call.id, signature: part.thoughtSignature };
-          const file = this.referencePath(reference);
-          if (file) fs.writeFileSync(file, JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
-          else this.entries.set(reference, entry);
+          cliBatch.push({ reference, entry });
           part.thoughtSignature = reference;
         } else if (sessionId && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
           const keys = [keyForId(call.id), keyForCall(call)].filter(Boolean);
@@ -141,6 +158,12 @@ class SignatureStore {
           part.thoughtSignature = PLACEHOLDER_SIGNATURE;
         }
         addCall(call);
+      }
+      if (cliBatch.length > 1) cliBatch[0].entry.siblings = cliBatch.slice(1).map(({ entry }) => entry);
+      for (const { reference, entry } of cliBatch) {
+        const file = this.referencePath(reference);
+        if (file) fs.writeFileSync(file, JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
+        else this.entries.set(reference, entry);
       }
       if (!scoped.length) return;
       if (this.desktop) return this.desktop.write(scoped);

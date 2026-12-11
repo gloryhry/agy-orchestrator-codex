@@ -163,12 +163,50 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.deepEqual(await connections.resolveConnection(subscription.id, signal), {
     id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, apiKey: 'test-oauth-token',
   });
+  let discoveryWait;
   mockUpstream(context, async (url, init) => {
     assert.equal(url, baseUrl + '/models');
     assert.equal(init.headers.authorization, 'Bearer test-oauth-token');
+    if (discoveryWait) {
+      discoveryWait.started.resolve();
+      await discoveryWait.finish.promise;
+    }
     return Response.json({ models: [{ slug: 'gpt-5.4', visibility: 'list' }] });
   });
   assert.deepEqual(await connections.discoverModels({ authType: 'siwc' }, signal), [{ id: 'gpt-5.4' }]);
+
+  let activeId = 'account-a';
+  context.mock.method(accounts, 'getActiveAccount', () => ({ id: activeId }));
+  discoveryWait = { started: Promise.withResolvers(), finish: Promise.withResolvers() };
+  const pending = connections.discoverModels({ authType: 'siwc' }, signal);
+  await discoveryWait.started.promise;
+  activeId = 'account-b';
+  discoveryWait.finish.resolve();
+  await assert.rejects(pending, /当前 ChatGPT 账号已变更/);
+  assert.throws(() => connections.saveDiscoveredModels({ authType: 'siwc', models, siwcAccountId: 'account-a' }),
+    /当前 ChatGPT 账号已变更/);
+  assert.equal(connections.saveDiscoveredModels({ authType: 'siwc', models, siwcAccountId: 'account-b' })[0].id, subscription.id);
+
+  const pendingDiscoveries = [];
+  const coordinator = connections.createDiscoveryCoordinator((input, currentSignal) => new Promise((resolve, reject) => {
+    pendingDiscoveries.push({ input, signal: currentSignal, resolve });
+    currentSignal.addEventListener('abort', () => reject(currentSignal.reason), { once: true });
+  }));
+  const firstApi = coordinator.run({ baseUrl: 'https://one.example/v1' });
+  const firstApiRejected = assert.rejects(firstApi, { name: 'AbortError' });
+  const subscriptionQuery = coordinator.run({ authType: 'siwc' });
+  const subscriptionRejected = assert.rejects(subscriptionQuery, { name: 'AbortError' });
+  assert.equal(pendingDiscoveries[0].signal.aborted, false);
+  assert.equal(pendingDiscoveries[1].signal.aborted, false);
+  const secondApi = coordinator.run({ baseUrl: 'https://two.example/v1' });
+  await firstApiRejected;
+  assert.equal(pendingDiscoveries[1].signal.aborted, false);
+  assert.equal(pendingDiscoveries[2].signal.aborted, false);
+  coordinator.abort('siwc');
+  await subscriptionRejected;
+  assert.equal(pendingDiscoveries[2].signal.aborted, false);
+  pendingDiscoveries[2].resolve([{ id: 'fixture' }]);
+  assert.deepEqual(await secondApi, [{ id: 'fixture' }]);
 
   const speeds = () => connections.describeConnections().find(row => row.id === subscription.id).speedOptions;
   assert.deepEqual(speeds().map(({ enabled }) => enabled), [false, false]);

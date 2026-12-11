@@ -70,7 +70,7 @@ require('./google-native-refresh.cjs').clearPreviousRenewal(app.getPath('userDat
 const googleBackup = require('./google-backup.cjs');
 const googleOAuth = require('./google-oauth.cjs');
 let pendingRestore;
-let discovery;
+const discovery = connections.createDiscoveryCoordinator();
 
 function broadcastUiEvent(channel, payload) {
   settingsWindow?.webContents.send(channel, payload);
@@ -134,30 +134,42 @@ function accountId(id) {
 }
 register('siwc-accounts', accounts.list);
 register('siwc-add', async () => {
-  const list = await runSiwcSignIn(options => accounts.add(options));
-  chatgptQuota.notifyChanged();
-  return list;
+  discovery.abort('siwc');
+  try {
+    const list = await runSiwcSignIn(options => accounts.add(options));
+    chatgptQuota.notifyChanged();
+    return list;
+  } finally { discovery.abort('siwc'); }
 });
 register('siwc-signin', async (id, reconsent) => {
   accountId(id);
-  const list = await runSiwcSignIn(options => accounts.signIn(id, { ...options, reconsent: reconsent === true }));
-  chatgptQuota.notifyChanged();
-  return list;
+  discovery.abort('siwc');
+  try {
+    const list = await runSiwcSignIn(options => accounts.signIn(id, { ...options, reconsent: reconsent === true }));
+    chatgptQuota.notifyChanged();
+    return list;
+  } finally { discovery.abort('siwc'); }
 });
 register('siwc-activate', id => {
-  const list = accounts.setActive(accountId(id));
-  chatgptQuota.notifyChanged();
-  return list;
+  discovery.abort('siwc');
+  try {
+    const list = accounts.setActive(accountId(id));
+    chatgptQuota.notifyChanged();
+    return list;
+  } finally { discovery.abort('siwc'); }
 });
 register('siwc-remove', async id => {
   const target = accountId(id);
-  const result = await accounts.remove(target);
+  discovery.abort('siwc');
   try {
-    chatgptQuota.removeAccount(target);
-  } catch {
-    result.warning = [result.warning, '订阅账号已移除，但未能清理该账号的本机额度数据。'].filter(Boolean).join(' ');
-  }
-  return result;
+    const result = await accounts.remove(target);
+    try {
+      chatgptQuota.removeAccount(target);
+    } catch {
+      result.warning = [result.warning, '订阅账号已移除，但未能清理该账号的本机额度数据。'].filter(Boolean).join(' ');
+    }
+    return result;
+  } finally { discovery.abort('siwc'); }
 });
 register('siwc-cancel-signin', () => pendingSignIn?.abort());
 register('siwc-quota', force => chatgptQuota.getSnapshot({ force: force === true }));
@@ -217,17 +229,7 @@ register('storage-warning', () => process.platform === 'linux'
 register('list', () => connections.describeConnections().map(row => ({
   ...row, skippedModels: skippedModelLabels(row.id),
 })));
-register('discover', async input => {
-  discovery?.abort();
-  const controller = new AbortController();
-  discovery = controller;
-  try {
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
-    return await connections.discoverModels(input, signal);
-  } finally {
-    if (discovery === controller) discovery = undefined;
-  }
-});
+register('discover', input => discovery.run(input));
 // The language server reads the model catalogue at startup, so changes apply after a restart.
 register('save-discovered', connections.saveDiscoveredModels);
 register('remove', connections.removeConnection);
@@ -363,7 +365,7 @@ function openConnectionsWindow() {
     pendingRestore?.abort();
     pendingTest?.abort();
     pendingSignIn?.abort();
-    discovery?.abort();
+    discovery.abort();
     settingsWindow = undefined;
   });
   void settingsWindow.loadFile(settingsFile);

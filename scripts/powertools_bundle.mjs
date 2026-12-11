@@ -298,12 +298,18 @@ async function adaptFrontendModules(libDir) {
       'const forceRefresh = (!globalThis.__agyLabManaged || (opts?.__labManualForce === true && globalThis.__agyLabForceQuotaRefresh === true)) && Boolean(opts?.forceRefresh);',
       'native-client.js require explicit manual quota refresh',
     );
-    return replaceOnce(
+    src = replaceOnce(
       src,
       '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {',
-      '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {\n    if (globalThis.__agyLabManaged && !(globalThis.__agyPowertools?.settings?.enabled === true && globalThis.__agyPowertools?.settings?.labSideQuestionFork === true)) allowSideQuestionFallback = false;',
+      `  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {
+    const allowLabSideQuestion = () => !globalThis.__agyLabManaged || (globalThis.__agyPowertools?.settings?.enabled === true && globalThis.__agyPowertools?.settings?.labSideQuestionFork === true);
+    if (!allowLabSideQuestion()) allowSideQuestionFallback = false;`,
       'native-client.js gate forkViaSideQuestion fallback',
     );
+    return replaceOnce(src,
+      "if (!allowSideQuestionFallback || !isSubagentForkError(error) || typeof svc.startCascade !== 'function') throw error;",
+      "if (!allowSideQuestionFallback || !allowLabSideQuestion() || !isSubagentForkError(error) || typeof svc.startCascade !== 'function') throw error;",
+      'native-client.js recheck fork fallback consent');
   });
 
   // Hide conflicting, redundant, and risky settings & replace About updater with MIT notice.

@@ -133,6 +133,81 @@ async function checkWebdavRevocation(lib, dataDir) {
   assert.deepEqual(calls.slice(1), ['MKCOL', 'MKCOL', 'PROPFIND', 'PUT']);
 }
 
+async function checkQuotaFallback(lib) {
+  const source = name => fs.readFileSync(path.join(lib, name), 'utf8');
+  const ui = source('native-ui.js');
+  const client = source('native-client.js');
+  const sync = ui.match(/    let lastNativeQuotaKey;[\s\S]+?(?=    async function loadQuotaHistory\(\))/)?.[0];
+  const refresh = ui.match(/    function refreshAccount\(force = false,[\s\S]+?(?=\n    function loadAccounts\(\))/)?.[0];
+  const retrieve = client.match(/  async function retrieveUserQuotaSummary\(opts = \{\}\) \{[\s\S]+?(?=\n  const projectService)/)?.[0];
+  assert.ok(sync && refresh && retrieve);
+  let email = 'a@example.test', now = 300, entry;
+  const records = [], observed = [];
+  const store = { getState: () => ({ modelQuotaApi: { queries: { all: entry } } }) };
+  const adapter = { store: () => store, capabilities: () => ({ email }), cloudCodeService: () => null };
+  const context = vm.createContext({
+    __agyLabManaged: true, adapter, store: () => store, service: () => null, cloudCodeService: () => null,
+    disposed: false, options: { enabled: true, multiAccount: false, composerQuota: false }, switchingInProgress: false,
+    accountsState: null, accountScope: () => '', quotaEmail: value => value,
+    Date: { now: () => now }, isRemoteSshWindow: () => false, serializeQuotaGroups: groups => groups,
+    request: async (method, payload) => { assert.equal(method, 'labQuota.recordGoogle'); records.push(payload.snapshot); },
+    observeQuota: async snapshot => { observed.push(snapshot); }, emit: () => {}, mount: () => {},
+    MANUAL_FORCE_COOLDOWN_MS: 30000, AUTO_SWITCH_FORCE_COOLDOWN_MS: 30000,
+  });
+  vm.runInContext(`let lastAccountAt = 0, lastAccountFailAt = 0, accountReqSeq = 0;
+    let lastManualForceAt = 0, lastAutoSwitchForceAt = 0, loadingAccount = null, loadingAccounts = null;
+    let quotaSnapshot = null, sidebarMonitor = null, pendingDeferredMount = false;
+    const currentQuota = () => quotaSnapshot?.email === adapter.capabilities().email ? quotaSnapshot : null;
+    ${retrieve}
+    adapter.retrieveUserQuotaSummary = retrieveUserQuotaSummary;
+    ${sync}
+    ${refresh}`, context);
+  const sample = (startedTimeStamp, fulfilledTimeStamp) => ({
+    status: 'fulfilled', requestId: `request-${startedTimeStamp}`, startedTimeStamp, fulfilledTimeStamp,
+    data: { groups: [{ displayName: 'Gemini', buckets: [] }] },
+  });
+  entry = sample(100, 200);
+  assert.equal(vm.runInContext('syncNativeStoreQuota()', context), true);
+  email = 'b@example.test';
+  const rejected = await vm.runInContext('refreshAccount(false, { allowAutoSwitch: false })', context);
+  assert.equal(rejected.stale, true);
+  assert.equal(records.length, 1);
+  assert.equal(observed.length, 1);
+  now = 400;
+  entry = sample(310, 370);
+  const accepted = await vm.runInContext('refreshAccount(false, { allowAutoSwitch: false })', context);
+  assert.equal(accepted.ok, true);
+  assert.deepEqual([records[1].email, records[1].syncedAtMs], ['b@example.test', 370]);
+  assert.equal(vm.runInContext('quotaSnapshot.fetchedAt', context), 370);
+  delete adapter.retrieveUserQuotaSummary;
+  now = 500;
+  entry = sample(410, 450);
+  assert.equal((await vm.runInContext('refreshAccount(false, { allowAutoSwitch: false })', context)).ok, true);
+  assert.deepEqual([records[2].email, records[2].syncedAtMs], ['b@example.test', 450]);
+}
+
+async function checkForkRevocation(lib) {
+  const client = fs.readFileSync(path.join(lib, 'native-client.js'), 'utf8');
+  const fork = client.match(/  async function fork\(conversationId,[\s\S]+?(?=\n  async function hydrateMedia\()/)?.[0];
+  assert.ok(fork);
+  const pending = Promise.withResolvers();
+  const original = new Error('fixture subagent fork failure');
+  let started = 0;
+  const settings = { enabled: true, labSideQuestionFork: true };
+  const context = vm.createContext({
+    __agyLabManaged: true, __agyPowertools: { settings },
+    service: () => ({ forkConversation: () => pending.promise, startCascade: () => { started++; } }),
+    isSubagentForkError: () => true,
+    forkViaSideQuestion: async () => { started++; },
+  });
+  vm.runInContext(fork, context);
+  const result = vm.runInContext("fork('fixture', 1, { exact: true, autoRename: false })", context);
+  settings.labSideQuestionFork = false;
+  pending.reject(original);
+  await assert.rejects(result, error => error === original);
+  assert.equal(started, 0);
+}
+
 test('bundled Powertools respects risk controls with the staged 2.20 source', { skip: !fs.existsSync(staged) }, async t => {
   const dir = tempDir(t);
   const renderer = path.join(dir, 'renderer.js');
@@ -149,4 +224,6 @@ test('bundled Powertools respects risk controls with the staged 2.20 source', { 
   const lib = path.join(out, 'lib');
   await t.test('dashboard polling remains local without consent, but explicit refresh works', () => checkDashboardQuota(lib));
   await t.test('WebDAV disable cancels queued work and prevents new requests after a late response', () => checkWebdavRevocation(lib, path.join(dir, 'data')));
+  await t.test('cached Redux quota retains its account and observation time', () => checkQuotaFallback(lib));
+  await t.test('fork fallback rechecks consent after the native request fails', () => checkForkRevocation(lib));
 });
