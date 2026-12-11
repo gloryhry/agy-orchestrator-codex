@@ -30,14 +30,12 @@ function withAnthropicCacheControl(messages) {
   });
 }
 
-// `cache.systemUpdate` states, after the history, what changed in the stable system prompt
-// and tool list; a user message is the one role every provider accepts there.
+// `cache.historyUpdates` inserts prompt and tool availability updates at history boundaries.
 // Local screening enforces stable tool subsets.
 function requestFor(connection, request, reasoningEffort, cache = {}, serviceTier) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
   const profile = cacheProfileFor(connection);
   let messages = messagesFor(request, cache.historyUpdates);
-  if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
   if (profile === 'anthropic') messages = withAnthropicCacheControl(messages);
   // Without `include_usage` most providers stream no token counts at all.
   const payload = {
@@ -108,7 +106,10 @@ function toolParts(calls) {
 }
 
 async function generate(options) {
-  const { connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onPhase, reasoningEffort, cache } = options;
+  const {
+    connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onPhase, reasoningEffort, cache,
+    canRetryStream, streamRetries, streamRetryDelay,
+  } = options;
   if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses(options);
   }
@@ -122,8 +123,8 @@ async function generate(options) {
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { apiKey: connection.apiKey, onPost, onTransportFailure },
-  response => readCompletions(response, onChunk, onUsage, connection.apiKey, onPhase, connection.model));
+  }, { apiKey: connection.apiKey, onPost, onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay },
+  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model));
 }
 
 async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel) {
@@ -132,12 +133,16 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   let finished = false;
+  let sawDone = false;
   let hasText = false;
   let emptyStop = false;
   let serviceTier;
   let writeTokens;
   for await (const data of sseData(response.body)) {
-    if (data === '[DONE]') break;
+    if (data === '[DONE]') {
+      sawDone = true;
+      break;
+    }
     let event;
     try {
       event = JSON.parse(data);
@@ -194,7 +199,11 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
     if (usage) writeTokens = usage.cacheWriteTokens ?? writeTokens;
     if (usage && !emptyStop) await emit({ usageMetadata: usage.metadata });
   }
-  if (!finished) throw new Error('The model stream ended before a finish event');
+  if (!finished) {
+    const error = new Error('The model stream ended before a finish event');
+    if (!sawDone) error.transientStream = true;
+    throw error;
+  }
   if (emptyStop) throw emptyModelOutputError();
   return {
     ...(serviceTier ? { serviceTier } : {}),

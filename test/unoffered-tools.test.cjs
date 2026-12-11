@@ -3,8 +3,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { screenReply } = require('../lab/unoffered-tools.cjs');
+const { signatureFor, signatureFrom } = require('../lab/responses-output.cjs');
 
 const call = name => ({ functionCall: { id: `call_${name}`, name, args: {} } });
+const signedCall = (name, prefix) => ({
+  ...call(name),
+  thoughtSignature: signatureFor({ type: 'function_call', call_id: `call_${name}`, name, arguments: '{}' }, prefix),
+});
 const chunk = parts => ({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }] });
 
 test('drops unoffered calls beside offered ones and forwards everything else', () => {
@@ -13,6 +18,25 @@ test('drops unoffered calls beside offered ones and forwards everything else', (
   assert.deepEqual(reply.screen(chunk([call('read_file'), call('exit_plan_mode')])), chunk([call('read_file')]));
   assert.deepEqual(reply.screen({ usageMetadata: { totalTokenCount: 1 } }), { usageMetadata: { totalTokenCount: 1 } });
   assert.deepEqual(reply.rejected, []);
+  assert.equal(reply.dropped, 1);
+});
+
+test('carries reasoning prefix from a dropped leading parallel call onto the next kept call', () => {
+  const reply = screenReply(new Set(['read_file']));
+  const reasoning = { type: 'reasoning', encrypted_content: 'turn-state' };
+  const commentary = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking.' }] };
+  const leading = signedCall('write_file', [reasoning, commentary]);
+  const trailing = signedCall('read_file', []);
+  const screened = reply.screen(chunk([leading, trailing]));
+  const [kept] = screened.candidates[0].content.parts;
+  assert.equal(kept.functionCall.name, 'read_file');
+  assert.deepEqual(signatureFrom(kept.thoughtSignature).prefix, [reasoning, commentary]);
+  assert.equal(signatureFrom(kept.thoughtSignature).call.call_id, 'call_read_file');
+  assert.equal(reply.dropped, 1);
+  assert.equal(reply.rejected.length, 0);
+
+  const alreadyFirst = reply.screen(chunk([signedCall('read_file', [reasoning]), signedCall('write_file', [])]));
+  assert.deepEqual(signatureFrom(alreadyFirst.candidates[0].content.parts[0].thoughtSignature).prefix, [reasoning]);
 });
 
 test('holds a reply of only unoffered calls and continues it after an error result', () => {

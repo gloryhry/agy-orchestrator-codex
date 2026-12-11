@@ -176,13 +176,55 @@ async function resolveConnection(id, signal) {
   };
 }
 
-async function discoverModels(input, signal) {
-  const connection = input.connectionId ? await resolveConnection(input.connectionId, signal)
-    : input.authType === 'siwc' ? { authType: 'siwc', baseUrl: siwc.SIWC_RESOURCE_URL, apiKey: await accounts.getAccessToken(signal) } : input;
-  return fetchModels(connection, signal);
+function activeSiwcId() {
+  try { return accounts.getActiveAccount?.()?.id; } catch { return undefined; }
 }
 
-function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType }) {
+function discoveryBucket(input) {
+  if (input.authType === 'siwc') return 'siwc';
+  if (input.connectionId && records().find(row => row.id === input.connectionId)?.authType === 'siwc') return 'siwc';
+  return 'api';
+}
+
+async function discoverModels(input, signal) {
+  const isSiwc = discoveryBucket(input) === 'siwc';
+  const expectedSiwcId = isSiwc ? activeSiwcId() : undefined;
+  const connection = input.connectionId ? await resolveConnection(input.connectionId, signal)
+    : isSiwc ? { authType: 'siwc', baseUrl: siwc.SIWC_RESOURCE_URL, apiKey: await accounts.getAccessToken(signal) } : input;
+  const models = await fetchModels(connection, signal);
+  if (isSiwc && activeSiwcId() !== expectedSiwcId) {
+    throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
+  }
+  return models;
+}
+
+function createDiscoveryCoordinator(discover = discoverModels, { timeoutMs = 30000 } = {}) {
+  const pending = new Map();
+  function abort(bucket) {
+    for (const [key, controller] of pending) {
+      if (bucket && key !== bucket) continue;
+      controller.abort();
+      pending.delete(key);
+    }
+  }
+  return {
+    async run(input) {
+      const bucket = discoveryBucket(input);
+      abort(bucket);
+      const controller = new AbortController();
+      pending.set(bucket, controller);
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
+        return await discover(input, signal);
+      } finally {
+        if (pending.get(bucket) === controller) pending.delete(bucket);
+      }
+    },
+    abort,
+  };
+}
+
+function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType, siwcAccountId }) {
   if (!Array.isArray(models) || !models.length ||
       models.some(model => typeof model?.id !== 'string' || !model.id.trim())) {
     throw new Error('请选择要添加的模型。');
@@ -203,6 +245,9 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
     }
   }
 
+  if (isSiwc && siwcAccountId !== undefined && activeSiwcId() !== siwcAccountId) {
+    throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
+  }
   if (isSiwc) { baseUrl = siwc.SIWC_RESOURCE_URL; key = undefined; }
   const saved = [];
   const uniqueModels = new Map(models.map(model => [model.id.trim(), model]));
@@ -231,5 +276,5 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
   setReasoningEfforts, setWireApi, setPlacement, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
-  discoverModels, saveDiscoveredModels,
+  discoverModels, saveDiscoveredModels, createDiscoveryCoordinator,
 };

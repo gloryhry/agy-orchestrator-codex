@@ -6,7 +6,13 @@ const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 const CONNECT_RETRIES = 5;
+const STREAM_RETRIES = 2;
+const EMPTY_OUTPUT_RETRIES = 1;
 const RETRY_DELAY_MS = 1000;
+const TRANSIENT_STREAM_CODES = new Set([
+  'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE',
+  'UND_ERR_SOCKET', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+]);
 const TLS_HANDSHAKE_CLOSED = 'Client network socket disconnected before secure TLS connection was established';
 const NETWORK_CODES = new Set([
   'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE',
@@ -39,13 +45,18 @@ function isReadReset(cause) {
   return cause.code === 'ECONNRESET' && (cause.syscall === 'read' || (!cause.syscall && cause.message === 'read ECONNRESET'));
 }
 
-function retryFor({ error, beforeSending, avoidReplay, retriedReadReset, attempt }) {
-  if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string' || retriedReadReset) return undefined;
+function isTransientStreamError(error) {
+  if (!error || error.downstreamFailure === true || Number.isInteger(error.httpStatus)) return false;
+  return error.transientStream === true || [error.code, error.cause?.code].some(code => TRANSIENT_STREAM_CODES.has(code));
+}
+
+function retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt, connectRetries }) {
+  if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string') return undefined;
   if (!isRetryableTunnelFailure(error.cause)) return undefined;
-  // Only this known pre-header reset can replay a subscription request that may have reached the server.
-  if (avoidReplay && !beforeSending) return isReadReset(error.cause) ? 'read_reset' : undefined;
-  if (attempt > CONNECT_RETRIES) return undefined;
-  return beforeSending ? 'connect' : 'before_response';
+  if (beforeSending) return connectRetries < CONNECT_RETRIES ? 'connect' : undefined;
+  if (!bounded) return attempt <= CONNECT_RETRIES ? 'before_response' : undefined;
+  if (budget.postSend >= limit || !TRANSIENT_STREAM_CODES.has(error.cause.code)) return undefined;
+  return avoidReplay && isReadReset(error.cause) ? 'read_reset' : 'before_response';
 }
 
 function reportTransportFailure(report, { stage, started, error, retry, httpStatus }) {
@@ -61,20 +72,24 @@ function reportTransportFailure(report, { stage, started, error, retry, httpStat
   });
 }
 
-function transportError(error, { avoidReplay, beforeSending, retriedReadReset, attempt }) {
+function transportError(error, { avoidReplay, beforeSending, postSend, attempt }) {
   if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string') return error;
   const cause = networkCause(error);
   const message = cause ? `${error.message} (${cause})` : error.message;
-  if (retriedReadReset) return new Error(`${message}。断连后已自动补试 1 次，仍未收到响应。`, { cause: error });
+  if (!beforeSending && postSend) return new Error(`${message}。断连后已自动补试 ${postSend} 次，仍未收到响应。`, { cause: error });
   if (avoidReplay && !beforeSending) return new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
   if (attempt === 1) return new Error(message, { cause: error });
   return new Error(`${message}，已自动重试 ${attempt - 1} 次`, { cause: error });
 }
 
 async function postStream(url, init, {
-  fetch: send = proxyFetch, delay = RETRY_DELAY_MS, avoidReplay = false, onPost, onTransportFailure,
+  fetch: send = proxyFetch, delay = RETRY_DELAY_MS, avoidReplay = false,
+  retryBudget, postSendRetriesLimit, onPost, onTransportFailure,
 } = {}) {
-  let retriedReadReset = false;
+  const bounded = avoidReplay || Boolean(retryBudget);
+  const budget = retryBudget ?? { postSend: 0 };
+  const limit = postSendRetriesLimit ?? (bounded ? STREAM_RETRIES : CONNECT_RETRIES);
+  let connectRetries = 0;
   for (let attempt = 1; ; attempt += 1) {
     init.signal?.throwIfAborted();
     const started = performance.now();
@@ -89,16 +104,20 @@ async function postStream(url, init, {
         throw error;
       }
       const beforeSending = Boolean(error?.cause && failedBeforeSending(error.cause));
-      const retry = retryFor({ error, beforeSending, avoidReplay, retriedReadReset, attempt });
+      const retry = retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt, connectRetries });
       reportTransportFailure(onTransportFailure, {
         stage: beforeSending ? 'connect' : 'awaiting_headers', started, error, retry,
       });
-      if (!retry) throw transportError(error, { avoidReplay, beforeSending, retriedReadReset, attempt });
-      retriedReadReset = retry === 'read_reset';
+      if (!retry) throw transportError(error, { avoidReplay, beforeSending, postSend: budget.postSend, attempt });
+      let retryCount;
+      if (beforeSending) retryCount = ++connectRetries;
+      else retryCount = bounded ? ++budget.postSend : attempt;
       console.error(`[agy-lab] Model request failed before an HTTP response; retry=${retry} attempt=${attempt}.`);
-      await sleep(retriedReadReset ? delay : delay * 2 ** (attempt - 1), undefined, { signal: init.signal });
+      await sleep(delay * 2 ** (retryCount - 1), undefined, { signal: init.signal });
     }
   }
 }
 
-module.exports = { postStream, reportTransportFailure };
+module.exports = {
+  postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
+};

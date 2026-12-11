@@ -8,7 +8,7 @@
 
   const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-  function mountModelsPanel(container, { api = ui.createLabApi(), lang = 'zh-CN', scope = 'all', autoFetchSiwc = false } = {}) {
+  function mountModelsPanel(container, { api = ui.createLabApi(), lang = 'zh-CN', scope = 'all', autoFetchSiwc = false, getSiwcAccountId } = {}) {
     if (!api) return { destroy() {}, refresh() {}, fetchSiwcModels() {} };
     const txt = makeText(lang);
     const subscriptionOnly = scope === 'siwc';
@@ -20,6 +20,9 @@
     let savedCount = 0;
     let hasSiwcSharing = false;
     let availableModels = [];
+    let discoverSeq = 0;
+    let discoveredSiwcAccountId;
+    let accountLocked = false;
     const selectedModels = new Set();
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-models-panel' } });
@@ -69,17 +72,17 @@
       pickerList,
       el('div', { className: 'agy-lab-row' }, countSpan, closePickerBtn, saveBtn));
 
-    const addForm = el('form', { hidden: subscriptionOnly },
-      !subscriptionOnly && el('label', { className: 'agy-lab-row agy-lab-field' },
+    const fetchForm = el('form', null,
+      el('label', { className: 'agy-lab-row agy-lab-field' },
         el('span', null, txt('接口根地址', 'Base URL')), baseUrlInput),
-      !subscriptionOnly && el('label', { className: 'agy-lab-row agy-lab-field' },
+      el('label', { className: 'agy-lab-row agy-lab-field' },
         el('span', null, 'API Key'), apiKeyInput),
-      !subscriptionOnly && el('div', { className: 'agy-lab-row', style: { justifyContent: 'flex-end', flexWrap: 'wrap' } },
-        newSourceBtn, scope === 'all' && siwcFetchBtn, fetchBtn),
-      pickerCard);
+      el('div', { className: 'agy-lab-row', style: { justifyContent: 'flex-end', flexWrap: 'wrap' } },
+        newSourceBtn, scope === 'all' && siwcFetchBtn, fetchBtn));
+    const pickerForm = el('form', { hidden: true }, pickerCard);
     const savedCard = subscriptionOnly ? el('div', { className: 'agy-lab-card', hidden: true }, listEl) : null;
-    if (subscriptionOnly) root.append(savedCard, addForm);
-    else root.append(el('div', { className: 'agy-lab-section-head' }, titleEl), el('div', { className: 'agy-lab-card' }, addForm, listEl));
+    if (subscriptionOnly) root.append(savedCard, pickerForm);
+    else root.append(el('div', { className: 'agy-lab-section-head' }, titleEl), el('div', { className: 'agy-lab-card' }, fetchForm, pickerForm, listEl));
 
     const reviewEnabled = !subscriptionOnly && typeof api.autoReviewGet === 'function';
     const review = { config: { mode: 'default' }, saved: { mode: 'default' }, error: '', rows: [], accounts: [], ready: false };
@@ -441,9 +444,9 @@
     function syncVisibility() {
       const hasPicker = availableModels.length > 0;
       pickerCard.hidden = !hasPicker;
+      pickerForm.hidden = !hasPicker;
       if (!subscriptionOnly) return;
       savedCard.hidden = savedCount === 0;
-      addForm.hidden = !hasPicker;
       root.hidden = !savedCount && !hasPicker && !statusEl.textContent;
     }
 
@@ -453,19 +456,20 @@
     }
 
     function syncControls() {
+      const pickerLocked = busy || (sourceMode === 'siwc' && accountLocked);
       baseUrlInput.disabled = busy || sourceMode !== 'custom';
       apiKeyInput.disabled = busy || sourceMode !== 'custom';
       newSourceBtn.hidden = sourceMode === 'custom';
       newSourceBtn.disabled = busy;
-      closePickerBtn.disabled = busy;
+      closePickerBtn.disabled = pickerLocked;
       siwcFetchBtn.hidden = !hasSiwcSharing || sourceMode === 'siwc';
-      siwcFetchBtn.disabled = busy;
-      fetchBtn.disabled = busy || (sourceMode === 'siwc' && !hasSiwcSharing);
+      siwcFetchBtn.disabled = busy || accountLocked;
+      fetchBtn.disabled = busy || (sourceMode === 'siwc' && (accountLocked || !hasSiwcSharing));
       syncVisibility();
-      filterInput.disabled = busy;
-      selectAllBox.disabled = busy || !visibleModels().length;
-      saveBtn.disabled = busy || !selectedModels.size;
-      pickerList.querySelectorAll('input').forEach(node => { node.disabled = busy; });
+      filterInput.disabled = pickerLocked;
+      selectAllBox.disabled = pickerLocked || !visibleModels().length;
+      saveBtn.disabled = pickerLocked || !selectedModels.size;
+      pickerList.querySelectorAll('input').forEach(node => { node.disabled = pickerLocked; });
       listEl.querySelectorAll('input, select, button').forEach(node => { node.disabled = busy; });
     }
 
@@ -533,19 +537,29 @@
     }
 
     async function fetchModels() {
-      if (busy || destroyed) return;
+      if (busy || destroyed || (sourceMode === 'siwc' && accountLocked)) return;
       if (sourceMode === 'custom' && !baseUrlInput.reportValidity()) return;
       const input = sourceInput();
+      const seq = ++discoverSeq;
+      const isSiwc = sourceMode === 'siwc';
+      const siwcId = isSiwc ? getSiwcAccountId?.() : undefined;
+      const stale = () => destroyed || seq !== discoverSeq || (isSiwc && siwcId !== getSiwcAccountId?.());
+      discoveredSiwcAccountId = undefined;
       clearModels();
       await runBusy(txt('正在获取模型…', 'Fetching models…'), async () => {
-        availableModels = await api.discover(input).finally(refreshSiwcAvailability);
+        let models;
+        try { models = await api.discover(input).finally(refreshSiwcAvailability); }
+        catch (error) { if (stale()) return; throw error; }
+        if (stale()) return;
+        availableModels = models;
+        discoveredSiwcAccountId = siwcId;
         renderPicker();
         setStatus(availableModels.length ? '' : txt('服务未返回可用模型。', 'No models returned by endpoint.'));
       });
     }
 
     async function fetchSiwcModels({ scrollIntoView = false } = {}) {
-      if (busy || destroyed || scope === 'api') return;
+      if (busy || destroyed || accountLocked || scope === 'api') return;
       sourceMode = 'siwc';
       sourceId = undefined;
       baseUrlInput.value = 'https://api.openai.com/v1';
@@ -562,7 +576,7 @@
       apiKeyInput.value = '';
       apiKeyInput.placeholder = sourceMode === 'siwc' ? txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription') : txt('使用已保存的密钥', 'Uses saved key');
       await fetchModels();
-      if (!destroyed) (pickerCard.hidden ? addForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      if (!destroyed) (pickerCard.hidden ? fetchForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
     function contextControl(row) {
@@ -741,6 +755,7 @@
     baseUrlInput.addEventListener('input', clearModels);
     apiKeyInput.addEventListener('input', clearModels);
     filterInput.addEventListener('input', renderPicker);
+    filterInput.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
     pickerList.addEventListener('change', event => {
       if (event.target?.checked) selectedModels.add(event.target.value);
       else selectedModels.delete(event.target?.value);
@@ -754,14 +769,15 @@
       }
       renderPicker();
     });
-    addForm.addEventListener('submit', event => {
+    fetchForm.addEventListener('submit', event => {
       event.preventDefault();
-      if (event.submitter === fetchBtn || (!availableModels.length && !subscriptionOnly)) {
-        void fetchModels();
-        return;
-      }
-      if (!selectedModels.size) return;
-      const input = { ...sourceInput(), models: availableModels.filter(m => selectedModels.has(m.id)) };
+      void fetchModels();
+    });
+    pickerForm.addEventListener('submit', event => {
+      event.preventDefault();
+      if (busy || (sourceMode === 'siwc' && accountLocked) || !selectedModels.size) return;
+      const input = { ...sourceInput(), models: availableModels.filter(m => selectedModels.has(m.id)),
+        ...(sourceMode === 'siwc' && discoveredSiwcAccountId && { siwcAccountId: discoveredSiwcAccountId }) };
       void runBusy(txt('正在添加模型…', 'Adding models…'), async () => {
         const saved = await api.saveDiscovered(input);
         await renderConnections();
@@ -791,8 +807,18 @@
       refresh: () => Promise.all([renderConnections(), refreshSiwcAvailability(), loadReview(), loadCompact()])
         .catch(e => { if (!destroyed) setStatus(cleanError(e)); }),
       fetchSiwcModels,
+      invalidateSiwc() {
+        discoverSeq++;
+        discoveredSiwcAccountId = undefined;
+        if (sourceMode === 'siwc') clearModels();
+      },
+      setAccountLocked(locked) {
+        accountLocked = Boolean(locked);
+        syncControls();
+      },
       destroy() {
         destroyed = true;
+        discoverSeq++;
         document.removeEventListener('click', onDocClick);
       },
     };

@@ -41,18 +41,40 @@ test('weights recent qualified streaming calls without whole-request time or buf
   assert.equal(recent.history[0].idx, 2);
 });
 
-test('session peak rejects outliers within a model without dropping a genuinely faster model', async () => {
+test('a display peak does not discard otherwise qualified faster samples', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const result = analyzePureStreamSpeed([
+    generation(120, 3000, 500),
+    ...Array.from({ length: 5 }, () => generation(120, 2000, 500)),
+  ]);
+  assert.deepEqual([result.tps, result.lastTps, result.peakTps, result.sampleCount], [55.4, 60, 60, 6]);
+});
+
+test('session speed rejects outliers within a model without dropping a genuinely faster model', async () => {
   const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
   const slow = Array.from({ length: 4 }, () => generation(120, 3000, 500, { model: planner }));
   const fast = generation(450, 3000, 500, { model: executor });
   const calls = [...slow, fast];
   const shared = analyzePureStreamSpeed(calls);
   const options = { peakGroup: request => request.model };
-  assert.equal(shared.peakTps, 40);
-  assert.deepEqual(analyzePureStreamSpeed(calls, options), { ...shared, peakTps: 150 });
+  assert.deepEqual([shared.peakTps, shared.tps], [40, 40]);
+  const grouped = analyzePureStreamSpeed(calls, options);
+  assert.deepEqual([grouped.peakTps, grouped.tps], [150, 62]); // 930 tokens / 15s.
   const outlier = generation(2700, 3000, 500, { model: planner });
   const endToEnd = generation(2000, null, null, { model: spaced, durationMs: 1000 });
-  assert.equal(analyzePureStreamSpeed([...slow, outlier, fast, endToEnd], options).peakTps, 150);
+  const mixed = analyzePureStreamSpeed([...slow, outlier, fast, endToEnd], options);
+  assert.deepEqual([mixed.peakTps, mixed.tps], [150, 62]);
+});
+
+test('a brief output burst after a long first-token wait cannot inflate streaming speed', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const result = analyzePureStreamSpeed([
+    generation(200, 4000, 500, { model: planner }),
+    generation(800, 1600, 10000, { model: planner }),
+  ]);
+  assert.equal(result.mode, 'streaming');
+  assert.deepEqual([result.peakTps, result.tps, result.lastTps], [50, 50, null]);
+  assert.deepEqual(result.history.map(({ idx, tps }) => [idx, tps]), [[1, 50]]);
 });
 
 test('short-stream fallback still rejects tiny outputs; end-to-end needs whole-request time', async () => {
@@ -297,6 +319,44 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   assert.deepEqual(result.labSpeed.overall.breakdown.map(model => model.isExternal), [false, true, true]);
   assert.equal(result.labSpeed.models.at(-1).costUsd, null);
   assert.ok(result.labSpeed.models[1].costUsd > 0);
+  await t.test('dashboard speed excludes a stored spike in model, device and variant summaries', async () => {
+    const { summarizeRequests, summarizeDevices, summarizeModelVariants, modelIdentity } = await importLib('dashboard.mjs');
+    const requests = [
+      [328, 5000, 500, 65.6, 'gemini-4-neon'],
+      [222, 6000, 500, 37, 'gemini-4-neon'],
+      [550, 9000, 500, 61.1, 'gemini-4-neon-v2'],
+      [800, 1600, 10000, 500, 'gemini-4-neon'],
+    ].map(([outputTokens, streamingMs, ttftMs, tps, responseModel], timestampMs) =>
+      generation(outputTokens, streamingMs, ttftMs, {
+        model: planner, responseModel, timestampMs, status: 'success', deviceId: 'desktop-fixture',
+        tps, tpsMode: 'stream', tpsDurationMs: streamingMs, durationMs: ttftMs + streamingMs,
+      }));
+    const { models: [model] } = summarizeRequests(requests, { start: 0, end: 10 });
+    const [device] = summarizeDevices(requests);
+    for (const summary of [model, device]) {
+      assert.deepEqual([summary.requests, summary.avgTps, summary.peakTps], [4, 55, 65.6]); // 1100 tokens / 20s.
+    }
+    const { variants } = summarizeModelVariants(requests).get(modelIdentity(planner).id);
+    const variant = variants.find(row => row.responseModel === 'gemini-4-neon');
+    assert.deepEqual([variant.requests, variant.streamCount, variant.avgTps, variant.peakTps], [3, 2, 50, 65.6]); // 550 tokens / 11s.
+  });
+  await t.test('dashboard includes qualified short samples and groups device outliers by model', async () => {
+    const { summarizeRequests, summarizeDevices } = await importLib('dashboard.mjs');
+    const row = (model, outputTokens, streamingMs, timestampMs, ttftMs = 500) => generation(outputTokens, streamingMs, ttftMs, {
+      model, timestampMs, status: 'success', deviceId: 'desktop-fixture',
+      tpsMode: 'stream', tpsDurationMs: streamingMs, durationMs: ttftMs + streamingMs,
+    });
+    const varied = [row(planner, 120, 3000, 1),
+      ...Array.from({ length: 5 }, (_, index) => row(planner, 120, 2000, index + 2))];
+    const { models: [model] } = summarizeRequests(varied, { start: 0, end: 10 });
+    assert.equal(Number(model.avgTps.toFixed(1)), 55.4);
+    assert.equal(model.peakTps, 60);
+
+    const mixed = [...Array.from({ length: 4 }, (_, index) => row(planner, 120, 3000, index)),
+      row(executor, 450, 3000, 4), row(planner, 800, 1600, 5, 10000)];
+    const [device] = summarizeDevices(mixed);
+    assert.deepEqual([device.avgTps, device.peakTps], [62, 150]);
+  });
   const DatabaseSync = process.getBuiltinModule?.('node:sqlite')?.DatabaseSync;
   await t.test('parses SQLite enum, effort and role into separate context, speeds and caches', { skip: !DatabaseSync }, async () => {
     const { parseSessionData } = await importLib('session-parser.mjs');

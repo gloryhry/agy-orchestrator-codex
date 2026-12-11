@@ -69,7 +69,13 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
     if (value) extras.push(`${label}=${value}`);
   }
   if (description && !message.includes(description)) extras.push(description);
-  return Object.assign(new ModelProviderError([message, ...extras].join(' · ')), { code: error.code });
+  return Object.assign(new ModelProviderError([message, ...extras].join(' · ')), {
+    code: error.code,
+    ...(error.cause && { cause: error.cause }),
+    ...(error.transientStream === true && { transientStream: true }),
+    ...(error.transientStreamFailure === true && { transientStreamFailure: true }),
+    ...(error.downstreamFailure === true && { downstreamFailure: true }),
+  });
 }
 
 module.exports = { emptyModelOutputError, modelFailureMessage, upstreamProblem, withProviderDetails };

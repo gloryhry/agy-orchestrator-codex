@@ -137,8 +137,13 @@ test('sets supported speeds independently for subsequent CLI sessions', async co
   }
   assert.ok(current.listConnections().every(row => !row.fastMode && !row.ultraFastMode));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'connections.json'), 'utf8')), [
-    { ...sub, fastMode: true, ultraFastMode: true }, sibling, { ...official, fastMode: true }, { ...proxy, fastMode: true },
+    { ...sub, fastMode: true, ultraFastMode: true }, sibling, official, proxy,
   ]);
+  const speedFile = path.join(dir, 'connection-speeds.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(speedFile, 'utf8')), {
+    version: 1, connections: { api: { fastMode: true }, proxy: { fastMode: true } },
+  });
+  if (process.platform !== 'win32') assert.equal(fs.statSync(speedFile).mode & 0o077, 0);
 
   await setCliSpeedMode(dir, 'sub', 'fastMode', false);
   assert.deepEqual(modes(await open().getConnection('sub')), [undefined, true]);
@@ -147,6 +152,35 @@ test('sets supported speeds independently for subsequent CLI sessions', async co
   assert.deepEqual(modes(await open().getConnection('sub')), [undefined, undefined]);
   assert.deepEqual(modes(await open().getConnection('api')), [undefined, undefined]);
   assert.deepEqual(modes(await open().getConnection('proxy')), [true, undefined]);
+  await setCliSpeedMode(dir, 'proxy', 'fastMode', false);
+  assert.equal(fs.existsSync(speedFile), false);
+});
+
+test('API Fast writes remain readable by the old CLI and migrate legacy speed fields', async context => {
+  const dir = directory(context);
+  const api = { id: 'api', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' };
+  const subscription = { id: 'sub', model: 'gpt-6-luna', auth: 'chatgpt', fastMode: true };
+  writeConnections(dir, [api, subscription]);
+  await setCliSpeedMode(dir, 'api', 'fastMode', true);
+  const rows = JSON.parse(fs.readFileSync(path.join(dir, 'connections.json'), 'utf8'));
+  const oldFields = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
+    'effortOverride', 'reasoningEfforts', 'supportsImages', 'fastMode', 'ultraFastMode']);
+  for (const row of rows) {
+    assert.ok(Object.keys(row).every(field => oldFields.has(field)));
+    if (row.auth !== 'chatgpt') {
+      assert.equal(row.fastMode, undefined);
+      assert.equal(row.ultraFastMode, undefined);
+    }
+  }
+  assert.equal(openCliConnections(dir).listConnections()[0].fastMode, true);
+
+  writeConnections(dir, [{ ...api, fastMode: true }, subscription]);
+  await setCliSpeedMode(dir, 'api', 'fastMode', true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'connections.json'), 'utf8')), [api, subscription]);
+  assert.equal(openCliConnections(dir).listConnections()[0].fastMode, true);
+  await setCliSpeedMode(dir, 'api', 'fastMode', false);
+  assert.equal(openCliConnections(dir).listConnections()[0].fastMode, undefined);
+  assert.equal(fs.existsSync(path.join(dir, 'connection-speeds.json')), false);
 });
 
 test('the CLI shows only reasoning levels its model picker folds into one family', context => {
@@ -200,4 +234,25 @@ test('review-only connections keep credentials but expose no conversation varian
     assert.equal(current, signal); assert.equal(id, 'default'); return 'pinned-token';
   } });
   assert.equal(await withAccounts.chatgptToken(signal, 'default'), 'pinned-token');
+});
+
+
+test('preserves fork cacheProfile and reviewOnly fields while sidecar speeds restore API variants', async context => {
+  const dir = directory(context);
+  const api = {
+    id: 'review', model: 'gpt-6-luna', baseUrl: 'https://proxy.example.test/v1',
+    cacheProfile: 'openai', reviewOnly: true, effortOverride: ['high'],
+  };
+  writeConnections(dir, [api]);
+  await setCliSpeedMode(dir, 'review', 'fastMode', true);
+  const opened = openCliConnections(dir, {});
+  const [row] = opened.listConnections();
+  assert.equal(row.cacheProfile, 'openai');
+  assert.equal(row.reviewOnly, true);
+  assert.equal(row.fastMode, true);
+  assert.deepEqual(variantsFor(row), [], 'review-only must remain excluded despite restored speed settings');
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'connection-speeds.json'), 'utf8'));
+  assert.deepEqual(saved.connections.review, { fastMode: true });
+  await setCliSpeedMode(dir, 'review', 'fastMode', false);
+  assert.equal(fs.existsSync(path.join(dir, 'connection-speeds.json')), false);
 });

@@ -376,7 +376,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /option\('labSideQuestionFork'/);
 
   const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
-  const forkGate = clientSrc.match(/^    (if \(globalThis\.__agyLabManaged[^\n]*\) allowSideQuestionFallback = false;)$/m)?.[1];
+  const forkGate = clientSrc.match(/^    const allowLabSideQuestion = [^\n]+\n    if \(!allowLabSideQuestion\(\)\) allowSideQuestionFallback = false;$/m)?.[0];
   assert.ok(forkGate);
   for (const [settings, expected] of [
     [{ enabled: true, labSideQuestionFork: false }, false],
@@ -811,6 +811,37 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(observation.snapshots['alpha@gmail.com'].observedAt, observedAt);
   const snapshotFile = path.join(userData, 'powertools', 'quota-snapshots.json');
   assert.equal(JSON.parse(fs.readFileSync(snapshotFile, 'utf8'))['alpha@gmail.com'].observedAt, observedAt);
+  await t.test('rejects late quota observations before mutating tracker state', async () => {
+    const base = Date.now() - 10000;
+    const groups = remainingFraction => [{ displayName: 'Gemini', buckets: [{
+      bucketId: 'gemini-weekly', window: 'weekly', remainingFraction, resetTimeMs: Date.now() + 86400000,
+    }] }];
+    const observe = (accountKey, offset, fraction) => callRpc('quota.observe', {
+      accountKey, observedAt: base + offset, groups: groups(fraction),
+    });
+    const newest = await observe('alpha@gmail.com', 3000, 0.1);
+    const late = await observe('alpha@gmail.com', 2000, 0.8);
+    assert.equal(late.skipped, true);
+    assert.deepEqual(late.snapshots, newest.snapshots);
+    assert.deepEqual(late.history, newest.history);
+    assert.equal(late.history['alpha@gmail.com']['gemini-weekly'].points.at(-1).fraction, 0.1);
+
+    const switched = await observe('beta@gmail.com', 5000, 0.2);
+    const oldWindow = await observe('alpha@gmail.com', 4000, 0.8);
+    assert.equal(oldWindow.skipped, true);
+    assert.deepEqual(oldWindow.snapshots, switched.snapshots);
+    assert.deepEqual(oldWindow.history, switched.history);
+    const timeline = JSON.parse(fs.readFileSync(path.join(userData, 'powertools', 'account-timeline.json'), 'utf8'));
+    assert.equal(timeline.at(-1).email, 'beta@gmail.com');
+    assert.equal(timeline.at(-1).sinceMs, base + 5000);
+
+    const reset = await observe('beta@gmail.com', 7000, 1);
+    const beforeReset = await observe('beta@gmail.com', 6000, 0.8);
+    assert.equal(beforeReset.skipped, true);
+    assert.deepEqual(beforeReset.snapshots, reset.snapshots);
+    assert.deepEqual(beforeReset.history, reset.history);
+    assert.equal(beforeReset.snapshots['beta@gmail.com'].groups[0].buckets[0].remainingFraction, 1);
+  });
 
   const dashRes = await callRpc('dashboard', { accountKey: 'alpha@gmail.com' });
   assert.ok(Array.isArray(dashRes.accountEmails));
@@ -920,6 +951,45 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   await assert.rejects(fetch(preview.url));
   assert.equal((await callRpc('htmlPreview.register', { filePath })).errorCode, 'HTML_PREVIEW_DISABLED');
 
+  await t.test('prompt enhancement does not expand consent during an asynchronous window probe', async () => {
+    const host = readBundle('native-host.mjs');
+    const branch = host.match(/        else if \(request\.method === 'beta\.enhancePrompt'\) \{[\s\S]+?(?=\n        else if \(request\.method === 'beta\.abortEnhance'\))/)?.[0]
+      .replace('else if', 'if');
+    assert.ok(branch);
+    const probeStarted = Promise.withResolvers();
+    const probeFinish = Promise.withResolvers();
+    const settingsState = { enabled: true, betaPromptEnhance: true, betaAiEnhanceModel: 'fixture',
+      betaPromptEnhanceContext: false, betaPromptEnhanceHistory: false, betaPromptEnhanceGlobalRules: false };
+    let enhanced;
+    const client = { probeResolved: false, enhanceAborts: new Map(), async probeHostFn() {
+      probeStarted.resolve();
+      await probeFinish.promise;
+      client.probeResolved = true;
+    } };
+    const scope = vm.createContext({
+      settings: { get: () => ({ ...settingsState }) }, client, labMode: true,
+      request: { id: 1, method: 'beta.enhancePrompt', workspacePath: activeWorkspace,
+        draft: 'fixture', includeHistory: true, turns: [{ user: 'fixture history' }] },
+      resolveModelConfig: () => ({ ok: true, protocol: 'openai', model: 'fixture', baseUrl: 'http://127.0.0.1' }),
+      resolveHost: async () => '', event: { params: { executionContextId: 1 } }, target: {},
+      parseSshWindowTitle: () => false, isRemoteSshEnvironment: () => false, isNonLocalSshKind: () => false,
+      verifyEnhancementWorkspace: async () => { assert.fail('workspace was not authorized at request start'); },
+      promptEnhancer: { enhance: async input => { enhanced = input; return { ok: true, enhanced: 'fixture' }; } },
+      ENHANCE_TIMEOUT_MS: 10000, DEFAULT_SETTINGS: { language: 'en' }, resolvedHome: dir,
+      env: {}, platform: process.platform, AbortController, setTimeout, clearTimeout,
+    });
+    const pending = vm.runInContext(`(async () => { let reply; ${branch} return reply; })()`, scope);
+    await probeStarted.promise;
+    Object.assign(settingsState, { betaPromptEnhanceContext: true, betaPromptEnhanceHistory: true, betaPromptEnhanceGlobalRules: true });
+    probeFinish.resolve();
+    const result = await pending;
+    assert.equal(result.ok, true);
+    assert.deepEqual([enhanced.includeContext, enhanced.includeWorkspaceContext, enhanced.includeHistory, enhanced.includeGlobalRules],
+      [false, false, false, false]);
+    assert.equal(enhanced.workspacePath, '');
+    assert.equal(enhanced.turns.length, 0);
+  });
+
   await t.test('prompt enhancement only sends opted-in and verified context', async check => {
     const { collectWorkspaceContext, createPromptEnhancer } = await importBundle('prompt-enhancer.mjs');
     const home = path.join(dir, 'test-home');
@@ -968,6 +1038,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       assert.equal(reply.ok, true, reply.error);
       return body;
     };
+    const absent = await enhance('');
+    assert.ok(!absent.includes('Active workspace canary'));
+    assert.ok(!absent.includes('Recent conversation canary'));
     const denied = await enhance(outside);
     assert.ok(!denied.includes('Unapproved workspace canary'));
     assert.ok(!denied.includes('Active workspace canary'));

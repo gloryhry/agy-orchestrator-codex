@@ -9,6 +9,7 @@ const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-mode
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
+const { hasStrippedToolIds } = require('./responses.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -18,8 +19,13 @@ const { extractConversationId, declaredToolNames } = require('./external-activit
 const { isCompactRequest, isCountableConversationRequest } = require('./compact-config.cjs');
 const { conversationKeyOf } = require('./compact-tracker.cjs');
 
-function errorBody(status, message) {
-  return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
+const MAX_HOST_STREAM_RETRIES = 2;
+const HOST_RETRY_WINDOW_MS = 120_000;
+const MAX_TRACKED_RETRY_KEYS = 256;
+const TOOL_ID_SESSION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function errorBody(status, message, grpcStatus = 'FAILED_PRECONDITION') {
+  return JSON.stringify({ error: { code: status, message, status: grpcStatus } });
 }
 
 function writeError(response, status, message) {
@@ -52,15 +58,30 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = options.request;
+  let forwarded = false;
   for (;;) {
     options.signal.throwIfAborted();
-    const reply = screenReply(offered);
+    let reply = screenReply(offered);
     let usage, cacheWriteTokens;
+    const flushAttemptUsage = () => {
+      addReportedUsage(result, usage);
+      if (Number.isFinite(cacheWriteTokens)) {
+        result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
+      }
+      usage = undefined;
+      cacheWriteTokens = undefined;
+    };
     result.generations++;
     try {
       const outcome = await generate({
         ...options, request,
-        onPost: () => { result.postAttempts++; },
+        canRetryStream: () => !forwarded,
+        onPost: () => {
+          flushAttemptUsage();
+          result.postAttempts++;
+          // A failed attempt may have held an unoffered tool call without forwarding it.
+          if (reply.rejected.length || reply.dropped) reply = screenReply(offered);
+        },
         onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
           (result.transportFailures ??= []).push({
             attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
@@ -72,19 +93,19 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
         },
         onChunk: async chunk => {
           const screened = reply.screen(chunk);
-          if (screened) await forward(screened);
+          if (!screened) return;
+          forwarded = true;
+          await forward(screened);
         },
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
     } finally {
-      // Stream usage is cumulative within a generation; count its last report once.
-      addReportedUsage(result, usage);
-      if (Number.isFinite(cacheWriteTokens)) {
-        result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
-      }
+      // Stream usage is cumulative within a POST; count its last report once.
+      flushAttemptUsage();
     }
+    const unoffered = reply.rejected.length + reply.dropped;
+    if (unoffered) result.unofferedCalls = (result.unofferedCalls || 0) + unoffered;
     if (!reply.rejected.length) return;
-    result.unofferedCalls = (result.unofferedCalls || 0) + reply.rejected.length;
     if (result.generations >= maxGenerations) throw new Error('模型多次调用本轮未提供的工具，已停止自动续写。');
     request = reply.continued(request);
   }
@@ -93,7 +114,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
 // Sends a stable tool list and system prompt, stating changes after the history. The official
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-// The subscription uses the local tool check during plan-mode workflows.
+// The subscription isolates tool definitions per session and uses local tool checks.
 async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
   const key = cacheKeyFor(connection, sessionId);
   const session = sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}` : undefined;
@@ -105,11 +126,12 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
   const stable = await stability.apply(stabilityId, request, {
     sessionId,
     describeUnavailable: !serverLimitsTools,
+    sessionOnly: subscription,
     keepToolsWhenEmpty: serverLimitsTools,
     normalizeToolJson: subscription,
     isolateTools: subscription,
   });
-  if (stable.request === request && !stable.allowedTools && !stable.systemUpdate && !stable.historyUpdates?.length) {
+  if (stable.request === request && !stable.allowedTools && !stable.historyUpdates?.length) {
     return plain;
   }
   return {
@@ -117,7 +139,6 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
     cache: {
       key, session,
       allowedTools: serverLimitsTools ? stable.allowedTools : undefined,
-      systemUpdate: stable.systemUpdate,
       historyUpdates: stable.historyUpdates,
       preserveTools: Boolean(stable.preserveTools),
     },
@@ -129,6 +150,34 @@ function createNativeRoute({
   listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity, onSiwcGeneration,
   autoReview, compact, compactTracker,
 }) {
+  const hostStreamRetries = new Map();
+  const strippedToolIdSessions = new Map();
+  function tracksStrippedToolIds(scope, request) {
+    const now = performance.now();
+    for (const [key, expiresAt] of strippedToolIdSessions) if (expiresAt <= now) strippedToolIdSessions.delete(key);
+    if (!scope || (!hasStrippedToolIds(request) && !strippedToolIdSessions.has(scope))) return false;
+    strippedToolIdSessions.delete(scope);
+    strippedToolIdSessions.set(scope, now + TOOL_ID_SESSION_WINDOW_MS);
+    if (strippedToolIdSessions.size > MAX_TRACKED_RETRY_KEYS) strippedToolIdSessions.delete(strippedToolIdSessions.keys().next().value);
+    return true;
+  }
+
+  function allowHostStreamRetry(fingerprint) {
+    const now = performance.now();
+    for (const [key, record] of hostStreamRetries) {
+      if (record.expiresAt <= now) hostStreamRetries.delete(key);
+    }
+    const record = hostStreamRetries.get(fingerprint);
+    if (record) {
+      if (record.count >= MAX_HOST_STREAM_RETRIES) return false;
+      record.count++;
+      return true;
+    }
+    if (hostStreamRetries.size >= MAX_TRACKED_RETRY_KEYS) return false;
+    hostStreamRetries.set(fingerprint, { count: 1, expiresAt: now + HOST_RETRY_WINDOW_MS });
+    return true;
+  }
+
   function matches(model, envelope) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return (typeof model === 'string' && model.startsWith(MODEL_PREFIX)) ||
@@ -213,6 +262,14 @@ function createNativeRoute({
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
+    // Recovery hints are scoped separately from provider cache keys: auxiliary calls and
+    // account/model switches must never share retry budgets or single-tool-call fallbacks.
+    const purpose = isReview ? `auto-review:${reviewTarget.targetKey}`
+      : isCompact ? `compact:${compactTarget?.targetKey || 'default'}` : envelope.requestType || 'agent';
+    const recoveryScope = digest(stabilityId, connection.model, connection.baseUrl || '',
+      connection.authType || '', connection.siwcAccountId || '', purpose, sessionId || '');
+    const retryKey = digest(recoveryScope, variant.effort || '', variant.serviceTier || '', original);
+    const retryFingerprint = () => retryKey;
     let signatureContext, prepared;
     try {
       signatureContext = await signatures.track({
@@ -240,7 +297,9 @@ function createNativeRoute({
       writeError(response, isReview ? 400 : 500, `无法读取本机模型状态：${reason}`);
       return isReview ? reviewFailure() : undefined;
     }
-    const { request, cache, offered } = prepared;
+    const { request, offered } = prepared;
+    const singleToolCall = tracksStrippedToolIds(sessionId ? recoveryScope : undefined, original);
+    const cache = { ...prepared.cache, ...(singleToolCall ? { singleToolCall: true } : {}) };
     const result = {
       ...(isReview ? { autoReview: true, originalModel: envelope.model } : {}),
       ...(compactOverride ? { originalModel: envelope.model } : {}),
@@ -255,12 +314,13 @@ function createNativeRoute({
       userTurns: (request.contents || []).filter(content => content.role === 'user' &&
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
-      systemUpdate: Boolean(cache.systemUpdate || cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
+      systemUpdate: Boolean(cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
       requestedServiceTier: requestServiceTier(connection, variant.serviceTier),
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
     let forwardedChunks = 0;
+    let terminalForwarded = false;
     async function forward(chunk) {
       forwardedChunks++;
       for (const candidate of chunk.candidates || []) {
@@ -275,6 +335,7 @@ function createNativeRoute({
       if (!response.headersSent) {
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       }
+      terminalForwarded ||= Boolean(chunk.candidates?.some(candidate => candidate.finishReason));
       const payload = geminiRest ? chunk : { response: chunk };
       if (!response.write(`data: ${JSON.stringify(payload)}\r\n\r\n`)) {
         await once(response, 'drain', { signal: controller.signal });
@@ -311,13 +372,14 @@ function createNativeRoute({
         }
       }
       response.end();
+      if (hostStreamRetries.size) hostStreamRetries.delete(retryFingerprint());
     } catch (error) {
       if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
       if (controller.signal.aborted) {
         result.cancelled = true;
         return result;
       }
-      if (compactOverride && !response.headersSent) {
+      if (compactOverride && !response.headersSent && forwardedChunks === 0) {
         liveActivity?.end();
         liveActivity = null;
         console.warn(`[agy-lab] 自定义 Compact 模型调用失败，正在回退到原模型：${modelFailureMessage(error, connection.apiKey)}`);
@@ -337,13 +399,15 @@ function createNativeRoute({
       }
       result.failed = true;
       const message = `${isReview ? 'Auto 审查模型' : '外部模型'} ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
-      // A non-retryable status keeps the language server from repeating a billed request.
       if (!response.headersSent) writeError(response, 400, message);
       else {
-        // Gemini REST reads an SSE data error; resetting the socket makes the CLI resend the POST.
+        // HTTP 200 is already committed. Send a bounded retry hint, never reset the socket.
+        const retryable = !isReview && !terminalForwarded && error?.transientStreamFailure === true && allowHostStreamRetry(retryFingerprint());
+        const status = retryable ? 503 : 400;
+        const grpcStatus = retryable ? 'UNAVAILABLE' : 'FAILED_PRECONDITION';
         // Cloud Code reads its JSON error block outside the SSE data field.
         const prefix = geminiRest ? 'data: ' : '';
-        response.end(prefix + errorBody(400, message) + '\r\n\r\n');
+        response.end(prefix + errorBody(status, message, grpcStatus) + '\r\n\r\n');
       }
     } finally {
       liveActivity?.end();

@@ -728,3 +728,39 @@ test('restores in native JSON format for a Windows-style slot', async t => {
   await accounts.switchTo('saved@example.test');
   assert.equal(slot.value, JSON.stringify(profile));
 });
+
+
+test('lists and switches a native login with email in its ID token', async t => {
+  const { accounts, slot, stored } = fixture(t);
+  const first = payload('first@example.test', 'fixture-first');
+  first.id_token = `header.${Buffer.from(JSON.stringify({ email: first.id_token_email })).toString('base64url')}.signature`;
+  delete first.id_token_email;
+  const original = encoded(first);
+  slot.value = original;
+  assert.deepEqual((await accounts.list()).accounts, [{ email: 'first@example.test', current: true }]);
+  assert.equal(stored().accounts[0].value, original);
+  await accounts.prepareAdd();
+  slot.value = value('second@example.test', 'fixture-second');
+  await accounts.list();
+  const switched = await accounts.switchTo('first@example.test');
+  assert.equal(switched.accounts.find(row => row.current).email, 'first@example.test');
+  assert.equal(slot.value, original);
+});
+
+test('passes the ID-token email to renewal without modifying the stored login before it succeeds', async t => {
+  const first = payload('first@example.test', 'fixture-first');
+  first.token.expiry = '2000-01-01T00:00:00Z';
+  first.id_token = `header.${Buffer.from(JSON.stringify({ email: first.id_token_email })).toString('base64url')}.signature`;
+  delete first.id_token_email;
+  const original = encoded(first);
+  const { accounts, slot, seedStore, stored } = fixture(t, { refresh: async (_token, { savedProfile }) => {
+    assert.equal(savedProfile.id_token_email, 'first@example.test');
+    assert.equal(stored().accounts[0].value, original);
+    return { ...savedProfile, token: { ...savedProfile.token, expiry: '2030-01-01T00:00:00Z' } };
+  } });
+  seedStore({ accounts: [{ email: 'first@example.test', value: original }] });
+  slot.value = value('second@example.test', 'fixture-second');
+  const switched = await accounts.switchTo('first@example.test');
+  assert.equal(switched.accounts.find(row => row.current).email, 'first@example.test');
+  assert.equal(JSON.parse(slot.payloadOf(slot.value)).id_token_email, 'first@example.test');
+});

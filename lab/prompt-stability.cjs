@@ -1,9 +1,8 @@
 'use strict';
 
 // Stabilizes cacheable system/tool prefixes without retaining conversation contents.
-// A connection catalogue seeds new sessions; live sessions only learn their own tools.
-// Plan-mode switches stay pinned at the turn they happened; outside plan mode, small
-// instruction edits apply after the history with cost-aware adoption.
+// A connection catalogue seeds new API sessions; live sessions only learn their own tools.
+// Instruction and availability changes stay pinned to verified history checkpoints.
 const fs = require('node:fs');
 const { isDeepStrictEqual } = require('node:util');
 const { prepareInstructions } = require('./prompt-history.cjs');
@@ -39,6 +38,17 @@ function updateTools(catalog, declarations, now, persistSeen = false) {
   return { entries, changed: changed || entries.length !== catalog.length };
 }
 
+function sessionKey(key) {
+  let parts;
+  try { parts = JSON.parse(key); } catch { return; }
+  if (!Array.isArray(parts) || parts.length !== 3 || !parts[1]) return;
+  // Only the old plan lane has an unambiguous successor. A false/missing lane mixed
+  // tool conversations with auxiliary calls; cold-start it rather than copying it to both.
+  if (parts[2] === true) parts[2] = 'plan';
+  if (!['plan', 'tools', 'plain'].includes(parts[2])) return;
+  return JSON.stringify(parts);
+}
+
 class PromptStability {
   constructor(file, withLock, { sessionsFile } = {}) {
     this.file = file;
@@ -55,7 +65,16 @@ class PromptStability {
   readSessions(now = Date.now()) {
     if (!this.sessionsFile || !fs.existsSync(this.sessionsFile)) return new Map();
     const entries = JSON.parse(fs.readFileSync(this.sessionsFile, 'utf8'));
-    return new Map(entries.filter(([, session]) => now - (session?.updatedAt || 0) <= SESSION_TTL_MS).slice(-MAX_SESSIONS));
+    const sessions = new Map();
+    for (const [oldKey, session] of entries) {
+      const key = sessionKey(oldKey);
+      if (!key || !session || now - (session.updatedAt || 0) > SESSION_TTL_MS) continue;
+      // Prefer an explicitly named lane if both it and a legacy alias were persisted.
+      if (key !== oldKey && sessions.has(key)) continue;
+      sessions.delete(key);
+      sessions.set(key, session);
+    }
+    return new Map([...sessions].slice(-MAX_SESSIONS));
   }
 
   // Returns the connection seed catalogue, in first-seen order.
@@ -85,7 +104,8 @@ class PromptStability {
     return session.sessionTools;
   }
 
-  // CLI processes share one lock for both catalogues and prompt-session metadata.
+  // CLI processes share one lock for both catalogues and prompt-session metadata,
+  // including session-only subscription state that never writes a tool catalogue.
   apply(connectionId, request, options = {}) {
     const apply = () => {
       this.sessionsChanged = false;
@@ -102,13 +122,13 @@ class PromptStability {
   }
 
   applyRequest(connectionId, request, {
-    describeUnavailable = false, keepToolsWhenEmpty = true, planOnly = false, sessionId = request.sessionId,
-    normalizeToolJson = planOnly, isolateTools = planOnly,
+    describeUnavailable = false, keepToolsWhenEmpty = true, sessionOnly = false, sessionId = request.sessionId,
+    normalizeToolJson = sessionOnly, isolateTools = sessionOnly,
   } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
     const planTools = offered.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
-    if (planOnly && !(sessionId && planTools)) return { request };
+    if (sessionOnly && !sessionId) return { request };
     const calling = request.toolConfig?.functionCallingConfig;
     let allowedTools = offered.map(tool => tool.name);
     let toolConfig = request.toolConfig;
@@ -121,17 +141,17 @@ class PromptStability {
       toolConfig = { ...toolConfig, functionCallingConfig: rest };
     }
     if (describeUnavailable && calling?.mode === 'NONE') allowedTools = [];
-    // Auxiliary generations can share an executor's session ID and omit both mode tools.
-    const session = this.sessionFor(connectionId, sessionId, planTools);
-    const useTools = offered.length > 0 || keepToolsWhenEmpty;
-    const tools = useTools ? this.sessionToolsFor(connectionId, session, offered, Date.now(), isolateTools) : [];
+    // Host session IDs may be shared by plan workflows, tool conversations and
+    // tool-less auxiliary generations. Neither instructions nor tool snapshots cross lanes.
+    const lane = planTools ? 'plan' : offered.length ? 'tools' : 'plain';
+    const session = this.sessionFor(connectionId, sessionId, lane);
+    // A tool-less request never acquires declarations from the connection catalogue.
+    // keepToolsWhenEmpty only preserves the explicit empty allowed-tools constraint.
+    const tools = offered.length
+      ? this.sessionToolsFor(connectionId, session, offered, Date.now(), isolateTools) : [];
     const allowed = new Set(allowedTools);
-    const unavailable = describeUnavailable && useTools && tools.length
-      ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
-    const stable = prepareInstructions(session, request, {
-      planTools, unavailable, normalizeToolJson,
-      retainToolNote: describeUnavailable && !useTools,
-    });
+    const unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
+    const stable = prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson });
     if (session) {
       session.updatedAt = Date.now();
       this.sessionsChanged = true;
@@ -141,18 +161,18 @@ class PromptStability {
         ...request, systemInstruction: stable.systemInstruction, toolConfig,
         tools: tools.length ? [{ functionDeclarations: structuredClone(tools) }] : undefined,
       },
-      allowedTools: useTools ? allowedTools : undefined,
-      systemUpdate: stable.update,
+      allowedTools: offered.length || keepToolsWhenEmpty ? allowedTools : undefined,
       historyUpdates: stable.historyUpdates,
-      offered: describeUnavailable && useTools && (planTools || unavailable.length) ? allowed : undefined,
-      preserveTools: Boolean(useTools && tools.length),
+      offered: describeUnavailable && (planTools || unavailable.length) ? allowed : undefined,
+      preserveTools: Boolean(tools.length),
     };
   }
 
-  sessionFor(connectionId, sessionId, planTools = false) {
+  sessionFor(connectionId, sessionId, lane) {
     if (!sessionId) return;
-    const key = JSON.stringify([connectionId, sessionId, planTools]);
-    const session = this.sessions.get(key) || {};
+    const key = JSON.stringify([connectionId, sessionId, lane]);
+    const previous = this.sessions.get(key);
+    const session = previous && Date.now() - (previous.updatedAt || 0) <= SESSION_TTL_MS ? previous : {};
     this.sessions.delete(key);
     this.sessions.set(key, session);
     if (this.sessions.size > MAX_SESSIONS) this.sessions.delete(this.sessions.keys().next().value);

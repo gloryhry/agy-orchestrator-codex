@@ -55,11 +55,13 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
       assert.equal(port, 10001);
       assert.ok(csrf);
       const { root } = observations(csrf);
-      const file = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
+      const flag = path.join(root, '.agy-lab', 'agy-lab-001-unified-session');
+      const unified = fs.existsSync(flag);
+      const file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
       const candidate = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.ok(Date.parse(candidate.token.expiry) < Date.now());
       probes.push(candidate.token.refresh_token);
-      if (respond) return respond({ root, candidate, save: next => fs.writeFileSync(file, JSON.stringify(next)) });
+      if (respond) return respond({ root, candidate, file, flag, unified, save: next => fs.writeFileSync(file, JSON.stringify(next)) });
       assert.equal(candidate.id_token_email, 'old@example.test');
       candidate.token.refresh_token = 'fixture-rotated';
       candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
@@ -73,7 +75,7 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
         assert.equal(url, 'https://oauth2.googleapis.com/tokeninfo');
         assert.equal(options.headers.authorization, 'Bearer fixture-access');
         return Response.json({ email: outcome === 'different-email' ? 'another@example.test' : email,
-          email_verified: true, scope: AICODE_SCOPE, expires_in: 3600 });
+          email_verified: true, sub: 'fixture-sub', scope: AICODE_SCOPE, expires_in: 3600 });
       },
     }),
   });
@@ -318,4 +320,47 @@ test('keeps a successful renewal when its private directory cannot be removed ye
   const renewed = await refresh('fixture-old', { savedProfile: profile('old', Date.now() - 60000), onRotation() {} });
   assert.equal(renewed.token.refresh_token, 'fixture-rotated');
   assert.doesNotMatch(warnings.mock.calls[0].arguments.join(' '), /private/);
+});
+
+
+test('native renewal identifies profiles whose email is present only in the ID token', async t => {
+  for (const fresh of [true, false]) {
+    await t.test(fresh ? 'renewed access' : 'verified native session', async t => {
+      const savedProfile = profile('old', Date.now() - 60000);
+      savedProfile.id_token = `header.${Buffer.from(JSON.stringify({
+        email: savedProfile.id_token_email, sub: 'fixture-sub', iss: 'accounts.google.com',
+      })).toString('base64url')}.signature`;
+      delete savedProfile.id_token_email;
+      const { refresh } = setup(t, {
+        respond({ candidate, save }) {
+          assert.equal(candidate.id_token_email, undefined);
+          if (fresh) {
+            candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
+            save(candidate);
+          }
+          return { authResult: { hasValidAuth: true } };
+        },
+        requestUserStatus: async () => ({ userStatus: { email: 'old@example.test' } }),
+      });
+      const renewed = await refresh('fixture-old', { savedProfile });
+      if (fresh) assert.equal(renewed.id_token_email, 'old@example.test');
+      else assert.equal(renewed.kind, 'verified-native-session');
+    });
+  }
+});
+
+test('native renewal stages a unified account in the unified file with its session flag', async t => {
+  const savedProfile = { ...profile('old', Date.now() - 60000), unified: true };
+  const { refresh } = setup(t, { respond({ root, candidate, file, flag, unified, save }) {
+    assert.equal(unified, true);
+    assert.equal(path.basename(file), 'jetski-standalone-oauth-token-unified');
+    assert.equal(fs.existsSync(path.join(root, '.agy-lab', 'jetski-standalone-oauth-token')), false);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(flag).mode & 0o777, 0o600);
+    candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
+    save(candidate);
+    return { authResult: { hasValidAuth: true } };
+  } });
+  const renewed = await refresh('fixture-old', { savedProfile });
+  assert.equal(renewed.unified, true);
+  assert.equal(renewed.id_token_email, 'old@example.test');
 });

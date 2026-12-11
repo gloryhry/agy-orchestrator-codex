@@ -153,12 +153,19 @@ function confirmedLogin(auth) {
 }
 
 const hasFreshAccess = profile => Boolean(profile?.token?.access_token) && Date.parse(profile.token.expiry) > Date.now();
+function profileEmail(profile) {
+  if (typeof profile?.id_token_email === 'string' && profile.id_token_email) return profile.id_token_email;
+  try {
+    const payload = JSON.parse(Buffer.from(profile.id_token.split('.')[1], 'base64url').toString('utf8'));
+    return typeof payload.email === 'string' && payload.email ? payload.email : undefined;
+  } catch { return undefined; }
+}
 
 function verifiedNativeSession(savedProfile, stagedProfile, email) {
   if (!stagedProfile?.token?.refresh_token || typeof email !== 'string' || !email.trim()) {
     throw accountError('Antigravity 已确认登录，但未能返回可核对的账号资料。请稍后重试。');
   }
-  if (email.trim().toLowerCase() !== savedProfile.id_token_email.toLowerCase()) {
+  if (email.trim().toLowerCase() !== profileEmail(savedProfile)?.toLowerCase()) {
     throw accountError('Antigravity 返回的 Google 邮箱与已保存的账号不一致，未切换。');
   }
   const { writer_id: _writerId, ...profile } = savedProfile;
@@ -200,9 +207,11 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
     let userEmail;
     let userLookupFailed = false;
     let identityMatches = false;
+    const expectedEmail = profileEmail(savedProfile);
     try {
       const csrf = randomUUID();
-      const file = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
+      const unified = savedProfile?.unified === true;
+      const file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
       const storageMessage = legacyFileMode ? LEGACY_FILE_STORAGE_READY : FILE_STORAGE_READY;
       const child = spawn(executable, [
         ...args, '--gemini_dir', path.join(root, 'gemini'), '--exit_on_stdin_close',
@@ -213,6 +222,10 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       let staged = false;
       try {
         const port = await waitForIsolatedServer(child, signal, storageMessage);
+        if (unified) {
+          await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+          await fs.writeFile(path.join(root, '.agy-lab', 'agy-lab-001-unified-session'), '', { mode: 0o600 });
+        }
         await stageCandidate(file, refreshToken, savedProfile);
         staged = true;
         status = await requestStatus(port, csrf, signal);
@@ -232,7 +245,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
         await stopWorker(child, closed);
         if (staged) {
           renewed = await readCandidate(file);
-          identityMatches = renewed?.id_token_email?.toLowerCase() === savedProfile.id_token_email.toLowerCase();
+          identityMatches = Boolean(expectedEmail && profileEmail(renewed)?.toLowerCase() === expectedEmail.toLowerCase());
           const rotated = renewed?.token?.refresh_token;
           if (identityMatches && rotated && rotated !== refreshToken) await onRotation?.(rotated);
         }
@@ -256,7 +269,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       return verifiedNativeSession(savedProfile, renewed, userEmail);
     }
     try {
-      const { writer_id: _writerId, ...profile } = await verifyProfile(renewed, savedProfile.id_token_email, { signal });
+      const { writer_id: _writerId, ...profile } = await verifyProfile(renewed, expectedEmail, { signal });
       return profile;
     } catch (error) {
       if (signal.aborted) throw timedOut();

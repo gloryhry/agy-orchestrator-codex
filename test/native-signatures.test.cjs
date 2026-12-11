@@ -175,3 +175,83 @@ for (const mode of ['google', 'local']) {
     assert.deepEqual(after, before);
   });
 }
+
+test('restores secondary parallel call signatures even when the host omits their thoughtSignature', async context => {
+  const file = signatureFile(context);
+  const parallelBatch = () => {
+    const first = toolCall(1, 'call_p1');
+    const secondCall = { type: 'function_call', id: 'fc_p2', name: 'fixture_tool', call_id: 'call_p2', arguments: '{"index":2}' };
+    const thirdCall = { type: 'function_call', id: 'fc_p3', name: 'fixture_tool', call_id: 'call_p3', arguments: '{"index":3}' };
+    return [
+      first,
+      {
+        functionCall: { id: 'call_p2', name: 'fixture_tool', args: { index: 2 } },
+        thoughtSignature: Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call: secondCall, prefix: [] })).toString('base64'),
+      },
+      {
+        functionCall: { id: 'call_p3', name: 'fixture_tool', args: { index: 3 } },
+        thoughtSignature: Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({
+          call: thirdCall, prefix: [{ type: 'reasoning', encrypted_content: 'fixture-reasoning-3' }],
+        })).toString('base64'),
+      },
+    ];
+  };
+
+  for (const [label, open] of [
+    ['desktop', () => new SignatureStore(file)],
+    ['google-cli', () => new SignatureStore(file + '.cli', { cliStore: new CliSignatures(file + '.cli', withCliLock) })],
+    ['local-cli', () => new SignatureStore(undefined, { cliDirectory: file + '.local' })],
+  ]) {
+    const local = label === 'local-cli';
+    const signatureScope = local ? { ...scope, sessionId: undefined, cliReferences: true } : scope;
+    const store = open();
+    const parts = parallelBatch();
+    const tracker = await store.track(signatureScope, [user]);
+    await tracker.conceal(parts);
+
+    // Host mirrors Gemini's parallel convention: only the first call keeps the placeholder signature.
+    const hostParts = structuredClone(parts);
+    delete hostParts[1].thoughtSignature;
+    delete hostParts[2].thoughtSignature;
+    // Also verify recovery when the host replaces call IDs while keeping call/result pairing intact.
+    const rewrittenParts = structuredClone(hostParts);
+    rewrittenParts.forEach((part, index) => { part.functionCall.id = `host_${index + 1}`; });
+
+    const mixedParts = structuredClone(parts);
+    delete mixedParts[2].thoughtSignature;
+    for (const batch of local ? [hostParts, mixedParts] : [hostParts, rewrittenParts]) {
+      const history = [
+        user,
+        { role: 'model', parts: batch },
+        { role: 'model', parts: [
+          { functionResponse: { id: batch[2].functionCall.id, name: 'fixture_tool', response: { ok: 3 } } },
+          { functionResponse: { id: batch[0].functionCall.id, name: 'fixture_tool', response: { ok: 1 } } },
+          { functionResponse: { id: batch[1].functionCall.id, name: 'fixture_tool', response: { ok: 2 } } },
+        ] },
+      ];
+      const resumed = open();
+      await resumed.track(signatureScope, history);
+      const input = requestFor(connection, { contents: history }).input;
+      assert.deepEqual(input.filter(item => item.type === 'function_call').map(item => item.call_id),
+        ['call_p1', 'call_p2', 'call_p3'], `${label}: restores all parallel call IDs`);
+      assert.deepEqual(input.filter(item => item.type === 'function_call_output').map(item => item.call_id),
+        ['call_p3', 'call_p1', 'call_p2'], `${label}: pairs out-of-order results to original call IDs`);
+      assert.deepEqual(input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content),
+        ['fixture-reasoning-1', 'fixture-reasoning-3'], `${label}: restores encrypted reasoning`);
+    }
+
+    // Native calls without signatures from another model in the same session are left untouched.
+    const nativeOnly = [user, { role: 'model', parts: [{ functionCall: { id: 'native_1', name: 'other_tool', args: {} } }] }];
+    await open().track(signatureScope, nativeOnly);
+    assert.equal(nativeOnly[1].parts[0].thoughtSignature, undefined);
+
+    if (local) {
+      // An invalid CLI reference must not fall through to an otherwise matching scoped signature.
+      const scopedPart = toolCall(42, 'call_scoped');
+      await (await store.track(scope, [user])).conceal([scopedPart]);
+      const invalid = { functionCall: scopedPart.functionCall, thoughtSignature: parts[0].thoughtSignature };
+      await store.track({ ...scope, cliReferences: true }, [user, { role: 'model', parts: [invalid] }]);
+      assert.equal(invalid.thoughtSignature, undefined);
+    }
+  }
+});

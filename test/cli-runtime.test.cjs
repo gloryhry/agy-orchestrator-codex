@@ -151,7 +151,7 @@ for (const mode of ['local', 'google']) {
   });
 }
 
-test('local sessions route independently and adopt lasting instruction changes', async t => {
+test('local sessions route independently and keep instruction updates checkpointed', async t => {
   const state = stateDirectory(t);
   const calls = [];
   const provider = await serve(async (req, res) => {
@@ -167,49 +167,54 @@ test('local sessions route independently and adopt lasting instruction changes',
   t.after(() => runtime.close());
   const firstId = '11111111-1111-4111-8111-111111111111';
   const secondId = '22222222-2222-4222-8222-222222222222';
-  async function send(id, rule, systemInstruction = sessionInstruction(state, id, rule), currentRuntime = runtime) {
+  const defaultContents = [{ role: 'user', parts: [{ text: 'same input' }] }];
+  async function send(id, rule, {
+    systemInstruction = sessionInstruction(state, id, rule),
+    contents = defaultContents,
+    currentRuntime = runtime,
+  } = {}) {
     const endpoint = `http://127.0.0.1:${currentRuntime.port}/v1beta/models/agy-ext-12345678abcd:streamGenerateContent`;
     const response = await fetch(endpoint, {
       method: 'POST', headers: { 'x-goog-api-key': currentRuntime.key },
       body: JSON.stringify({
         sessionId: 'caller-supplied-session-id', systemInstruction,
-        contents: [{ role: 'user', parts: [{ text: 'same input' }] }],
+        contents,
         tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT' } }] }],
       }),
     });
     assert.equal(response.status, 200);
     await response.text();
   }
+  const turn2 = [...defaultContents, { role: 'model', parts: [{ text: 'ok' }] }, { role: 'user', parts: [{ text: 'next 1' }] }];
+  const turn3 = [...turn2, { role: 'model', parts: [{ text: 'ok' }] }, { role: 'user', parts: [{ text: 'next 2' }] }];
   await send(firstId, 'old');
   await send(secondId, 'other');
-  await send(firstId, 'new');
+  await send(firstId, 'new', { contents: turn2 });
   await send(secondId, 'other');
-  await send(firstId, 'new');
-  await send(firstId, 'new');
+  await send(firstId, 'new', { contents: turn3 });
   const firstRoute = calls[0].headers['x-session-id'];
   const secondRoute = calls[1].headers['x-session-id'];
   assert.ok(firstRoute);
   assert.ok(secondRoute);
   assert.notEqual(firstRoute, secondRoute);
   assert.deepEqual(calls.map(call => call.headers['x-session-id']), [
-    firstRoute, secondRoute, firstRoute, secondRoute, firstRoute, firstRoute,
+    firstRoute, secondRoute, firstRoute, secondRoute, firstRoute,
   ]);
   assert.match(calls[2].body.messages[0].content, /Active rule: old/);
   assert.match(calls[2].body.messages.at(-1).content, /Active rule: new/);
   assert.match(calls[3].body.messages[0].content, /Active rule: other/);
-  for (const call of calls.slice(4)) {
-    assert.match(call.body.messages[0].content, /Active rule: new/);
-    assert.doesNotMatch(call.body.messages.at(-1).content, /System instructions update/);
-  }
+  assert.match(calls[4].body.messages[0].content, /Active rule: old/);
+  assert.deepEqual(calls[4].body.messages.slice(0, calls[2].body.messages.length), calls[2].body.messages);
+  assert.doesNotMatch(calls[4].body.messages.at(-1).content, /System instructions update/);
   const untrusted = sessionInstruction(state, firstId, 'old');
   untrusted.parts[0].text = untrusted.parts[0].text.replace('Artifact Directory Path:', 'Unknown Path:');
-  await send(firstId, 'old', untrusted);
+  await send(firstId, 'old', { systemInstruction: untrusted });
   assert.equal(calls.at(-1).headers['x-session-id'], undefined);
   const secondRuntime = await separateRuntime(t, state, connection);
   const previousCalls = calls.length;
   await Promise.all([
-    send(firstId, 'new'),
-    send(secondId, 'other', sessionInstruction(state, secondId, 'other'), secondRuntime),
+    send(firstId, 'new', { contents: turn3 }),
+    send(secondId, 'other', { systemInstruction: sessionInstruction(state, secondId, 'other'), currentRuntime: secondRuntime }),
   ]);
   assert.deepEqual(calls.slice(previousCalls).map(call => call.headers['x-session-id']).sort(),
     [firstRoute, secondRoute].sort());

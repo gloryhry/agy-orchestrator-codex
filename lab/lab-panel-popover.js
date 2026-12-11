@@ -16,6 +16,7 @@
   const RING_RADIUS = 13;
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
   const MARKER_ATTR = 'data-agy-lab-quota-popover';
+  const SCROLL_LIST_CLASS_RE = /(?:^|\s)(?:overflow-y-(?:auto|scroll)|custom-scrollbar)(?:\s|$)/;
 
   const quotaState = ui.createQuotaSnapshotState(() => { if (open) getPanels().forEach(renderIntoPanel); });
   let open = false;
@@ -23,11 +24,31 @@
   let fetching = false;
   let retryAfterFetch = false;
 
+  function collectNativeText(node, skip) {
+    if (!node || node === skip) return '';
+    if (node.childNodes && node.childNodes.length > 0) {
+      let text = '';
+      for (const child of node.childNodes) {
+        if (child === skip) continue;
+        text += child.nodeType === 3 ? (child.nodeValue || '') : ` ${collectNativeText(child, skip)}`;
+      }
+      return text;
+    }
+    if (node.children && node.children.length > 0) {
+      let text = typeof node._text === 'string' ? node._text : '';
+      for (const child of node.children) {
+        if (child !== skip) text += ` ${collectNativeText(child, skip)}`;
+      }
+      return text;
+    }
+    return node.textContent || '';
+  }
+
   function detectChinese(panel, existing) {
     const activeLang = typeof globalThis.__agyLocalization?.language === 'string'
       ? globalThis.__agyLocalization.language : '';
     if (activeLang) return /^zh\b/i.test(activeLang);
-    const sample = Array.from(panel.children, child => child === existing ? '' : child.textContent).join(' ');
+    const sample = collectNativeText(panel, existing);
     if (/[\u4e00-\u9fff]/.test(sample)) return true;
     if (/Weekly limit|5-hour limit/i.test(sample)) return false;
     if (globalThis.__agyLocalePack && typeof globalThis.__agyLocalePack === 'object') {
@@ -113,6 +134,37 @@
     return active?.fiveHour || active?.weekly ? active : null;
   }
 
+  function findQuotaListContainer(panel, existing) {
+    const candidates = [];
+    for (const child of panel.children) {
+      if (child === existing) continue;
+      const testId = child.getAttribute?.('data-testid');
+      if (testId === 'model-quota-plan-footer' || testId === 'model-quota-refreshing') continue;
+      const cls = typeof child.className === 'string' ? child.className : '';
+      if (SCROLL_LIST_CLASS_RE.test(cls)) return child;
+      candidates.push(child);
+    }
+    if (typeof window.getComputedStyle === 'function') {
+      for (const child of candidates) {
+        const overflowY = window.getComputedStyle(child)?.overflowY;
+        if (overflowY === 'auto' || overflowY === 'scroll') return child;
+      }
+    }
+    return null;
+  }
+
+  function placeHost(host, targetParent, beforeNode) {
+    if (beforeNode && beforeNode.parentElement === targetParent) {
+      if (host.parentElement !== targetParent || host.nextSibling !== beforeNode) {
+        targetParent.insertBefore(host, beforeNode);
+      }
+      return;
+    }
+    if (host.parentElement !== targetParent || targetParent.lastElementChild !== host) {
+      targetParent.appendChild(host);
+    }
+  }
+
   function renderIntoPanel(panel) {
     const existing = panel.querySelector(`[${MARKER_ATTR}]`);
     const acct = activeLiveChatgpt();
@@ -120,6 +172,12 @@
       existing?.remove();
       return;
     }
+    const listContainer = findQuotaListContainer(panel, existing);
+    const targetParent = listContainer || panel;
+    const footer = listContainer ? null : panel.querySelector('[data-testid="model-quota-plan-footer"]');
+    const beforeNode = footer?.previousElementSibling || footer || null;
+    const desiredClass = listContainer ? 'flex flex-col gap-px' : 'flex flex-col gap-px mt-1';
+
     const isZh = detectChinese(panel, existing);
     const weeklyReset = Number.isFinite(acct.weekly?.remainingFraction) ? formatResetLine(acct.weekly.resetsAt, isZh) : '';
     const fiveReset = Number.isFinite(acct.fiveHour?.remainingFraction) ? formatResetLine(acct.fiveHour.resetsAt, isZh) : '';
@@ -132,7 +190,11 @@
       acct.fiveHour?.remainingFraction ?? null,
       fiveReset,
     ]);
-    if (existing && existing.dataset.sig === sig && existing.parentElement === panel) return;
+    if (existing && existing.dataset.sig === sig) {
+      if (existing.className !== desiredClass) existing.className = desiredClass;
+      placeHost(existing, targetParent, beforeNode);
+      return;
+    }
 
     const rows = [];
     if (Number.isFinite(acct.weekly?.remainingFraction)) {
@@ -142,7 +204,9 @@
       rows.push(buildBucketRow(isZh ? '5 小时限额' : '5-hour limit', acct.fiveHour, fiveReset));
     }
     const heading = isZh ? 'ChatGPT 订阅' : 'ChatGPT Subscription';
-    const host = existing || el('div', { className: 'flex flex-col mt-1' });
+    const host = existing || el('div', { className: desiredClass, role: 'group' });
+    host.className = desiredClass;
+    host.setAttribute('role', 'group');
     host.setAttribute(MARKER_ATTR, 'true');
     host.dataset.testid = 'agy-lab-popover-chatgpt-quota';
     host.dataset.sig = sig;
@@ -153,14 +217,7 @@
       }, heading),
       ...rows,
     );
-
-    const footer = panel.querySelector('[data-testid="model-quota-plan-footer"]');
-    const beforeNode = footer?.previousElementSibling || footer || null;
-    if (beforeNode && beforeNode.parentElement === panel) {
-      if (host.nextSibling !== beforeNode) panel.insertBefore(host, beforeNode);
-    } else if (host.parentElement !== panel || panel.lastElementChild !== host) {
-      panel.appendChild(host);
-    }
+    placeHost(host, targetParent, beforeNode);
   }
 
   const getPanels = () => document.querySelectorAll('[data-testid="model-quota-panel"]');

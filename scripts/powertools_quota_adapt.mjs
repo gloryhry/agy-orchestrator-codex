@@ -126,11 +126,43 @@ function patchHost(src, replaceOnce) {
   const broadcastCustomCss = `,
     'native-host.mjs labQuota subscribe',
   );
-  src = replaceOnce(src, '              const observeNow = Date.now();\n              const observed = quota.observe(',
+  src = replaceOnce(src, '              const observeNow = Date.now();\n              const observed = quota.observe(\n                request.groups,',
     `              const hostNow = Date.now();
               const ts = request.observedAt;
               const observeNow = labMode && Number.isFinite(ts) && ts > 0 && ts <= hostNow ? ts : hostNow;
-              const observed = quota.observe(`, 'preserve local Lab quota observation time');
+              let freshGroups = request.groups;
+              let skipLabObservation = false;
+              if (labMode) {
+                const scope = canRecord ? accountKey : '';
+                const snapshots = quota.snapshots(hostNow);
+                const history = quota.allBurnHistory(hostNow);
+                const lastTimeline = quota.timeline().at(-1);
+                const snapshot = scope ? snapshots[scope] : null;
+                skipLabObservation = Boolean(
+                  (scope && lastTimeline && lastTimeline.email !== scope && observeNow < lastTimeline.sinceMs) ||
+                  (snapshot && Number.isFinite(snapshot.observedAt) && observeNow < snapshot.observedAt)
+                );
+                if (Array.isArray(request.groups)) {
+                  const burnByBucket = history[scope || '__default__'] || {};
+                  let validBuckets = 0, freshBuckets = 0;
+                  freshGroups = request.groups.map(group => {
+                    if (!Array.isArray(group?.buckets)) return group;
+                    const buckets = group.buckets.filter(bucket => {
+                      if (typeof bucket?.bucketId !== 'string' || !bucket.bucketId) return true;
+                      validBuckets++;
+                      const burn = burnByBucket[bucket.bucketId];
+                      const latestAt = Math.max(Number(burn?.lastAt) || 0, Number(burn?.points?.at(-1)?.atMs) || 0);
+                      if (observeNow < latestAt) return false;
+                      freshBuckets++;
+                      return true;
+                    });
+                    return { ...group, buckets };
+                  });
+                  if (validBuckets && !freshBuckets) skipLabObservation = true;
+                }
+              }
+              const observed = skipLabObservation ? { estimates: [], skipped: true } : quota.observe(
+                freshGroups,`, 'preserve and order local Lab quota observations');
   src = replaceOnce(src, 'history: quota.allBurnHistory(observeNow),\n                snapshots: quota.snapshots(observeNow)',
     'history: quota.allBurnHistory(hostNow),\n                snapshots: quota.snapshots(hostNow)', 'report local quota freshness at current host time');
   return replaceOnce(
@@ -139,6 +171,22 @@ function patchHost(src, replaceOnce) {
     '    try { unsubscribeLabChatgptQuota?.(); } catch {}\n    await wslBridge?.close?.();',
     'native-host.mjs labQuota unsubscribe',
   );
+}
+
+function patchClient(src, replaceOnce) {
+  return replaceOnce(src, '    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;',
+    `    if (globalThis.__agyLabManaged) {
+      const mqEntry = store()?.getState?.()?.modelQuotaApi?.queries?.all;
+      if (mqEntry?.status !== 'fulfilled' || mqEntry.data?.readFailed === true ||
+          !Array.isArray(mqEntry.data?.groups) || !mqEntry.data.groups.length) {
+        throw new Error('Antigravity quota service is unavailable');
+      }
+      return { response: mqEntry.data, __labReduxCache: {
+        status: mqEntry.status, requestId: mqEntry.requestId,
+        startedTimeStamp: mqEntry.startedTimeStamp, fulfilledTimeStamp: mqEntry.fulfilledTimeStamp
+      } };
+    }
+    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;`, 'tag Redux quota fallback with its original query metadata');
 }
 
 function patchNativeQuotaSync(src, replaceOnce) {
@@ -156,30 +204,38 @@ function patchNativeQuotaSync(src, replaceOnce) {
     const initialQuotaFetchEmails = new Set();
     let lastObservedCapEmail = '';
     let accountChangedAtMs = 0;
+    function observeCapAccount(cap) {
+      const email = quotaEmail(cap?.email);
+      const changed = Boolean(lastObservedCapEmail && email !== lastObservedCapEmail);
+      if (changed) accountChangedAtMs = Date.now();
+      if (email) lastObservedCapEmail = email;
+      return { email, changed };
+    }
+    function validateNativeReduxQuota(entry, cap, { requireNewKey = false } = {}) {
+      const { email, changed } = observeCapAccount(cap);
+      if (!email || changed || entry?.status !== 'fulfilled') return null;
+      const started = entry.startedTimeStamp;
+      const ts = entry.fulfilledTimeStamp;
+      const key = JSON.stringify([entry.requestId, started, ts]);
+      if (requireNewKey && key === lastNativeQuotaKey) return null;
+      // The query key has no account scope; at the transition boundary ownership is uncertain.
+      if (!Number.isFinite(started) || started <= accountChangedAtMs || !Number.isFinite(ts) || ts < started) return null;
+      const rawData = entry.data;
+      if (rawData?.readFailed === true || !Array.isArray(rawData?.groups) || !rawData.groups.length) return null;
+      const active = currentQuota();
+      if (active?.email === email && ts <= active.fetchedAt) return null;
+      const groups = serializeQuotaGroups(rawData.groups);
+      if (!groups.length) return null;
+      return { email, ts, key, rawData, active, groups };
+    }
     function syncNativeStoreQuota() {
       if (disposed || !globalThis.__agyLabManaged) return false;
       const entry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
       const cap = adapter.capabilities?.() || {};
-      const email = quotaEmail(cap.email);
-      const changed = Boolean(lastObservedCapEmail && email !== lastObservedCapEmail);
-      if (changed) accountChangedAtMs = Date.now();
-      if (email) lastObservedCapEmail = email;
-      if (!email || entry?.status !== 'fulfilled') return false;
-      const started = entry.startedTimeStamp;
-      const ts = entry.fulfilledTimeStamp;
-      const key = JSON.stringify([entry.requestId, started, ts]);
-      if (key === lastNativeQuotaKey) return false;
-      if (!changed && (!options.enabled || switchingInProgress)) return false;
+      const validated = validateNativeReduxQuota(entry, cap, { requireNewKey: true });
+      if (!validated || !options.enabled || switchingInProgress) return false;
+      const { email, ts, key, rawData, active, groups } = validated;
       lastNativeQuotaKey = key;
-      if (changed) return false;
-      // The query key has no account scope; at the transition boundary ownership is uncertain.
-      if (!Number.isFinite(started) || started <= accountChangedAtMs || !Number.isFinite(ts) || ts < started) return false;
-      const rawData = entry.data;
-      if (rawData?.readFailed === true || !Array.isArray(rawData?.groups) || !rawData.groups.length) return false;
-      const active = currentQuota();
-      if (active && ts <= active.fetchedAt) return false;
-      const groups = serializeQuotaGroups(rawData.groups);
-      if (!groups.length) return false;
       lastAccountAt = Math.max(lastAccountAt, ts);
       const snapshot = {
         response: rawData, fetchedAt: ts, email, multiAccount: Boolean(options.multiAccount),
@@ -204,6 +260,38 @@ function patchNativeQuotaSync(src, replaceOnce) {
       void refreshAccount(false).catch(() => null);
     }
     async function loadQuotaHistory() {`, 'adopt timestamped native Google quota without requesting it');
+  src = replaceOnce(src, '      const cap = adapter.capabilities?.() || {};\n      const email = quotaEmail(cap.email);\n      const multiAccount = Boolean(options.multiAccount);',
+    `      const cap = adapter.capabilities?.() || {};
+      if (globalThis.__agyLabManaged) observeCapAccount(cap);
+      const email = quotaEmail(cap.email);
+      const multiAccount = Boolean(options.multiAccount);`, 'track account transitions before quota refresh');
+  src = replaceOnce(src, `          const mqData = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all?.data;
+          if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
+            return { response: mqData };
+          }`, `          const mqEntry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
+          const mqData = mqEntry?.data;
+          if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
+            return { response: mqData, ...(globalThis.__agyLabManaged && { __labReduxCache: {
+              status: mqEntry.status, requestId: mqEntry.requestId,
+              startedTimeStamp: mqEntry.startedTimeStamp, fulfilledTimeStamp: mqEntry.fulfilledTimeStamp
+            } }) };
+          }`, 'tag direct Redux quota fallback');
+  src = replaceOnce(src, `          if (stale()) return staleResult;
+          const fetchedAt = Date.now();
+          const response = reply?.response || null;`, `          if (stale()) return staleResult;
+          let validated;
+          if (globalThis.__agyLabManaged && reply?.__labReduxCache) {
+            validated = validateNativeReduxQuota({ ...reply.__labReduxCache, data: reply.response }, adapter.capabilities?.() || cap);
+            if (!validated) return staleResult;
+            lastNativeQuotaKey = validated.key;
+          }
+          const fetchedAt = validated ? validated.ts : Date.now();
+          const response = reply?.response || null;`, 'validate cached Redux quota before refresh writes');
+  src = replaceOnce(src, `          lastAccountAt = fetchedAt;
+          lastAccountFailAt = 0;
+          const snapshot =`, `          lastAccountAt = validated ? Math.max(lastAccountAt, fetchedAt) : fetchedAt;
+          lastAccountFailAt = 0;
+          const snapshot =`, 'retain cached quota observation timestamp');
   src = replaceOnce(src, '      if (isForce && refreshQuota) refreshCodexQuota(true);\n      const nowMs = Date.now();',
     `      if (isForce && refreshQuota) refreshCodexQuota(true);
       if (typeof syncNativeStoreQuota === 'function') syncNativeStoreQuota();
@@ -659,6 +747,7 @@ export async function adaptChatgptQuota(libDir, { patchFile, replaceOnce }) {
   for (const [name, patch] of [
     ['settings.mjs', patchSettings],
     ['quota.mjs', patchQuotaTracker],
+    ['native-client.js', patchClient],
     ['native-host.mjs', patchHost],
     ['native-ui.js', patchUi],
     ['native-panels.js', patchPanels],

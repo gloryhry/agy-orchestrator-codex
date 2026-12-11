@@ -291,3 +291,64 @@ test('legacy persisted prompt histories retain verified updates and safely resta
   assert.deepEqual(rewound.historyUpdates, []);
   assert.match(rewound.systemInstruction.parts[0].text, /Prepare the proposal and await approval/);
 });
+
+test('non-plan subscription sessions stabilize prompt updates without plan instructions or cross-session tool leaks', async t => {
+  const send = outboundRequests(t, { id: 'subscription', model: 'gpt-6.2-sol', authType: 'siwc' });
+  const regularTools = [
+    { name: 'read_file', parameters: { type: 'OBJECT', properties: {} } },
+    { name: 'plugin_tool', parameters: { type: 'OBJECT', properties: {} } },
+  ];
+  const build = (rule, tools, contents, sessionId) => ({
+    sessionId,
+    contents,
+    systemInstruction: { parts: [{ text: [
+      'You are the coding agent.',
+      'Follow the project instructions.',
+      rule,
+      'Use tools to verify your work.',
+      'Describe the outcome clearly.',
+    ].join('\n\n') }] },
+    tools: [{ functionDeclarations: tools }],
+  });
+
+  const contents = [message('user', 'Inspect the repository.')];
+  const { payload: turn1 } = await send(build('Rule: original.', regularTools, contents, 'regular-session'));
+  assert.doesNotMatch(turn1.input[0].content, /plan mode/i);
+  assert.deepEqual(turn1.tools.map(tool => tool.name), ['read_file', 'plugin_tool']);
+
+  contents.push(...toolTurn('read_file', 1));
+  const { payload: turn2 } = await send(build('Rule: updated.', [regularTools[0]], contents, 'regular-session'));
+  assert.deepEqual(turn2.tools, turn1.tools);
+  assert.deepEqual(turn2.input.slice(0, turn1.input.length), turn1.input);
+  assert.match(turn2.input.at(-1).content, /Rule: updated\.[\s\S]*do not call them: plugin_tool/);
+
+  contents.push(...toolTurn('read_file', 2));
+  const { payload: turn3 } = await send(build('Rule: updated.', [regularTools[0]], contents, 'regular-session'));
+  assert.deepEqual(turn3.tools, turn2.tools);
+  assert.deepEqual(turn3.input.slice(0, turn2.input.length), turn2.input);
+
+  contents.push(...toolTurn('read_file', 3));
+  const rewritten = build('unused', [regularTools[0]], contents, 'regular-session');
+  const replacement = ['A different agent.', 'Use new instructions.', 'Rule: new.',
+    'Verify changes.', 'Report the result.'];
+  rewritten.systemInstruction.parts[0].text = replacement.join('\n\n');
+  const { payload: reset } = await send(rewritten);
+  assert.match(reset.input[0].content, /^A different agent\.[\s\S]*Report the result\./);
+  assert.match(reset.input[0].content, /do not call them: plugin_tool/);
+  assert.deepEqual(reset.tools, turn3.tools);
+  assert.doesNotMatch(JSON.stringify(reset.input.slice(1)), /do not call them: plugin_tool/);
+
+  contents.push(...toolTurn('read_file', 4));
+  rewritten.systemInstruction.parts[0].text = [...replacement.slice(0, 2), 'Rule: revised.', ...replacement.slice(3)].join('\n\n');
+  const { payload: afterReset } = await send(rewritten);
+  assert.deepEqual(afterReset.tools, reset.tools);
+  assert.deepEqual(afterReset.input.slice(0, reset.input.length), reset.input);
+  assert.match(afterReset.input.at(-1).content, /Rule: revised\./);
+
+  const { payload: other } = await send(build('Rule: updated.', [regularTools[0]], [message('user', 'Other task.')], 'other-session'));
+  assert.deepEqual(other.tools.map(tool => tool.name), ['read_file']);
+  assert.equal(other.input.length, 2);
+
+  const { payload: unscoped } = await send(build('Rule: updated.', [regularTools[0]], [message('user', 'One-off.')]));
+  assert.deepEqual(unscoped.tools.map(tool => tool.name), ['read_file']);
+});

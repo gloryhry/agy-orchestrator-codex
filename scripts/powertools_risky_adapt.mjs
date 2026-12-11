@@ -124,7 +124,7 @@ function patchEnhancementWorkspace(src, replace) {
   const verifyEnhancementWorkspace = async (client, target, resolveHostFn, contextId, requested) => {
     const roots = await resolveClientWorkspaceRoots(client, target, resolveHostFn, { nativeOnly: true, contextId });
     const active = (await Promise.all(roots.filter(value => typeof value === 'string').map(canonicalWorkspaceDir))).filter(Boolean);
-    if (!requested.length) return active[0] || '';
+    if (!requested.length) return '';
     const supplied = await Promise.all(requested.map(canonicalWorkspaceDir));
     const normalize = value => platform === 'win32' ? value.toLowerCase() : value;
     return active.find(root => supplied.every(value => value && normalize(value) === normalize(root))) || '';
@@ -134,21 +134,32 @@ function patchEnhancementWorkspace(src, replace) {
 
 function patchEnhancementHost(src, replace) {
   src = patchEnhancementWorkspace(src, replace);
+  src = replace(src, 'const allowContext = liveCur.betaPromptEnhance === true && liveCur.betaPromptEnhanceContext === true && request.includeContext !== false;',
+    'const allowContext = (!labMode || cur.betaPromptEnhanceContext === true) && liveCur.betaPromptEnhance === true && liveCur.betaPromptEnhanceContext === true && request.includeContext !== false;', 'retain initial workspace context consent');
+  src = replace(src, 'const allowHistory = allowContext && liveCur.betaPromptEnhanceHistory === true && request.includeHistory === true;',
+    'const allowHistory = allowContext && (!labMode || cur.betaPromptEnhanceHistory === true) && liveCur.betaPromptEnhanceHistory === true && request.includeHistory === true;', 'retain initial history consent');
   src = replace(src, '                  const forwardedTurns = allowHistory && Array.isArray(request.turns) ? request.turns : [];',
-    `                  const forwardedTurns = allowHistory && Array.isArray(request.turns) ? request.turns : [];
-                  const allowGlobalRules = liveCur.betaPromptEnhanceGlobalRules === true;
+    `                  const allowGlobalRules = (!labMode || cur.betaPromptEnhanceGlobalRules === true) && liveCur.betaPromptEnhanceGlobalRules === true;
                   const requestedPaths = [request.workspacePath, request.workspaceUri]
                     .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim());
-                  const verifiedWorkspacePath = labMode && canReadLocalWorkspace
+                  const verifiedWorkspacePath = labMode && canReadLocalWorkspace && requestedPaths.length
                     ? await verifyEnhancementWorkspace(client, client.targetInfo || target, resolveHost, event.params.executionContextId, requestedPaths)
                     : '';
+                  const hasWorkspaceContext = labMode ? Boolean(verifiedWorkspacePath) : allowContext;
+                  const effectiveHistory = labMode ? (allowHistory && hasWorkspaceContext) : allowHistory;
+                  const forwardedTurns = effectiveHistory && Array.isArray(request.turns) ? request.turns : [];
                   const verifyConsent = () => {
                     const latest = settings.get();
                     return latest.enabled === true && latest.betaPromptEnhance === true &&
-                      (!allowContext || latest.betaPromptEnhanceContext === true) &&
-                      (!allowHistory || latest.betaPromptEnhanceHistory === true) &&
+                      (!hasWorkspaceContext || latest.betaPromptEnhanceContext === true) &&
+                      (!effectiveHistory || latest.betaPromptEnhanceHistory === true) &&
                       (!allowGlobalRules || latest.betaPromptEnhanceGlobalRules === true);
                   };`, 'authorize prompt sources before collecting context');
+  src = replace(src, `                    includeContext: allowContext,
+                    includeWorkspaceContext: allowContext,
+                    includeHistory: allowHistory,`, `                    includeContext: hasWorkspaceContext,
+                    includeWorkspaceContext: hasWorkspaceContext,
+                    includeHistory: effectiveHistory,`, 'use only authorized prompt context');
   src = replace(src, `                    workspaceUri: canReadLocalWorkspace && typeof request.workspaceUri === 'string' ? request.workspaceUri : '',
                     workspacePath: canReadLocalWorkspace && typeof request.workspacePath === 'string' ? request.workspacePath : '',`,
     `                    workspaceUri: !labMode && canReadLocalWorkspace && typeof request.workspaceUri === 'string' ? request.workspaceUri : '',
@@ -166,6 +177,11 @@ function patchPromptEnhancer(src, replace) {
         if (globalThis.__agyLabPowertoolsPaths && !lstatSync(join(ruleDir, basename(relName))).isFile()) continue;`,
     'do not follow redirected Lab global rules');
   src = replace(src, '    execFileFn = execFile,\n    signal\n  } = {}) {', '    execFileFn = execFile,\n    verifyConsent,\n    signal\n  } = {}) {', 'accept host consent check');
+  src = replace(src, '    const contextBundle = await collectWorkspaceContext({',
+    `    if (verifyConsent && !verifyConsent()) {
+      return { ok: false, aborted: true, enhanced: '', code: 'disabled', error: 'Prompt enhancement settings changed' };
+    }
+    const contextBundle = await collectWorkspaceContext({`, 'check consent before collecting context');
   return replace(src, '    try {\n      const raw = await completeText({',
     `    if (verifyConsent && !verifyConsent()) {
       return { ok: false, aborted: true, enhanced: '', code: 'disabled', error: 'Prompt enhancement settings changed' };
