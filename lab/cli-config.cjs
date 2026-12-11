@@ -91,7 +91,7 @@ function parseConnection(value, index) {
     throw invalid('的 wireApi 只支持 chat 或 responses。');
   }
   if (value.cacheProfile !== undefined && !CACHE_PROFILES.includes(value.cacheProfile)) {
-    throw invalid('的 cacheProfile 只支持 auto、openai、anthropic、xai 或 off。');
+    throw invalid('的 cacheProfile 只支持 auto、key-only、openai、anthropic、xai 或 off。');
   }
   if (value.contextTokens !== undefined && !contextTokensOf(value.contextTokens)) {
     throw invalid('的 contextTokens 需为 8000 至 10000000 的整数。');

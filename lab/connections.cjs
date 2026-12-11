@@ -5,8 +5,9 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
+const { CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey } = require('./provider-wire.cjs');
 const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
-const { effortsFor, wireApiChoosable } = require('./reasoning.cjs');
+const { effortsFor, wireApiChoosable, isOfficialOpenAI } = require('./reasoning.cjs');
 const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
@@ -31,11 +32,12 @@ function write(rows) {
 }
 
 function publicRow(row) {
-  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly, reviewOnly, supportsImages } = row;
+  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, cacheProfile, orchestratorOnly, reviewOnly, supportsImages } = row;
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(wireApi ? { wireApi } : {}),
+    ...(cacheProfile && cacheProfile !== 'auto' && CACHE_PROFILES.includes(cacheProfile) ? { cacheProfile } : {}),
     ...(reviewOnly ? { reviewOnly: true } : orchestratorOnly ? { orchestratorOnly } : {}),
     ...(typeof supportsImages === 'boolean' ? { supportsImages } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
@@ -76,8 +78,15 @@ function setContextTokens(id, value) {
 function describeConnections() {
   return listConnections().map(row => {
     const speedOptions = speedsFor(row).map(({ id, field, label }) => ({ id, label, enabled: row[field] === true }));
+    const effectiveWire = row.authType === 'siwc' || row.wireApi === 'responses' || isOfficialOpenAI(row) ? 'responses' : 'chat';
     return {
-      ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
+      ...row,
+      efforts: effortsFor(row),
+      customEfforts: Boolean(row.effortOverride),
+      wireApiChoosable: wireApiChoosable(row),
+      cacheProfileChoosable: row.authType !== 'siwc',
+      effectiveCacheProfile: cacheProfileFor(row),
+      sendsPromptCacheKey: sendsPromptCacheKey(row, effectiveWire),
       ...(speedOptions.length && { speedOptions }),
     };
   });
@@ -108,6 +117,20 @@ function setWireApi(id, value) {
   if (!wireApiChoosable(row)) throw new Error('该连接的接口格式不可更改。');
   if (value === 'responses') row.wireApi = value;
   else delete row.wireApi;
+  write(rows);
+  return publicRow(row);
+}
+
+// Chooses the prompt-cache profile for an API connection; applies from the next request.
+// ChatGPT subscriptions manage their own cache routing and cannot be overridden.
+function setCacheProfile(id, value) {
+  if (!CACHE_PROFILES.includes(value)) throw new Error('缓存策略无效。');
+  const rows = records();
+  const row = rows.find(item => item.id === id);
+  if (!row) throw new Error('该连接已移除。');
+  if (row.authType === 'siwc') throw new Error('ChatGPT 订阅连接的缓存策略由系统管理，不可更改。');
+  if (value === 'auto') delete row.cacheProfile;
+  else row.cacheProfile = value;
   write(rows);
   return publicRow(row);
 }
@@ -275,6 +298,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
-  setReasoningEfforts, setWireApi, setPlacement, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
+  setReasoningEfforts, setWireApi, setCacheProfile, setPlacement, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels, createDiscoveryCoordinator,
 };

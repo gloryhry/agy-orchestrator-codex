@@ -7,6 +7,7 @@ const { disableAicodeRouting } = require('./orchestrator-roles.cjs');
 const { createExternalActivityTracker } = require('./external-activity.cjs');
 const { createCompactController } = require('./compact-config.cjs');
 const { createCompactTracker } = require('./compact-tracker.cjs');
+const { desktopInventory, latestDesktopInventory } = require('./desktop-inventories.cjs');
 
 const externalActivity = createExternalActivityTracker();
 globalThis.__agyLabExternalActivity = externalActivity;
@@ -14,6 +15,7 @@ globalThis.__agyLabExternalActivity = externalActivity;
 const compactTracker = createCompactTracker();
 
 let shared;
+let activeInventory;
 let skippedByConnection = new Map();
 
 function skippedModelLabels(connectionId) {
@@ -22,7 +24,7 @@ function skippedModelLabels(connectionId) {
 
 function inventoryPath() {
   const { app } = require('electron');
-  return path.join(app.getPath('userData'), 'cloud-request-inventory.json');
+  return latestDesktopInventory(app.getPath('userData'), activeInventory?.currentPath());
 }
 
 function autoReviewController() {
@@ -85,12 +87,28 @@ function nativeRoute() {
 
 // The proxy in front of `officialEndpoint`, started once per process.
 function sharedProxy(officialEndpoint) {
-  shared ??= startCloudProxy({
-    upstream: officialEndpoint, inventoryFile: inventoryPath(), external: nativeRoute(),
-  }).catch(error => {
-    shared = undefined;
-    throw error;
-  });
+  if (!shared) {
+    const { app } = require('electron');
+    const runInventory = desktopInventory(app.getPath('userData'));
+    activeInventory = runInventory;
+    app.once?.('will-quit', () => { runInventory.close(); });
+    shared = startCloudProxy({
+      upstream: officialEndpoint, inventoryFile: runInventory.file, external: nativeRoute(),
+    }).then(proxy => ({
+      ...proxy,
+      async close() {
+        try {
+          await proxy.close();
+        } finally {
+          runInventory.close();
+        }
+      },
+    })).catch(error => {
+      shared = undefined;
+      if (activeInventory === runInventory) activeInventory = undefined;
+      throw error;
+    });
+  }
   return shared;
 }
 

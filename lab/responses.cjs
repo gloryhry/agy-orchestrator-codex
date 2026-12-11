@@ -1,12 +1,12 @@
 'use strict';
 
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
-  cacheProfileFor } = require('./provider-wire.cjs');
+  cacheProfileFor, sendsPromptCacheKey, orderedToolJson } = require('./provider-wire.cjs');
 const { isOfficialOpenAI } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
-const { orderedJsonObject } = require('./canonical-json.cjs');
+const { wirePayloadDescriptor } = require('./cache-diagnostics.cjs');
 
 // Redundant wireApi fields in CLI configs must not turn the official endpoint into a gateway.
 function isCompatible(connection) {
@@ -117,12 +117,7 @@ function replayPrefix(input, content, prefix) {
   input.push(...prefix);
 }
 
-function subscriptionToolJson(value) {
-  // The host can rebuild structured tool objects in a different key order on a later turn.
-  return JSON.stringify(orderedJsonObject(value));
-}
-
-function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
+function inputFor(request, historyUpdates, updateRole, stringifyToolValue = orderedToolJson) {
   const signatures = callSignatures(request);
   const originalCallIds = new Map();
   const input = [];
@@ -215,7 +210,7 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   // Other providers may not accept developer messages after the history.
   const updateRole = openaiStyle ? 'developer' : 'user';
   const isSiwc = connection.authType === 'siwc';
-  const input = inputFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
+  const input = inputFor(request, cache.historyUpdates, updateRole, orderedToolJson);
   const tools = toolFields(request, cache.allowedTools, Boolean(cache.preserveTools) || isSiwc);
   // Fall back to single tool calls if the host omitted call IDs from this session's history.
   const singleToolCall = Boolean(tools.tools) && (Boolean(cache.singleToolCall) || hasStrippedToolIds(request));
@@ -229,11 +224,13 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (singleToolCall) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
-  // they return is still replayed with the corresponding tool call.
+  // Compatible gateways may reject OpenAI's optional reasoning include field or developer updates,
+  // while `prompt_cache_key` is sent by default on Responses unless the connection opts out (`off`).
   if (openaiStyle) {
     payload.include = ['reasoning.encrypted_content'];
-    if (cache.key && profile !== 'off') payload.prompt_cache_key = cache.key;
+  }
+  if (cache.key && sendsPromptCacheKey(connection, 'responses')) {
+    payload.prompt_cache_key = cache.key;
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {
@@ -262,7 +259,7 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
 
 // Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
 async function generateResponses({
-  connection, request, signal, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase, reasoningEffort, serviceTier, cache,
+  connection, request, signal, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onUsageDiagnostic, onPhase, reasoningEffort, serviceTier, cache,
   canRetryStream, streamRetries, streamRetryDelay,
 }) {
   const isSiwc = connection?.authType === 'siwc';
@@ -272,17 +269,21 @@ async function generateResponses({
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
-    ...clientHeaders(connection, generationSession(connection, cache?.session)),
+    ...clientHeaders(connection, generationSession(connection, cache?.session), { wireApi: 'responses' }),
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
+  const body = JSON.stringify(payload);
+  const wireDescriptor = wirePayloadDescriptor({ wireApi: 'responses', connection, payload, headers, body });
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
   return requestProviderStream(url, {
-    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
+    method: 'POST', headers, body, signal, redirect: 'error',
   }, {
-    apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders,
+    apiKey: connection.apiKey, formatError, avoidReplay: isSiwc,
+    onPost: onPost ? () => onPost(wireDescriptor) : undefined,
+    onTransportFailure, onResponseHeaders,
     onChunk, canRetryStream, streamRetries, streamRetryDelay,
   }, (response, emitChunk) => readResponses(response, emitChunk, {
-    openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
+    openai, formatError, apiKey: connection.apiKey, signal, onUsage, onUsageDiagnostic, onPhase, fallbackModel: connection.model,
   }));
 }
 

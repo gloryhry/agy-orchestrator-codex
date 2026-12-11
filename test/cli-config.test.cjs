@@ -198,7 +198,7 @@ test('the CLI shows only reasoning levels its model picker folds into one family
 test('parses CLI gateway profiles and ignores redundant official OpenAI wireApi', () => {
   const { parseRows } = require('../lab/cli-config.cjs');
   const base = { id: 'gateway', model: 'fixture', baseUrl: 'https://gateway.example.test/v1' };
-  for (const cacheProfile of ['auto', 'openai', 'anthropic', 'xai', 'off']) {
+  for (const cacheProfile of ['auto', 'key-only', 'openai', 'anthropic', 'xai', 'off']) {
     const [row] = parseRows([{ ...base, cacheProfile }]);
     assert.equal(row.cacheProfile, cacheProfile === 'auto' ? undefined : cacheProfile);
   }

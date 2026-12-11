@@ -267,7 +267,7 @@ async function readResponses(response, onChunk, options) {
   const streamedBlank = new Map();
   const done = new Map();
   const outputDiagnostics = responseOutputDiagnostics();
-  const observeUsage = usageTracker(options.onUsage);
+  const observeUsage = usageTracker(options.onUsage, { onDiagnostic: options.onUsageDiagnostic });
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   let format;

@@ -13,7 +13,7 @@ const { hasStrippedToolIds } = require('./responses.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
-const { cacheSample } = require('./provider-usage.cjs');
+const { cacheSample, classifyUsageCounts } = require('./provider-usage.cjs');
 const { isAutoReviewRequest } = require('./auto-review.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 const { isCompactRequest, isCountableConversationRequest } = require('./compact-config.cjs');
@@ -22,6 +22,7 @@ const { conversationKeyOf } = require('./compact-tracker.cjs');
 const MAX_HOST_STREAM_RETRIES = 2;
 const HOST_RETRY_WINDOW_MS = 120_000;
 const MAX_TRACKED_RETRY_KEYS = 256;
+const MAX_ATTEMPT_DIAGNOSTICS = 16;
 const TOOL_ID_SESSION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 function errorBody(status, message, grpcStatus = 'FAILED_PRECONDITION') {
@@ -40,13 +41,14 @@ function cacheKeyFor(connection, sessionId) {
     : `agy-lab-${digest(connection.id, connection.model)}`;
 }
 
-function addReportedUsage(result, usage) {
+function addReportedUsage(result, usage, attemptUsageStatus) {
   if (!usage) return;
   result.usageReports++;
   const totals = result.usage ??= {};
   for (const [field, value] of Object.entries(usage)) {
     if (Number.isFinite(value)) totals[field] = (totals[field] ?? 0) + value;
   }
+  if (attemptUsageStatus === 'invalid_or_inconsistent') return;
   const sample = cacheSample(usage);
   if (sample) {
     result.cacheUsage.promptTokens += sample.promptTokens;
@@ -59,26 +61,53 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = options.request;
   let forwarded = false;
+  let sawInvalidUsage = false;
   for (;;) {
     options.signal.throwIfAborted();
     let reply = screenReply(offered);
-    let usage, cacheWriteTokens;
+    let usage, cacheWriteTokens, attemptUsageStatus, currentAttempt;
     const flushAttemptUsage = () => {
-      addReportedUsage(result, usage);
+      addReportedUsage(result, usage, attemptUsageStatus);
       if (Number.isFinite(cacheWriteTokens)) {
         result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
       }
+      if (currentAttempt) {
+        currentAttempt.usageStatus = attemptUsageStatus ?? classifyUsageCounts(usage);
+        if (usage?.promptTokenCount !== undefined) currentAttempt.promptTokens = usage.promptTokenCount;
+        if (usage?.cachedContentTokenCount !== undefined) currentAttempt.cachedTokens = usage.cachedContentTokenCount;
+      }
+      if (attemptUsageStatus === 'invalid_or_inconsistent') sawInvalidUsage = true;
+      result.usageStatus = sawInvalidUsage ? 'invalid_or_inconsistent' : classifyUsageCounts(result.usage);
       usage = undefined;
       cacheWriteTokens = undefined;
+      attemptUsageStatus = undefined;
+      currentAttempt = undefined;
     };
     result.generations++;
     try {
       const outcome = await generate({
         ...options, request,
         canRetryStream: () => !forwarded,
-        onPost: () => {
+        // Counts every initiated POST attempt (including pre-send connect failures; see attempts[].failedBeforeSending).
+        onPost: wire => {
           flushAttemptUsage();
           result.postAttempts++;
+          if (wire) {
+            result.wire = wire;
+            const entry = {
+              attempt: result.postAttempts,
+              bodyIdentityHash: wire.bodyIdentityHash,
+              cacheKeySent: wire.cacheKeySent,
+              sessionHeaderSent: wire.sessionHeaderSent,
+              usageStatus: 'no_usage',
+            };
+            currentAttempt = entry;
+            if ((result.attempts?.length ?? 0) < MAX_ATTEMPT_DIAGNOSTICS) {
+              (result.attempts ??= []).push(entry);
+            } else {
+              result.attemptsTruncated = true;
+            }
+          }
           // A failed attempt may have held an unoffered tool call without forwarding it.
           if (reply.rejected.length || reply.dropped) reply = screenReply(offered);
         },
@@ -86,10 +115,19 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
           (result.transportFailures ??= []).push({
             attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
           });
+          if (currentAttempt) {
+            currentAttempt.transportStage = stage;
+            if (stage === 'connect') currentAttempt.failedBeforeSending = true;
+            if (httpStatus !== undefined) currentAttempt.httpStatus = httpStatus;
+          }
         },
         onUsage: (report, written) => {
           usage = report;
           cacheWriteTokens = written;
+        },
+        onUsageDiagnostic: status => {
+          attemptUsageStatus = status;
+          if (status === 'invalid_or_inconsistent') sawInvalidUsage = true;
         },
         onChunk: async chunk => {
           const screened = reply.screen(chunk);
@@ -128,7 +166,7 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
     describeUnavailable: !serverLimitsTools,
     sessionOnly: subscription,
     keepToolsWhenEmpty: serverLimitsTools,
-    normalizeToolJson: subscription,
+    normalizeToolJson: true,
     isolateTools: subscription,
   });
   if (stable.request === request && !stable.allowedTools && !stable.historyUpdates?.length) {
@@ -278,10 +316,11 @@ function createNativeRoute({
         sessionId: original.sessionId, cliReferences: geminiRest,
       }, original.contents);
       if (isReview) {
-        const key = `agy-lab-review-${digest(reviewTarget.targetKey, connection.model, sessionId || '')}`;
+        // Auto-review turns share one static system prompt and tool set across conversations.
+        const key = `agy-lab-review-${digest(reviewTarget.targetKey, connection.model)}`;
         const offeredNames = (original.tools || []).flatMap(group => group.functionDeclarations || []).map(tool => tool.name);
         prepared = {
-          request: original, cache: { key, session: sessionId ? key : undefined },
+          request: original, cache: { key, session: key },
           offered: offeredNames.length ? new Set(offeredNames) : undefined,
         };
       } else if (compactOverride) {

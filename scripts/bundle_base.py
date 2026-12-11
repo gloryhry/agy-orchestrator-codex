@@ -171,7 +171,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'siwc-accounts', 'siwc-add', 'siwc-signin', 'siwc-activate', 'siwc-remove',
         'siwc-cancel-signin', 'siwc-quota', 'siwc-quota-authorize', 'siwc-quota-disconnect', 'siwc-set-codex-bridge', 'siwc-open-usage',
         'list', 'discover', 'save-discovered', 'test', 'remove',
-        'set-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only', 'set-image-support',
+        'set-context', 'set-efforts', 'set-wire-api', 'set-cache-profile', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'set-placement', 'auto-review-get', 'auto-review-set', 'auto-review-test',
         'compact-get', 'compact-set', 'compact-test',
         'history-mode', 'set-history-mode',

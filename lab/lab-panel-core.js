@@ -37,6 +37,7 @@
         setContext: (id, tokens) => call('set-context', id, tokens),
         setEfforts: (id, efforts) => call('set-efforts', id, efforts),
         setWireApi: (id, value) => call('set-wire-api', id, value),
+        setCacheProfile: (id, value) => call('set-cache-profile', id, value),
         setOrchestratorOnly: (id, enabled) => call('set-orchestrator-only', id, enabled),
         setPlacement: (id, placement) => call('set-placement', id, placement),
         autoReviewGet: () => call('auto-review-get'),

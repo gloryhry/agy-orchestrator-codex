@@ -6,11 +6,12 @@ const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-s
 
 const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
-  requestProviderStream, clientHeaders, generationSession, cacheProfileFor,
+  requestProviderStream, clientHeaders, generationSession, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
 } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
+const { wirePayloadDescriptor } = require('./cache-diagnostics.cjs');
 
 // Only documented supporting gateways (or explicit opt-ins) receive cache_control.
 // Keep at most three message breakpoints and never tag empty content or tool schemas.
@@ -35,7 +36,7 @@ function withAnthropicCacheControl(messages) {
 function requestFor(connection, request, reasoningEffort, cache = {}, serviceTier) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
   const profile = cacheProfileFor(connection);
-  let messages = messagesFor(request, cache.historyUpdates);
+  let messages = messagesFor(request, cache.historyUpdates, 'user', orderedToolJson);
   if (profile === 'anthropic') messages = withAnthropicCacheControl(messages);
   // Without `include_usage` most providers stream no token counts at all.
   const payload = {
@@ -43,8 +44,8 @@ function requestFor(connection, request, reasoningEffort, cache = {}, serviceTie
   };
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  // Compatible providers may reject parameters they do not know, so only the OpenAI profile gets the key.
-  if (cache.key && profile === 'openai') payload.prompt_cache_key = cache.key;
+  // Compatible Chat providers may reject parameters they do not know, so only openai / key-only profiles send the key.
+  if (cache.key && sendsPromptCacheKey(connection, 'chat')) payload.prompt_cache_key = cache.key;
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;
@@ -107,7 +108,7 @@ function toolParts(calls) {
 
 async function generate(options) {
   const {
-    connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onPhase, reasoningEffort, cache,
+    connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onUsageDiagnostic, onPhase, reasoningEffort, cache,
     canRetryStream, streamRetries, streamRetryDelay,
   } = options;
   if (usesResponses(connection, request, reasoningEffort)) {
@@ -118,18 +119,24 @@ async function generate(options) {
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
-    ...clientHeaders(connection, generationSession(connection, cache?.session)),
+    ...clientHeaders(connection, generationSession(connection, cache?.session), { wireApi: 'chat' }),
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
+  const body = JSON.stringify(payload);
+  const wireDescriptor = wirePayloadDescriptor({ wireApi: 'chat', connection, payload, headers, body });
   return requestProviderStream(url, {
-    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { apiKey: connection.apiKey, onPost, onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay },
-  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model));
+    method: 'POST', headers, body, signal, redirect: 'error',
+  }, {
+    apiKey: connection.apiKey,
+    onPost: onPost ? () => onPost(wireDescriptor) : undefined,
+    onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay,
+  },
+  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model, onUsageDiagnostic));
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel) {
+async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel, onUsageDiagnostic) {
   const calls = new Map();
-  const observeUsage = usageTracker(onUsage);
+  const observeUsage = usageTracker(onUsage, { onDiagnostic: onUsageDiagnostic });
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   let finished = false;

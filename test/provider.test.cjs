@@ -510,3 +510,19 @@ test('attaches upstream modelVersion and responseId to streamed chat chunks with
     assert.equal(Object.hasOwn(chunk, 'responseId'), false);
   }
 });
+
+test('Chat key-only profile sends prompt_cache_key and normalizes tool JSON key order', () => {
+  const connection = { model: 'fixture', baseUrl: 'https://gateway.example.test/v1' };
+  const makeRequest = (args, response) => ({
+    contents: [
+      { role: 'user', parts: [{ text: 'run' }] },
+      { role: 'model', parts: [{ functionCall: { id: 'c1', name: 'read_file', args } }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'c1', name: 'read_file', response } }] },
+    ],
+  });
+  const autoPayload = requestFor(connection, makeRequest({ b: 2, a: 1 }, { y: 2, x: 1 }), undefined, { key: 'k-chat' });
+  const keyOnly = requestFor({ ...connection, cacheProfile: 'key-only' }, makeRequest({ a: 1, b: 2 }, { x: 1, y: 2 }), undefined, { key: 'k-chat' });
+  assert.equal(autoPayload.prompt_cache_key, undefined);
+  assert.equal(keyOnly.prompt_cache_key, 'k-chat');
+  assert.deepEqual(autoPayload.messages, keyOnly.messages);
+});

@@ -2,8 +2,17 @@
 
 // Providers can send cumulative snapshots containing different subsets of the fields.
 // Keep the provider's total output for accounting; Gemini reports candidates and thoughts separately.
-function usageTracker(onUsage) {
+function classifyUsageCounts(counts, hadInvalid = false) {
+  if (hadInvalid) return 'invalid_or_inconsistent';
+  if (!counts || counts.promptTokenCount === undefined) return 'no_usage';
+  if (counts.cachedContentTokenCount === undefined) return 'cache_not_reported';
+  if (counts.cachedContentTokenCount > counts.promptTokenCount) return 'invalid_or_inconsistent';
+  return counts.cachedContentTokenCount > 0 ? 'positive' : 'explicit_zero';
+}
+
+function usageTracker(onUsage, { onDiagnostic } = {}) {
   const latest = {};
+  let sawInvalid = false;
   return usage => {
     if (!usage) return;
     const fields = {
@@ -19,12 +28,20 @@ function usageTracker(onUsage) {
     };
     let reported = false;
     for (const [key, value] of Object.entries(fields)) {
-      if (!Number.isSafeInteger(value) || value < 0) continue;
+      if (value === undefined || value === null) continue;
+      if (!Number.isSafeInteger(value) || value < 0) {
+        sawInvalid = true;
+        continue;
+      }
       latest[key] = value;
       reported = true;
     }
-    if (!reported) return;
+    if (!reported) {
+      onDiagnostic?.(classifyUsageCounts(latest, sawInvalid));
+      return;
+    }
     const { cacheWriteTokens, ...counts } = latest;
+    onDiagnostic?.(classifyUsageCounts(counts, sawInvalid));
     onUsage?.(counts, cacheWriteTokens);
     const { outputTokenCount, ...gemini } = counts;
     if (outputTokenCount !== undefined) {
@@ -34,9 +51,21 @@ function usageTracker(onUsage) {
   };
 }
 
-function cacheSample(usage) {
-  if (usage?.promptTokenCount === undefined || usage.cachedContentTokenCount === undefined) return;
-  return { promptTokens: usage.promptTokenCount, cachedTokens: usage.cachedContentTokenCount };
+function validCacheSample(sample) {
+  if (!sample || typeof sample !== 'object') return;
+  const { promptTokens, cachedTokens } = sample;
+  if (!Number.isSafeInteger(promptTokens) || promptTokens < 0) return;
+  if (!Number.isSafeInteger(cachedTokens) || cachedTokens < 0) return;
+  if (cachedTokens > promptTokens) return;
+  return { promptTokens, cachedTokens };
 }
 
-module.exports = { usageTracker, cacheSample };
+function cacheSample(usage) {
+  if (usage?.promptTokenCount === undefined || usage.cachedContentTokenCount === undefined) return;
+  return validCacheSample({
+    promptTokens: usage.promptTokenCount,
+    cachedTokens: usage.cachedContentTokenCount,
+  });
+}
+
+module.exports = { usageTracker, cacheSample, validCacheSample, classifyUsageCounts };
