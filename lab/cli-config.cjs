@@ -180,7 +180,7 @@ function setCliSpeedMode(directory, id, field, enabled) {
   });
 }
 
-function openCliConnections(directory, env = process.env, { chatgptToken, chatgptCredentials } = {}) {
+function openCliConnections(directory, env = process.env, { chatgptToken, chatgptCredentials, listChatgptAccounts } = {}) {
   const connections = parseRows(readRows(directory));
   const publicConnection = ({ apiKeyEnv, ...row }) => {
     // The CLI picker folds a model family only by these suffixes; others would show as separate models.
@@ -217,6 +217,8 @@ function openCliConnections(directory, env = process.env, { chatgptToken, chatgp
       return { ...publicConnection(row), apiKey };
     },
     chatgptToken: subscriptionToken,
+    // Lazy: the keychain is only read when a pinned Compact account needs its email.
+    listChatgptAccounts: listChatgptAccounts ?? (async () => []),
     credentialEnvNames() {
       return [...new Set(connections.map(row => row.apiKeyEnv).filter(Boolean))];
     },

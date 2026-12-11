@@ -104,7 +104,6 @@
         reviewAccountRow, reviewConnectionRow, reviewEffortRow, reviewNote,
         el('div', { className: 'agy-lab-row', style: { justifyContent: 'flex-end' } }, reviewTestBtn))) : null;
     if (reviewSection) root.append(reviewSection);
-    root.append(statusEl);
 
     function reviewLabel(account) { return account.account?.email || account.account?.name || txt('ChatGPT 账号', 'ChatGPT account'); }
     function reviewHost(baseUrl) { try { return new URL(baseUrl).host; } catch { return baseUrl; } }
@@ -239,6 +238,199 @@
       reviewConnection.addEventListener('change', () => void saveReview({ mode: 'connection', connectionId: reviewConnection.value, effort: null }));
       reviewEffort.addEventListener('change', () => void saveReview({ ...review.config, effort: reviewEffort.value || null }));
     }
+    const compactEnabled = !subscriptionOnly && typeof api.compactGet === 'function';
+    const COMPACT_DEFAULTS = { mode: 'default', autoCompactEnabled: false, autoCompactThreshold: 100 };
+    const compact = { config: { ...COMPACT_DEFAULTS }, saved: { ...COMPACT_DEFAULTS }, error: '', rows: [], accounts: [], ready: false };
+    const compactMode = el('select', { className: 'agy-lab-select', 'aria-label': txt('Compact 模型', 'Compact model') });
+    const compactConnection = el('select', { className: 'agy-lab-select', 'aria-label': txt('已保存模型', 'Saved model') });
+    const compactAccount = el('select', { className: 'agy-lab-select', 'aria-label': txt('ChatGPT 账号', 'ChatGPT account') });
+    const compactEffort = el('select', { className: 'agy-lab-select', 'aria-label': txt('推理强度', 'Reasoning effort') });
+    const compactAuto = el('input', { type: 'checkbox', 'aria-label': txt('达到轮次自动 Compact', 'Auto Compact at round limit') });
+    const compactThreshold = el('input', {
+      className: 'agy-lab-input compact', type: 'number', min: '1', max: '10000', step: '1',
+      'aria-label': txt('每模型触发轮次', 'Rounds per model'),
+    });
+    const compactNote = el('div', { className: 'agy-lab-sub' });
+    const compactTestBtn = btn(txt('测试 Compact 模型', 'Test Compact model'), () => void testCompact(), 'ghost');
+    const compactConnectionRow = reviewField(txt('模型', 'Model'), compactConnection);
+    const compactAccountRow = reviewField(txt('账号', 'Account'), compactAccount);
+    const compactEffortRow = reviewField(txt('推理强度', 'Effort'), compactEffort);
+    const compactSection = compactEnabled ? el('div', { dataset: { testid: 'agy-lab-compact-section' } },
+      el('div', { className: 'agy-lab-section-head' },
+        el('h2', { className: 'agy-lab-section-title' }, txt('上下文 Compact', 'Context Compact'))),
+      el('div', { className: 'agy-lab-card' },
+        reviewField(txt('Compact 模型', 'Compact model'), compactMode),
+        compactConnectionRow, compactAccountRow, compactEffortRow,
+        el('div', { className: 'agy-lab-row', style: { justifyContent: 'flex-end' } }, compactTestBtn),
+        el('div', { className: 'agy-lab-row agy-lab-field' },
+          el('label', { className: 'agy-lab-check' }, compactAuto, txt('达到轮次自动 Compact', 'Auto Compact at round limit')),
+          el('label', { className: 'agy-lab-context' }, txt('每模型轮次', 'Rounds per model'), compactThreshold)),
+        compactNote)) : null;
+    if (compactSection) root.append(compactSection);
+    root.append(statusEl);
+
+    function compactRowLabel(row) {
+      return row.authType === 'siwc'
+        ? `${row.model} · ${txt('ChatGPT 订阅', 'ChatGPT subscription')}`
+        : `${row.model} · ${reviewHost(row.baseUrl)}${row.reviewOnly ? txt(' [仅审查]', ' [Review only]') : ''}`;
+    }
+    function chosenCompactConnection(config = compact.config) {
+      return compact.rows.find(row => row.id === config.connectionId);
+    }
+    function chosenCompactAccount() {
+      const { accountId } = compact.config;
+      return accountId ? compact.accounts.find(a => a.id === accountId) : compact.accounts.find(a => a.active);
+    }
+    function compactAutoFields(source = compact.config) {
+      return { autoCompactEnabled: Boolean(source.autoCompactEnabled), autoCompactThreshold: source.autoCompactThreshold ?? 100 };
+    }
+    // Model fields the backend accepts: an unfinished connection pick keeps the saved model.
+    function compactModelFields() {
+      const config = compact.config.mode === 'connection' && !chosenCompactConnection() ? compact.saved : compact.config;
+      if (config.mode !== 'connection') return { mode: 'default' };
+      return { mode: 'connection', connectionId: config.connectionId, accountId: config.accountId ?? null, effort: config.effort ?? null };
+    }
+
+    function renderCompact() {
+      if (!compactEnabled || destroyed) return;
+      const config = compact.config;
+      compactMode.replaceChildren(
+        ...(compact.error ? [disabledOption(txt('配置损坏（请选择以修复）', 'Corrupt config (choose to fix)'), '')] : []),
+        new Option(txt('原版默认', 'Default'), 'default'),
+        new Option(txt('指定已保存模型', 'Saved model'), 'connection'),
+      );
+      compactMode.value = compact.error ? '' : config.mode;
+      const chosen = chosenCompactConnection();
+      compactConnectionRow.hidden = config.mode !== 'connection';
+      compactAccountRow.hidden = config.mode !== 'connection' || chosen?.authType !== 'siwc';
+      compactEffortRow.hidden = config.mode !== 'connection';
+
+      const connectionOptions = [disabledOption(compact.rows.length
+        ? txt('请选择已保存模型', 'Choose a saved model')
+        : txt('请先添加第三方 API 或 ChatGPT 订阅模型', 'Add a third-party API or ChatGPT model first'), ''),
+        ...compact.rows.map(row => new Option(compactRowLabel(row), row.id))];
+      if (config.connectionId && !chosen) connectionOptions.push(disabledOption(txt('已移除的连接', 'Removed connection'), config.connectionId));
+      compactConnection.replaceChildren(...connectionOptions);
+      compactConnection.value = config.connectionId || '';
+
+      const active = compact.accounts.find(a => a.active);
+      const activeSuffix = active ? ` · ${reviewLabel(active)}` : '';
+      const accountOptions = [new Option(txt(`跟随当前活动账号${activeSuffix}`, `Follow active account${activeSuffix}`), ''),
+        ...compact.accounts.map(a => new Option(reviewLabel(a), a.id))];
+      if (config.accountId && !compact.accounts.some(a => a.id === config.accountId)) {
+        accountOptions.push(disabledOption(txt('已移除的账号', 'Removed account'), config.accountId));
+      }
+      compactAccount.replaceChildren(...accountOptions);
+      compactAccount.value = config.accountId || '';
+
+      const choices = [...new Set([...(chosen?.efforts || []), ...(config.effort ? [config.effort] : [])])];
+      compactEffort.replaceChildren(new Option(txt('默认（不指定）', 'Default (unset)'), ''), ...choices.map(e => new Option(e, e)));
+      compactEffort.value = config.effort || '';
+      compactAuto.checked = Boolean(config.autoCompactEnabled);
+      compactThreshold.value = String(config.autoCompactThreshold ?? 100);
+
+      let warning = compact.error;
+      if (!warning && config.mode === 'connection' && !chosen) {
+        warning = config.connectionId
+          ? txt('指定连接已移除，请重新选择；在此之前 Compact 会回退到原模型。', 'The chosen connection was removed. Choose another; until then Compact falls back to the original model.')
+          : txt('请选择已保存模型。选择后才会保存；当前仍使用原来的 Compact 配置。', 'Choose a saved model. Nothing is saved until you choose; the previous Compact setting stays active.');
+      }
+      if (!warning && config.mode === 'connection' && chosen?.authType === 'siwc') {
+        const account = chosenCompactAccount();
+        if (!account) warning = txt('所选 ChatGPT 账号不可用，Compact 会回退到原模型。', 'The selected ChatGPT account is unavailable; Compact falls back to the original model.');
+        else if (account.status !== 'connected' || !account.sharing) warning = txt('所选账号需要重新登录或授权订阅共享，否则 Compact 会回退到原模型。', 'The selected account needs to sign in again or allow subscription sharing; otherwise Compact falls back to the original model.');
+      }
+      compactNote.className = warning ? 'agy-lab-error-text' : 'agy-lab-sub';
+      compactNote.textContent = warning || [
+        config.mode === 'default'
+          ? txt('Compact 摘要使用原版默认模型。', 'Compact summaries use the original default model.')
+          : txt('Compact 摘要改用所选模型；该模型在返回响应前失败时回退到原模型。测试会消耗额度或产生 API 费用。', 'Compact summaries use the chosen model; if it fails before responding, the original model is used. Testing may use quota or incur API charges.'),
+        txt('自动 Compact 按「对话 + 模型」分别计数，每次 Compact 只重置对应模型；触发那一轮宿主与 Powertools 的 token 显示会出现一次峰值，实际服务商用量与额度统计不受影响。',
+          'Auto Compact counts each conversation and model separately; a Compact resets only that model. The trigger round shows one token spike in the host and Powertools, while real provider usage and quota stay accurate.'),
+      ].join(' ');
+      for (const control of [compactMode, compactConnection, compactAccount, compactEffort, compactAuto, compactThreshold]) {
+        control.disabled = !compact.ready || busy;
+      }
+      compactTestBtn.disabled = !compact.ready || busy || Boolean(compact.error) || config.mode === 'default' || !chosen ||
+        (chosen.authType === 'siwc' && !chosenCompactAccount());
+    }
+
+    async function saveCompact(next, { requireConnection = true } = {}) {
+      compact.config = next;
+      compact.error = '';
+      renderCompact();
+      if (requireConnection && next.mode === 'connection' && !chosenCompactConnection(next)) return;
+      await runBusy(txt('正在保存 Compact 设置…', 'Saving Compact settings…'), async () => {
+        try {
+          compact.config = compact.saved = await api.compactSet(next);
+          setStatus(txt('Compact 设置已保存，立即生效，无需重启。', 'Compact settings saved; they apply immediately without a restart.'));
+        } catch (error) {
+          compact.config = compact.saved;
+          throw error;
+        } finally { renderCompact(); }
+      });
+    }
+
+    function saveCompactAuto(fields) {
+      const next = { ...compactModelFields(), ...compactAutoFields(), ...fields };
+      return saveCompact(next, { requireConnection: false });
+    }
+
+    async function loadCompactAccounts() {
+      if (typeof api.siwcAccounts !== 'function') return;
+      try { compact.accounts = await api.siwcAccounts(); } catch { compact.accounts = []; }
+      renderCompact();
+    }
+
+    function testCompact() {
+      return runBusy(txt('正在测试 Compact 模型…', 'Testing Compact model…'), async () => {
+        try { setStatus(await api.compactTest()); }
+        finally { if (chosenCompactConnection()?.authType === 'siwc') await loadCompactAccounts(); }
+      });
+    }
+
+    async function loadCompact() {
+      if (!compactEnabled) return;
+      try {
+        const [state, accounts] = await Promise.all([api.compactGet(),
+          typeof api.siwcAccounts === 'function' ? api.siwcAccounts().catch(() => []) : []]);
+        if (destroyed) return;
+        compact.config = compact.saved = { ...COMPACT_DEFAULTS, ...(state?.config || {}) };
+        compact.error = state?.error || '';
+        compact.accounts = accounts || [];
+        compact.ready = true;
+      } catch (error) {
+        compact.ready = false;
+        compact.error = cleanError(error);
+      }
+      renderCompact();
+    }
+
+    if (compactEnabled) {
+      compactMode.addEventListener('change', () => {
+        const mode = compactMode.value;
+        if (!mode) return;
+        const auto = compactAutoFields(compact.error ? compact.saved : compact.config);
+        void saveCompact(mode === 'connection'
+          ? { mode, connectionId: '', accountId: null, effort: null, ...auto }
+          : { mode: 'default', ...auto });
+      });
+      compactConnection.addEventListener('change', () => void saveCompact({
+        mode: 'connection', connectionId: compactConnection.value, accountId: null, effort: null, ...compactAutoFields(),
+      }));
+      compactAccount.addEventListener('change', () => void saveCompact({ ...compact.config, accountId: compactAccount.value || null }));
+      compactEffort.addEventListener('change', () => void saveCompact({ ...compact.config, effort: compactEffort.value || null }));
+      compactAuto.addEventListener('change', () => void saveCompactAuto({ autoCompactEnabled: compactAuto.checked }));
+      compactThreshold.addEventListener('change', () => {
+        const value = Number(compactThreshold.value);
+        if (!Number.isInteger(value) || value < 1 || value > 10000) {
+          compactThreshold.value = String(compact.saved.autoCompactThreshold ?? 100);
+          setStatus(txt('自动 Compact 轮次需为 1 至 10000 的整数。', 'Auto Compact rounds must be an integer from 1 to 10000.'));
+          return;
+        }
+        void saveCompactAuto({ autoCompactThreshold: value });
+      });
+    }
     container.replaceChildren(root);
 
     function visibleModels() {
@@ -330,12 +522,13 @@
       busy = true;
       syncControls();
       renderReview();
+      renderCompact();
       setStatus(message);
       try { await fn(); }
       catch (error) { setStatus(cleanError(error)); }
       finally {
         busy = false;
-        if (!destroyed) { syncControls(); renderReview(); }
+        if (!destroyed) { syncControls(); renderReview(); renderCompact(); }
       }
     }
 
@@ -488,7 +681,8 @@
 
     async function renderConnections() {
       if (destroyed) return;
-      const rows = (await api.list()).filter(matchesScope);
+      const allRows = await api.list();
+      const rows = allRows.filter(matchesScope);
       if (destroyed) return;
       savedCount = rows.length;
       if (!subscriptionOnly) titleEl.textContent = savedCount ? txt(`API 接入 (${savedCount})`, `API Access (${savedCount})`) : txt('API 接入', 'API Access');
@@ -528,6 +722,10 @@
       if (reviewEnabled) {
         review.rows = rows;
         renderReview();
+      }
+      if (compactEnabled) {
+        compact.rows = allRows;
+        renderCompact();
       }
     }
 
@@ -585,12 +783,12 @@
     document.addEventListener('click', onDocClick);
 
     syncVisibility();
-    void Promise.all([renderConnections(), refreshSiwcAvailability(), loadReview()]).then(() => {
+    void Promise.all([renderConnections(), refreshSiwcAvailability(), loadReview(), loadCompact()]).then(() => {
       if (autoFetchSiwc && hasSiwcSharing && !destroyed) void fetchSiwcModels({ scrollIntoView: true });
     }).catch(e => { if (!destroyed) setStatus(cleanError(e)); });
 
     return {
-      refresh: () => Promise.all([renderConnections(), refreshSiwcAvailability(), loadReview()])
+      refresh: () => Promise.all([renderConnections(), refreshSiwcAvailability(), loadReview(), loadCompact()])
         .catch(e => { if (!destroyed) setStatus(cleanError(e)); }),
       fetchSiwcModels,
       destroy() {

@@ -11,6 +11,7 @@ const { createCliChatgpt, runChatgptCommand } = require('./cli-chatgpt.cjs');
 const { runCliErrors } = require('./cli-errors.cjs');
 const { runCliRequests } = require('./cli-requests.cjs');
 const { runAutoReviewCommand } = require('./cli-auto-review.cjs');
+const { runCompactCommand } = require('./cli-compact.cjs');
 const { createModelCatalog, runDiscoverCommand, runSpeedCommand } = require('./cli-models.cjs');
 const { startCliCloudProxy, startCliRuntime } = require('./cli-runtime.cjs');
 const { cachedUpdateNotice, runCliUpdate, triggerBackgroundCheck } = require('./cli-update.cjs');
@@ -21,6 +22,7 @@ agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新�
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
 agy-lab chatgpt [list|quota|login|use|logout]  管理 ChatGPT 订阅账号与额度
 agy-lab auto-review [default|chatgpt|model <ID>|test]  查看、设置或测试 Auto 权限审查模型
+agy-lab compact [default|model <ID>|auto on|off [--rounds N]|test]  查看、设置或测试 Compact 模型与自动 Compact
 agy-lab fast <模型 ID> [on|off|test]  查看或切换 Fast（ChatGPT 订阅 / GPT API）；test 可能产生 API 费用或消耗订阅额度
 agy-lab ultra-fast <模型 ID> [on|off|test]  查看或切换 Ultra Fast（仅 ChatGPT 订阅）；test 消耗订阅额度
 agy-lab mode [google|local]     查看或切换登录方式
@@ -248,9 +250,18 @@ async function main(args, directory = __dirname) {
   const connections = openCliConnections(data, process.env, {
     chatgptToken: (signal, accountId) => account().getAccessToken(signal, accountId),
     chatgptCredentials: signal => account().getActiveCredentials(signal),
+    listChatgptAccounts: async () => {
+      const chatgpt = account();
+      await chatgpt.ready();
+      return chatgpt.accounts.list();
+    },
   });
   if (args[0] === 'auto-review') {
     await runAutoReviewCommand(args.slice(1), { directory: data, connections, account });
+    return 0;
+  }
+  if (args[0] === 'compact') {
+    await runCompactCommand(args.slice(1), { directory: data, connections, account });
     return 0;
   }
   if (args[0] === 'discover') {

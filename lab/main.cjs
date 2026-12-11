@@ -48,8 +48,10 @@ const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath, skippedModelLabels, autoReviewController } = require('./cloud-desktop.cjs');
+const { inventoryPath, skippedModelLabels, autoReviewController, compactController } = require('./cloud-desktop.cjs');
 const { probeAutoReview } = require('./auto-review-probe.cjs');
+const { defaultCompactConfig } = require('./compact-config.cjs');
+const { probeCompactModel } = require('./compact-probe.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const showErrorExport = require('./error-export.cjs').installErrorExport();
 
@@ -251,6 +253,27 @@ register('auto-review-test', async overrideConfig => {
     target = await autoReviewController().resolve(signal, overrideConfig);
     if (!target) throw new Error('请先选择 ChatGPT 或第三方 API 审查模型。');
     const result = await probeAutoReview({ connection: target.connection, reasoningEffort: target.variant.effort }, signal);
+    return result.message;
+  } catch (error) {
+    throw new Error(modelFailureMessage(error, target?.connection.apiKey));
+  } finally { pendingTest = undefined; }
+});
+register('compact-get', () => {
+  try { return { config: compactController().read() }; }
+  catch (error) { return { config: defaultCompactConfig(), error: modelFailureMessage(error) }; }
+});
+register('compact-set', input => compactController().write(input));
+register('compact-test', async overrideConfig => {
+  if (pendingTest) throw new Error('正在测试连接。');
+  const controller = new AbortController();
+  pendingTest = controller;
+  let target;
+  try {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]);
+    target = await compactController().resolve(signal, overrideConfig);
+    if (!target) throw new Error('请先选择用于 Compact 的模型连接。');
+    const result = await probeCompactModel({ connection: target.connection, reasoningEffort: target.variant.effort }, signal);
+    if (!result.ok) throw new Error(result.message);
     return result.message;
   } catch (error) {
     throw new Error(modelFailureMessage(error, target?.connection.apiKey));

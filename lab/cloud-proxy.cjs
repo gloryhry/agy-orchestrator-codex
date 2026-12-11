@@ -198,13 +198,53 @@ function trackForward(inventory, request, streaming, { model, jsonParsingSkipped
   return { sample, finish, record };
 }
 
-async function forward({ upstream, transport, inventory }, request, response, { body, model, jsonParsingSkipped, rewrite }) {
+// Watches a generation stream without changing it: whether it carried data, ended on a
+// complete line, and (for identity streams) whether any event or body was an error.
+const ERROR_LINE = /^\s*(?:data:\s*)?\{\s*"error"\s*:/;
+const MAX_LINE_SCAN = 4096;
+
+function watchStream(incoming, scanText) {
+  const state = { sawData: false, sawError: false, lastByte: 0 };
+  let line = '';
+  incoming.on('data', chunk => {
+    if (!chunk.length) return;
+    state.lastByte = chunk[chunk.length - 1];
+    if (!state.sawData && /\S/.test(chunk.toString('latin1'))) state.sawData = true;
+    if (!scanText || state.sawError) return;
+    const text = line + chunk.toString('utf8');
+    const parts = text.split(/\r?\n/);
+    line = parts.pop().slice(0, MAX_LINE_SCAN);
+    if (parts.some(part => ERROR_LINE.test(part)) || ERROR_LINE.test(line)) state.sawError = true;
+  });
+  return state;
+}
+
+// Reads a catalogue response passively, for context limits, while it is forwarded unchanged.
+function observeResponse(incoming, observe) {
+  const chunks = [];
+  let size = 0;
+  incoming.on('data', chunk => {
+    size += chunk.length;
+    if (size <= MAX_BODY) chunks.push(chunk);
+  });
+  incoming.once('end', () => {
+    if (size > MAX_BODY || !incoming.complete) return;
+    try {
+      const body = decodeBody(Buffer.concat(chunks), incoming.headers['content-encoding'], MAX_BODY);
+      observe(JSON.parse(body.toString('utf8')));
+    } catch { /* Diagnostic observation must not break the catalogue response. */ }
+  });
+}
+
+async function forward({ upstream, transport, inventory }, request, response, { body, model, jsonParsingSkipped, rewrite, observeCatalogue, nativeCompact }) {
   // Only origin-form paths are accepted, so a request can never redirect the proxy to another host.
   const target = new URL(upstream.origin + request.url);
   const streaming = body === undefined;
   const { record, sample, finish } = trackForward(inventory, request, streaming, { model, jsonParsingSkipped });
   // The local HTTP server has already handled Expect: 100-continue.
-  const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders, streaming ? ['expect'] : [])];
+  const droppedHeaders = streaming ? ['expect'] : [];
+  if (nativeCompact?.willTrigger) droppedHeaders.push('accept-encoding');
+  const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders, droppedHeaders)];
   if (streaming && request.headers['transfer-encoding']) headers.push('Transfer-Encoding', 'chunked');
   if (body?.length && request.headers['content-length'] === undefined) headers.push('Content-Length', String(body.length));
   const controller = new AbortController();
@@ -236,9 +276,44 @@ async function forward({ upstream, transport, inventory }, request, response, { 
       rewriteResponse(incoming, response, inventory, request, rewrite, record);
       return;
     }
+    if (observeCatalogue && incoming.statusCode === 200) observeResponse(incoming, observeCatalogue);
+    const encoding = (incoming.headers['content-encoding'] || '').trim().toLowerCase();
+    const plain = !encoding || encoding === 'identity';
+    const isSse = /text\/event-stream/i.test(incoming.headers['content-type'] || '');
+    const tracking = Boolean(nativeCompact?.onSuccess && incoming.statusCode === 200);
+    const canAppendTrigger = Boolean(tracking && nativeCompact.willTrigger && isSse && plain);
+    const stream = tracking ? watchStream(incoming, plain) : undefined;
+    const succeeded = () => !controller.signal.aborted && incoming.complete && stream.sawData && !stream.sawError;
     record(incoming.statusCode);
+    if (canAppendTrigger) {
+      response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders, ['content-length']));
+      if (inventory.wantsResponse(request.url)) collectResponse(incoming, inventory, request);
+      incoming.pipe(response, { end: false });
+      incoming.once('end', () => {
+        if (response.writableEnded || response.destroyed || controller.signal.aborted) return;
+        let trigger;
+        if (succeeded()) {
+          try { trigger = nativeCompact.onSuccess(); } catch { /* Count bookkeeping must not break model traffic. */ }
+        }
+        if (trigger?.triggerTokens) {
+          if (stream.lastByte && stream.lastByte !== 0x0a) response.write('\r\n\r\n');
+          const payload = { response: { usageMetadata: {
+            promptTokenCount: trigger.triggerTokens, totalTokenCount: trigger.triggerTokens,
+          } } };
+          response.write(`data: ${JSON.stringify(payload)}\r\n\r\n`);
+        }
+        response.end();
+      });
+      return;
+    }
     response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
     if (inventory.wantsResponse(request.url)) collectResponse(incoming, inventory, request);
+    if (tracking) {
+      incoming.once('end', () => {
+        if (!succeeded()) return;
+        try { nativeCompact.onSuccess(); } catch { /* Count bookkeeping must not break model traffic. */ }
+      });
+    }
     incoming.pipe(response);
   };
   function onError(error) {
@@ -309,9 +384,14 @@ async function startCloudProxy({
   async function serveExternal(method, url, model, value, response) {
     inventory.outline(url, value.request?.contents);
     const result = await external.handle(value, response);
-    if (result) inventory.externalCall(url, { ...result, model });
+    if (result?.shape) inventory.externalCall(url, { ...result, model });
+    // A Lab model ID must never reach Google, even when its Compact override fails.
+    const isExternalModel = typeof external.modelPrefix === 'string' && external.modelPrefix.length > 0 &&
+      typeof model === 'string' && model.startsWith(external.modelPrefix);
+    if (result?.fallbackToUpstream && !isExternalModel && !response.headersSent && !response.destroyed) return 'fallback';
     const aborted = result?.cancelled || (response.destroyed && !response.writableFinished);
     inventory.record({ method, url, model, status: aborted ? 'aborted' : response.statusCode });
+    return undefined;
   }
 
   const handle = async (request, response) => {
@@ -333,7 +413,8 @@ async function startCloudProxy({
     const rewritesExperiments = pathname === EXPERIMENTS_PATH && external?.rewriteExperiments;
     if (!routesGeneration && !rewritesExperiments) {
       const rewrite = pathname === CATALOGUE_PATH ? external?.rewriteCatalogue : undefined;
-      await forward(context, request, response, { rewrite });
+      const observeCatalogue = pathname === CATALOGUE_PATH && !rewrite ? external?.observeCatalogue : undefined;
+      await forward(context, request, response, { rewrite, observeCatalogue });
       return;
     }
     let body;
@@ -360,18 +441,22 @@ async function startCloudProxy({
       // External generations never reach Google and are listed apart from Google traffic.
       const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, value, response);
       externalGenerations.set(response, generation);
+      let disposition;
       try {
-        await generation;
+        disposition = await generation;
       } finally {
         externalGenerations.delete(response);
       }
-      return;
+      if (disposition !== 'fallback') return;
     }
     if (body.length && body.length <= MAX_SAMPLE) inventory.sampleRequest(request.method, request.url, value);
     const rewrite = rewritesExperiments
       ? document => external.rewriteExperiments(document, () => fetchExperimentCatalogue(context, request, response, value))
       : undefined;
-    await forward(context, request, response, { body, model, jsonParsingSkipped: skipLargeParse && isJson(contentType), rewrite });
+    const nativeCompact = routesGeneration && value ? external?.observeNativeGeneration?.(value) : undefined;
+    await forward(context, request, response, {
+      body, model, jsonParsingSkipped: skipLargeParse && isJson(contentType), rewrite, nativeCompact,
+    });
   };
   let host;
   const server = http.createServer((request, response) => {

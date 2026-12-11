@@ -15,6 +15,8 @@ const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { isAutoReviewRequest } = require('./auto-review.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
+const { isCompactRequest, isCountableConversationRequest } = require('./compact-config.cjs');
+const { conversationKeyOf } = require('./compact-tracker.cjs');
 
 function errorBody(status, message) {
   return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
@@ -125,23 +127,28 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
 
 function createNativeRoute({
   listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity, onSiwcGeneration,
-  autoReview,
+  autoReview, compact, compactTracker,
 }) {
   function matches(model, envelope) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return (typeof model === 'string' && model.startsWith(MODEL_PREFIX)) ||
-      Boolean(autoReview && isAutoReviewRequest(envelope?.request) && autoReview.isActive());
+      Boolean(autoReview && isAutoReviewRequest(envelope?.request) && autoReview.isActive()) ||
+      Boolean(compact?.isModelOverrideActive() && isCompactRequest(envelope));
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
-  async function handle(envelope, response, { geminiRest = false, cacheSessionId } = {}) {
+  async function handle(envelope, response, { geminiRest = false, cacheSessionId, skipCompactOverride = false } = {}) {
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
     });
     const original = structuredClone(envelope.request || {});
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
+    const convKey = conversationKeyOf(envelope, cacheSessionId);
     let isReview = Boolean(autoReview && isAutoReviewRequest(original) && autoReview.isActive());
+    const isCompact = !isReview && isCompactRequest(envelope, { geminiRest });
+    let compactOverride = false;
+    let compactFallback = false;
     const reviewFailure = () => ({
       autoReview: true, originalModel: envelope.model,
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
@@ -152,7 +159,17 @@ function createNativeRoute({
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 }, failed: true,
     });
-    let variant, connection, reviewTarget;
+    const buildCompactFallbackResult = (extra = {}) => ({
+      compact: true, originalModel: envelope.model,
+      session: sessionId ? digest(sessionId).slice(0, 8) : null,
+      requestType: envelope.requestType,
+      userTurns: (original.contents || []).filter(content => content.role === 'user' &&
+        (content.parts || []).some(part => typeof part.text === 'string')).length,
+      shape: prefixShape(original), systemUpdate: false,
+      generations: 0, postAttempts: 0, usageReports: 0,
+      cacheUsage: { promptTokens: 0, cachedTokens: 0 }, ...extra,
+    });
+    let variant, connection, reviewTarget, compactTarget;
     try {
       if (isReview) {
         reviewTarget = await autoReview.resolve(controller.signal);
@@ -161,8 +178,25 @@ function createNativeRoute({
           if (!envelope.model?.startsWith(MODEL_PREFIX)) throw new Error('审查配置已切回原版默认，请重试。');
           isReview = false;
         }
+      } else if (isCompact && !skipCompactOverride && compact?.isModelOverrideActive()) {
+        try {
+          compactTarget = await compact.resolve(controller.signal);
+          if (compactTarget) {
+            ({ variant, connection } = compactTarget);
+            compactOverride = true;
+          } else if (!envelope.model?.startsWith(MODEL_PREFIX)) {
+            return { fallbackToUpstream: true };
+          }
+        } catch (error) {
+          if (controller.signal.aborted) return buildCompactFallbackResult({ cancelled: true });
+          compactFallback = true;
+          console.warn(`[agy-lab] 自定义 Compact 模型不可用，稍后回退到原模型：${modelFailureMessage(error)}`);
+          if (!envelope.model?.startsWith(MODEL_PREFIX)) {
+            return buildCompactFallbackResult({ compactFallback: true, fallbackToUpstream: true, failed: true });
+          }
+        }
       }
-      if (!reviewTarget) {
+      if (!isReview && !compactOverride) {
         variant = resolveVariant(envelope.model, listConnections());
         if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
         connection = await getConnection(variant.connectionId, controller.signal);
@@ -182,11 +216,19 @@ function createNativeRoute({
     let signatureContext, prepared;
     try {
       signatureContext = await signatures.track({
-        connectionId: isReview ? `auto-review:${reviewTarget.targetKey}` : connection.id,
+        connectionId: isReview ? `auto-review:${reviewTarget.targetKey}`
+          : compactOverride ? `compact:${compactTarget.targetKey}` : connection.id,
         sessionId: original.sessionId, cliReferences: geminiRest,
       }, original.contents);
       if (isReview) {
         const key = `agy-lab-review-${digest(reviewTarget.targetKey, connection.model, sessionId || '')}`;
+        const offeredNames = (original.tools || []).flatMap(group => group.functionDeclarations || []).map(tool => tool.name);
+        prepared = {
+          request: original, cache: { key, session: sessionId ? key : undefined },
+          offered: offeredNames.length ? new Set(offeredNames) : undefined,
+        };
+      } else if (compactOverride) {
+        const key = `agy-lab-compact-${digest(compactTarget.targetKey, connection.model, sessionId || '')}`;
         const offeredNames = (original.tools || []).flatMap(group => group.functionDeclarations || []).map(tool => tool.name);
         prepared = {
           request: original, cache: { key, session: sessionId ? key : undefined },
@@ -201,6 +243,9 @@ function createNativeRoute({
     const { request, cache, offered } = prepared;
     const result = {
       ...(isReview ? { autoReview: true, originalModel: envelope.model } : {}),
+      ...(compactOverride ? { originalModel: envelope.model } : {}),
+      ...(compactOverride || isCompact ? { compact: true } : {}),
+      ...(compactFallback ? { compactFallback: true } : {}),
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
       providerModel: connection.model,
@@ -215,7 +260,9 @@ function createNativeRoute({
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
+    let forwardedChunks = 0;
     async function forward(chunk) {
+      forwardedChunks++;
       for (const candidate of chunk.candidates || []) {
         const parts = candidate.content?.parts || [];
         await signatureContext.conceal(parts);
@@ -235,7 +282,7 @@ function createNativeRoute({
     }
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
-    const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
+    let liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
     let responseHeaders;
     let limitHit = false;
     try {
@@ -244,12 +291,49 @@ function createNativeRoute({
         signal: controller.signal, cache, onPhase: liveActivity?.update,
         onResponseHeaders: headers => { responseHeaders = headers; },
       }, offered, forward, result);
+      const produced = forwardedChunks > 0 && !controller.signal.aborted;
+      if (isCompact && produced) compactTracker?.recordCompactSuccess(convKey, envelope.model);
+      else if (!isCompact && !isReview && produced && compact && compactTracker &&
+          isCountableConversationRequest(envelope, { geminiRest })) {
+        const settings = compact.autoCompactSettings();
+        if (settings.enabled) {
+          const outcome = compactTracker.recordModelSuccess(convKey, envelope.model, settings.threshold);
+          if (outcome.trigger) {
+            const triggerTokens = compactTracker.triggerTokensFor(envelope.model, variant.contextTokens);
+            const trigger = { usageMetadata: { promptTokenCount: triggerTokens, totalTokenCount: triggerTokens } };
+            if (!response.headersSent) response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+            const payload = geminiRest ? trigger : { response: trigger };
+            if (!response.write(`data: ${JSON.stringify(payload)}\r\n\r\n`)) {
+              await once(response, 'drain', { signal: controller.signal });
+            }
+            result.autoCompactTriggered = true;
+          }
+        }
+      }
       response.end();
     } catch (error) {
       if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
       if (controller.signal.aborted) {
         result.cancelled = true;
         return result;
+      }
+      if (compactOverride && !response.headersSent) {
+        liveActivity?.end();
+        liveActivity = null;
+        console.warn(`[agy-lab] 自定义 Compact 模型调用失败，正在回退到原模型：${modelFailureMessage(error, connection.apiKey)}`);
+        if (!envelope.model?.startsWith(MODEL_PREFIX)) {
+          result.compact = true;
+          result.compactFallback = true;
+          result.fallbackToUpstream = true;
+          result.failed = true;
+          return result;
+        }
+        const fallback = await handle(envelope, response, { geminiRest, cacheSessionId, skipCompactOverride: true });
+        if (fallback) {
+          fallback.compact = true;
+          fallback.compactFallback = true;
+        }
+        return fallback;
       }
       result.failed = true;
       const message = `${isReview ? 'Auto 审查模型' : '外部模型'} ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
@@ -266,7 +350,7 @@ function createNativeRoute({
       if (connection.authType === 'siwc' && onSiwcGeneration && (result.postAttempts > 0 || result.generations > 0 || limitHit)) {
         try {
           await onSiwcGeneration({
-            accountId: connection.siwcAccountId || reviewTarget?.config?.accountId,
+            accountId: connection.siwcAccountId || reviewTarget?.config?.accountId || compactTarget?.config?.accountId,
             email: connection.siwcAccountEmail,
             usage: result.usage,
             serviceTier: variant.serviceTier,
@@ -283,15 +367,42 @@ function createNativeRoute({
   function rewriteCatalogue(catalogue) {
     const result = injectCatalogue(catalogue, listConnections(), slotTable);
     onCatalogueSkipped?.(result.skipped);
+    compactTracker?.recordCatalogue(result.catalogue);
     return result.catalogue;
   }
 
-  function canSkipParse(body) {
-    // Auto-review verdict requests must be parsed so they can be rerouted to the review model.
-    return !(autoReview?.isActive() && body.includes('submit_verdict'));
+  function observeCatalogue(catalogue) {
+    compactTracker?.recordCatalogue(catalogue);
   }
 
-  return { matches, handle, rewriteCatalogue, modelPrefix: MODEL_PREFIX, canSkipParse };
+  function observeNativeGeneration(envelope) {
+    const convKey = conversationKeyOf(envelope);
+    const model = envelope?.model ?? envelope?.request?.model;
+    if (!convKey || !model) return null;
+    if (isCompactRequest(envelope)) {
+      return { isCompact: true, willTrigger: false, onSuccess: () => compactTracker?.recordCompactSuccess(convKey, model) };
+    }
+    if (!compact || !compactTracker || !isCountableConversationRequest(envelope)) return null;
+    const settings = compact.autoCompactSettings();
+    if (!settings.enabled) return null;
+    const willTrigger = compactTracker.willTriggerOnSuccess(convKey, model, settings.threshold);
+    return {
+      isCompact: false, willTrigger,
+      onSuccess: () => {
+        const outcome = compactTracker.recordModelSuccess(convKey, model, settings.threshold);
+        return outcome.trigger ? { triggerTokens: compactTracker.triggerTokensFor(model) } : null;
+      },
+    };
+  }
+
+  function canSkipParse(body) {
+    // Auto-review and Compact requests must be parsed for routing and round tracking.
+    return !(autoReview?.isActive() && body.includes('submit_verdict')) &&
+      !(compact?.isModelOverrideActive() && body.includes('checkpoint')) &&
+      !compact?.autoCompactSettings().enabled;
+  }
+
+  return { matches, handle, rewriteCatalogue, observeCatalogue, observeNativeGeneration, modelPrefix: MODEL_PREFIX, canSkipParse };
 }
 
 module.exports = { createNativeRoute };

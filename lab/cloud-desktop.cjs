@@ -5,9 +5,13 @@ const path = require('node:path');
 const { startCloudProxy } = require('./cloud-proxy.cjs');
 const { disableAicodeRouting } = require('./orchestrator-roles.cjs');
 const { createExternalActivityTracker } = require('./external-activity.cjs');
+const { createCompactController } = require('./compact-config.cjs');
+const { createCompactTracker } = require('./compact-tracker.cjs');
 
 const externalActivity = createExternalActivityTracker();
 globalThis.__agyLabExternalActivity = externalActivity;
+// Model call counts for automatic Compact, shared by local, SSH and WSL language servers.
+const compactTracker = createCompactTracker();
 
 let shared;
 let skippedByConnection = new Map();
@@ -32,6 +36,19 @@ function autoReviewController() {
   });
 }
 
+function compactController() {
+  const { app } = require('electron');
+  const connections = require('./connections.cjs');
+  const siwcAccounts = require('./siwc-desktop.cjs');
+  return createCompactController({
+    directory: app.getPath('userData'),
+    listConnections: connections.listConnections,
+    getConnection: connections.resolveConnection,
+    getChatgptAccessToken: siwcAccounts.getAccessToken,
+    listChatgptAccounts: siwcAccounts.list,
+  });
+}
+
 // Returns the endpoint the main language server should use; starts the proxy once per process.
 function nativeRoute() {
   const { app } = require('electron');
@@ -48,6 +65,8 @@ function nativeRoute() {
       listConnections: connections.listConnections,
       getConnection: connections.resolveConnection,
       autoReview: autoReviewController(),
+      compact: compactController(),
+      compactTracker,
       generate,
       activity: externalActivity,
       onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
@@ -79,4 +98,6 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
-module.exports = { sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels, autoReviewController };
+module.exports = {
+  sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels, autoReviewController, compactController,
+};

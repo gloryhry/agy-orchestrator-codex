@@ -254,7 +254,7 @@ class Inventory {
   externalCall(url, {
     model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled, autoReview, originalModel,
-    durationMs, transportFailures,
+    durationMs, transportFailures, compact, compactFallback, autoCompactTriggered,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
@@ -278,6 +278,9 @@ class Inventory {
       ...(unofferedCalls ? { unofferedCalls } : {}),
       ...(autoReview ? { autoReview: true } : {}),
       ...(originalModel ? { originalModel } : {}),
+      ...(compact ? { compact: true } : {}),
+      ...(compactFallback ? { compactFallback: true } : {}),
+      ...(autoCompactTriggered ? { autoCompactTriggered: true } : {}),
       ...(transportFailures?.length ? { durationMs, transportFailures } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);

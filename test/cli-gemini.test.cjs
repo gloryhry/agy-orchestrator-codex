@@ -261,3 +261,53 @@ test('local CLI review traffic uses the configured reviewer while review-only co
   assert.match(await response.text(), /submit_verdict/);
   assert.deepEqual(calls, ['reviewer']);
 });
+
+test('local CLI Compact uses the configured model and appends a bare Gemini usage frame on the trigger round', async context => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { createCompactController, writeCompactConfig } = require('../lab/compact-config.cjs');
+  const { createCompactTracker } = require('../lab/compact-tracker.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cli-compact-'));
+  const appDataDir = path.join(directory, 'gemini', 'agy-lab-cli');
+  const rows = [{ id: 'main', model: 'planner', baseUrl: 'https://example.test/v1', effortOverride: [] },
+    { id: 'summary', model: 'summarizer', baseUrl: 'https://example.test/v1', reviewOnly: true }];
+  const listConnections = () => rows;
+  const getConnection = async id => ({ ...rows.find(row => row.id === id), apiKey: 'provider-key' });
+  writeCompactConfig(directory, { mode: 'connection', connectionId: 'summary', autoCompactEnabled: true, autoCompactThreshold: 2 });
+  const calls = [];
+  const compactTracker = createCompactTracker();
+  const route = createNativeRoute({
+    listConnections, getConnection, signatures: new SignatureStore(), stability: new PromptStability(),
+    compact: createCompactController({ directory, listConnections, getConnection }), compactTracker,
+    generate: async ({ connection, onChunk }) => {
+      calls.push(connection.model);
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: `${connection.model} reply` }] }, finishReason: 'STOP' }] });
+    },
+  });
+  const cli = await listen(createCliHandler({ route, listConnections, token: 'cli-compact-key', appDataDir }));
+  context.after(async () => {
+    cli.server.closeAllConnections(); await new Promise(resolve => cli.server.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const conversation = '0f1e2d3c-4b5a-4968-8776-655443322110';
+  const systemInstruction = { parts: [{ text: [
+    `App Data Directory: ${appDataDir}`, `Conversation ID: ${conversation}`,
+    `Artifact Directory Path: ${path.join(appDataDir, 'brain', conversation)}`,
+  ].join('\n') }] };
+  const send = text => fetch(cli.url + '/v1beta/models/agy-ext-main:streamGenerateContent', {
+    method: 'POST', headers: { 'x-goog-api-key': 'cli-compact-key' },
+    body: JSON.stringify({ systemInstruction, contents: [{ role: 'user', parts: [{ text }] }] }),
+  }).then(response => response.text());
+  assert.doesNotMatch(await send('first'), /usageMetadata/);
+  const second = await send('second');
+  const frames = second.split('\r\n\r\n').filter(Boolean).map(frame => JSON.parse(frame.replace(/^data: /, '')));
+  assert.equal(frames.length, 2);
+  assert.equal(frames[1].response, undefined, 'Gemini REST frames are bare chunks');
+  assert.ok(frames[1].usageMetadata.promptTokenCount > 1_000_000);
+  assert.equal(compactTracker.countOf(conversation, 'agy-ext-main'), 2);
+  const summary = await send('Write a continuation summary for the future context window. Do not call any tools.');
+  assert.match(summary, /summarizer reply/);
+  assert.deepEqual(calls, ['planner', 'planner', 'summarizer']);
+  assert.equal(compactTracker.countOf(conversation, 'agy-ext-main'), 0);
+});

@@ -292,3 +292,18 @@ test('a review-only override opens SSH forwarding even without saved conversatio
   writeAutoReviewConfig(directory, { mode: 'default' });
   assert.equal(await proxy.prepare('another-host'), null);
 });
+
+test('a Compact model or automatic Compact opens SSH forwarding without saved connections', async context => {
+  const { hasCompactConfigActive, writeCompactConfig } = require('../lab/compact-config.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-compact-forward-'));
+  const { store, gate } = setup({ connections: 0 });
+  const proxy = createSshProxy({ store, gate, log: () => {}, hasConnections: () => hasCompactConfigActive(directory) });
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  assert.equal(await proxy.prepare('without-compact'), null);
+  writeCompactConfig(directory, { mode: 'default', autoCompactEnabled: true });
+  assert.equal((await proxy.prepare('auto-compact')).offer, true);
+  writeCompactConfig(directory, { mode: 'connection', connectionId: 'api' });
+  assert.equal((await proxy.prepare('compact-model')).offer, true);
+  writeCompactConfig(directory, { mode: 'default' });
+  assert.equal(await proxy.prepare('another-host'), null);
+});

@@ -18,18 +18,33 @@ const { generate } = require('./provider.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 const { createAutoReviewController } = require('./auto-review.cjs');
 const { createChatgptQuotaStore } = require('./chatgpt-quota.cjs');
+const { createCompactController } = require('./compact-config.cjs');
+const { createCompactTracker } = require('./compact-tracker.cjs');
 
 function cliQuotaObserver(stateDir) {
   const store = createChatgptQuotaStore({ file: path.join(stateDir, 'chatgpt-quota.json'), lock: withCliLock });
   return event => store.recordGeneration(event);
 }
 
-async function startCliRuntime({ listConnections, getConnection, chatgptToken }, stateDir) {
+// Each terminal run counts its own conversations; counts are not shared across runs.
+function cliCompact({ listConnections, getConnection, chatgptToken, listChatgptAccounts }, stateDir) {
+  return {
+    compact: createCompactController({
+      directory: stateDir, listConnections, getConnection, getChatgptAccessToken: chatgptToken,
+      listChatgptAccounts, withLock: withCliLock,
+    }),
+    compactTracker: createCompactTracker(),
+  };
+}
+
+async function startCliRuntime(connections, stateDir) {
+  const { listConnections, getConnection, chatgptToken } = connections;
   const key = randomBytes(32).toString('hex');
   const route = createNativeRoute({
     listConnections,
     getConnection,
     generate,
+    ...cliCompact(connections, stateDir),
     autoReview: createAutoReviewController({
       directory: stateDir, listConnections, getConnection, getChatgptAccessToken: chatgptToken, withLock: withCliLock,
     }),
@@ -75,12 +90,14 @@ async function startCliRuntime({ listConnections, getConnection, chatgptToken },
 // Google sign-in mode: the official CLI talks to Cloud Code through this proxy. Google requests
 // are forwarded byte for byte. Lab's models join the catalogue and are answered locally.
 // The CLI uses the experiments response to choose which models can take either role.
-async function startCliCloudProxy({ listConnections, getConnection, chatgptToken }, stateDir, upstream) {
+async function startCliCloudProxy(connections, stateDir, upstream) {
+  const { listConnections, getConnection, chatgptToken } = connections;
   const inventory = cliInventory(stateDir, 'google');
   const slotFile = path.join(stateDir, 'native-model-slots.json');
   const signatureFile = path.join(stateDir, 'native-signatures.json');
   const route = createNativeRoute({
     listConnections, getConnection, generate,
+    ...cliCompact(connections, stateDir),
     autoReview: createAutoReviewController({
       directory: stateDir, listConnections, getConnection, getChatgptAccessToken: chatgptToken, withLock: withCliLock,
     }),

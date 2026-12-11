@@ -934,3 +934,108 @@ test('lab-panel-popover renders synchronously from pushed and retained snapshots
     assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null);
   }
 });
+
+test('API model panel offers Compact settings over API and ChatGPT models and preserves unrelated fields', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const rows = [
+    { ...savedModel('api-saved', 'saved-api-model', 'http://127.0.0.1:1234/v1', 'api'), efforts: ['low', 'high'] },
+    savedModel('siwc-saved', 'saved-subscription-model', 'https://api.openai.com/v1', 'siwc'),
+  ];
+  const saves = [];
+  let tests = 0;
+  let state = { config: { mode: 'default', autoCompactEnabled: false, autoCompactThreshold: 100 } };
+  const api = {
+    list: async () => rows,
+    siwcAccounts: async () => [
+      { id: 'acct-1', active: true, sharing: true, status: 'connected', account: { email: 'a@example.com' } },
+      { id: 'acct-2', active: false, sharing: true, status: 'connected', account: { email: 'b@example.com' } },
+    ],
+    compactGet: async () => state,
+    compactSet: async input => { saves.push({ ...input }); return { ...input }; },
+    compactTest: async () => { tests++; return 'compact OK'; },
+  };
+  run('lab-panel-models.js');
+  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US', scope: 'api' });
+  await panel.refresh();
+  await flushPanel();
+  const section = findNode(document.body, node => node.dataset.testid === 'agy-lab-compact-section');
+  assert.ok(section);
+  assert.match(section.textContent, /Context Compact/);
+  const [mode, connection, account] = section.querySelectorAll('select');
+  const [auto, threshold] = section.querySelectorAll('input');
+  assert.match(connection.textContent, /saved-api-model/);
+  assert.match(connection.textContent, /saved-subscription-model/, 'subscription models are offered in the API panel');
+  assert.equal(findNode(section, node => node.tagName === 'button').disabled, true);
+
+  auto.checked = true;
+  auto.listeners.get('change')();
+  await flushPanel();
+  assert.deepEqual(saves.at(-1), { mode: 'default', autoCompactEnabled: true, autoCompactThreshold: 100 });
+
+  mode.value = 'connection';
+  mode.listeners.get('change')();
+  await flushPanel();
+  assert.equal(saves.length, 1, 'choosing a saved model mode without a model does not save');
+  // Changing the threshold meanwhile keeps the saved default model, not an empty connection.
+  threshold.value = '3';
+  threshold.listeners.get('change')();
+  await flushPanel();
+  assert.deepEqual(saves.at(-1), { mode: 'default', autoCompactEnabled: true, autoCompactThreshold: 3 });
+
+  mode.value = 'connection';
+  mode.listeners.get('change')();
+  connection.value = 'siwc-saved';
+  connection.listeners.get('change')();
+  await flushPanel();
+  assert.deepEqual(saves.at(-1), { mode: 'connection', connectionId: 'siwc-saved', accountId: null, effort: null,
+    autoCompactEnabled: true, autoCompactThreshold: 3 });
+  assert.equal(account.parentElement.hidden, false, 'ChatGPT models show the account picker');
+  account.value = 'acct-2';
+  account.listeners.get('change')();
+  await flushPanel();
+  assert.equal(saves.at(-1).accountId, 'acct-2');
+  assert.equal(saves.at(-1).autoCompactThreshold, 3);
+
+  const count = saves.length;
+  threshold.value = '0';
+  threshold.listeners.get('change')();
+  await flushPanel();
+  assert.equal(saves.length, count, 'invalid thresholds are not saved');
+  assert.equal(threshold.value, '3');
+  assert.match(document.body.textContent, /integer from 1 to 10000/);
+
+  connection.value = 'api-saved';
+  connection.listeners.get('change')();
+  await flushPanel();
+  assert.equal(account.parentElement.hidden, true, 'API models hide the account picker');
+  findButton(section, 'Test Compact model').listeners.get('click')();
+  await flushPanel();
+  assert.equal(tests, 1);
+  assert.match(document.body.textContent, /compact OK/);
+
+  state = { config: { mode: 'default', autoCompactEnabled: false, autoCompactThreshold: 100 }, error: 'Compact config is corrupt' };
+  await panel.refresh();
+  await flushPanel();
+  assert.match(section.textContent, /Compact config is corrupt/);
+  assert.match(mode.textContent, /Corrupt config/);
+  panel.destroy();
+});
+
+test('Compact settings are absent in the subscription view and without the bridge, and the legacy script parses', async () => {
+  for (const [scope, extra] of [['siwc', { compactGet: async () => ({ config: { mode: 'default' } }) }], ['api', {}]]) {
+    const { sandbox, run, document } = rendererFixture();
+    run('lab-panel-models.js');
+    const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, {
+      api: { list: async () => [], siwcAccounts: async () => [], ...extra }, lang: 'en-US', scope,
+    });
+    await panel.refresh();
+    await flushPanel();
+    assert.equal(findNode(document.body, node => node.dataset.testid === 'agy-lab-compact-section'), undefined, scope);
+    panel.destroy();
+  }
+  const src = fs.readFileSync(path.join(LAB_DIR, 'compact-ui.js'), 'utf8');
+  assert.doesNotThrow(() => new vm.Script(src, { filename: 'compact-ui.js' }));
+  const html = fs.readFileSync(path.join(LAB_DIR, 'connections.html'), 'utf8');
+  for (const id of ['compactMode', 'compactConnection', 'compactAccount', 'compactEffort', 'compactTest',
+    'compactAutoEnabled', 'compactAutoThreshold', 'compactNote']) assert.match(html, new RegExp(`id="${id}"`));
+});

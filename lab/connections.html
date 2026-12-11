@@ -9,6 +9,7 @@
   <script defer src="connections-ui.js"></script>
   <script defer src="lab-panel-core.js"></script>
   <script defer src="auto-review-ui.js"></script>
+  <script defer src="compact-ui.js"></script>
   <script defer src="siwc-quota-ui.js"></script>
   <script defer src="google-accounts-ui.js"></script>
   <script defer src="history-ui.js"></script>
@@ -136,6 +137,33 @@
         <div class="row end"><button id="autoReviewTest" type="button" disabled>测试审查模型</button></div>
       </div>
       <p class="note" id="autoReviewNote" role="status"></p>
+    </section>
+
+    <section id="compactSection" aria-labelledby="compactTitle">
+      <h2 id="compactTitle">上下文 Compact</h2>
+      <div class="card">
+        <label class="row field">Compact 模型
+          <select id="compactMode" disabled>
+            <option value="default">原版默认</option>
+            <option value="connection">指定已保存模型</option>
+          </select>
+        </label>
+        <label class="row field" id="compactConnectionRow" hidden>已保存模型
+          <select id="compactConnection" disabled></select>
+        </label>
+        <label class="row field" id="compactAccountRow" hidden>ChatGPT 账号
+          <select id="compactAccount" disabled></select>
+        </label>
+        <label class="row field" id="compactEffortRow" hidden>推理档位
+          <select id="compactEffort" disabled></select>
+        </label>
+        <div class="row end"><button id="compactTest" type="button" disabled>测试 Compact 模型</button></div>
+        <div class="row field">
+          <label class="check grow"><input id="compactAutoEnabled" type="checkbox" disabled>达到轮次自动 Compact</label>
+          <label class="context">每模型轮次<input id="compactAutoThreshold" type="number" min="1" max="10000" step="1" disabled></label>
+        </div>
+      </div>
+      <p class="note" id="compactNote" role="status"></p>
     </section>
 
     <section aria-labelledby="subscriptionTitle">

@@ -313,3 +313,21 @@ test('CLI review commands work without a chat model or keychain and hide review-
   await cli('auto-review', 'default');
   await assert.rejects(cli('auto-review', 'test'), /请先选择/);
 });
+
+test('CLI compact commands configure the Compact model and automatic Compact without a keychain', async t => {
+  const dir = temporary(t);
+  const env = { HOME: dir, AGY_LAB_CLI_HOME: dir, PATH: process.env.PATH };
+  const cli = (...args) => run(process.execPath, [path.resolve(__dirname, '../lab/cli-launcher.cjs'), ...args], { env });
+  assert.match((await cli('compact')).stdout, /原版默认[\s\S]*关闭，每个模型 100 轮/);
+  fs.writeFileSync(path.join(dir, 'connections.json'), JSON.stringify([
+    { id: 'main', model: 'planner', baseUrl: 'https://example.test/v1', effortOverride: [] },
+  ]));
+  assert.match((await cli('compact', 'model', 'main', '--effort', 'low')).stdout, /planner/);
+  assert.match((await cli('compact', 'auto', 'on', '--rounds', '5')).stdout, /开启，每个模型 5 轮/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'compact-config.json'))), {
+    mode: 'connection', connectionId: 'main', accountId: null, effort: 'low', autoCompactEnabled: true, autoCompactThreshold: 5,
+  });
+  await assert.rejects(cli('compact', 'auto', '--rounds', '0'), /1 至 10000/);
+  assert.match((await cli('compact', 'default')).stdout, /恢复原版默认/);
+  assert.match((await cli('compact', 'show')).stdout, /原版默认[\s\S]*开启，每个模型 5 轮/);
+});

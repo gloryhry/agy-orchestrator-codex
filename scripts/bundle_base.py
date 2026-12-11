@@ -173,6 +173,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'list', 'discover', 'save-discovered', 'test', 'remove',
         'set-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'set-placement', 'auto-review-get', 'auto-review-set', 'auto-review-test',
+        'compact-get', 'compact-set', 'compact-test',
         'history-mode', 'set-history-mode',
         'proxy-state', 'set-proxy', 'refresh-proxy',
         'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
