@@ -49,7 +49,7 @@ class StandaloneInstallTest(unittest.TestCase):
                     patch.object(install.subprocess, 'run', side_effect=build):
                 self.assertEqual(install.find_source(None), source.resolve())
                 launcher = install.install_standalone(source, project / 'applications')
-            self.assertEqual(launcher, project / 'applications/Antigravity Lab/agy-lab')
+            self.assertEqual(launcher.resolve(), (project / 'applications/Antigravity Lab/agy-lab').resolve())
             self.assertTrue(launcher.is_file())
             self.assertIn(source, commands[0])
             self.assertEqual((resources / 'app.asar').read_bytes(), b'official')
