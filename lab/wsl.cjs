@@ -2,12 +2,19 @@
 
 const { bundledLinuxServer } = require('./linux-server.cjs');
 
-const MISSING_SERVER = '此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。';
+const LINUX_ARCH = new Map([
+  ['aarch64', 'arm64'], ['arm64', 'arm64'], ['x86_64', 'x64'], ['amd64', 'x64'],
+]);
 const LINK_SCRIPT = `lab="$HOME/.agy-lab/gemini"; orig="$HOME/.gemini"
 for rel in GEMINI.md skills config/skills; do
   src="$orig/$rel"; dst="$lab/$rel"
   if [ ! -e "$src" ]; then
-    if [ -e "$dst" ] && [ ! -L "$dst" ]; then mkdir -p "$(dirname "$src")" && mv "$dst" "$src" || continue
+    [ ! -L "$src" ] || continue
+    if [ -e "$dst" ] && [ ! -L "$dst" ]; then
+      # Both entries have the same basename. Name the parent so mv cannot nest
+      # the Lab copy inside a Skills directory built by another app.
+      parent=$(dirname "$src")
+      mkdir -p "$parent" && mv -n "$dst" "$parent/" && [ ! -e "$dst" ] || continue
     elif [ "$rel" != GEMINI.md ]; then mkdir -p "$src" || continue
     else continue
     fi
@@ -22,18 +29,27 @@ const FORWARDED_AUTH_APP = 'ANTIGRAVITY_AUTH_SUCCESS_APP/u';
 let warnedUnreachable = false;
 let active = false;
 
-function linuxServer() {
-  const server = bundledLinuxServer();
-  if (!server) throw new Error(MISSING_SERVER);
-  return server;
+function hasBundledServer() {
+  return Boolean(bundledLinuxServer('x64') || bundledLinuxServer('arm64'));
 }
 
-function installDir(version) {
-  return `$HOME/.agy-lab-server/bin/${version}-${linuxServer().sha256.slice(0, 12)}`;
-}
-
-function bundledServer() {
-  return linuxServer().path;
+async function resolveDistroServer(distro, version, execWsl) {
+  if (typeof version !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(version)) {
+    throw new Error('无效的 WSL 语言服务版本。');
+  }
+  // Windows may be running the x64 desktop under emulation on an ARM64 host.
+  const result = await execWsl(['-d', distro, '--exec', 'sh', '-c', 'uname -m && (getconf LONG_BIT 2>/dev/null || :)']);
+  const [machine, wordSize] = result.trim().split(/\s+/);
+  const arch = LINUX_ARCH.get(machine);
+  if (!arch) throw new Error(`此 Lab 版本不支持 WSL 发行版「${distro}」的架构 ${machine || '未知'}。`);
+  if (wordSize === '32') throw new Error(`此 Lab 版本不支持 WSL 发行版「${distro}」的 32 位用户空间。`);
+  const server = bundledLinuxServer(arch);
+  if (!server) {
+    const option = arch === 'arm64' ? '--linux-server-arm64' : '--linux-server';
+    throw new Error(`WSL 发行版「${distro}」需要 Linux ${arch} 语言服务，此 Lab 构建未包含，请在构建时加上 ${option}。`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(server.sha256)) throw new Error('WSL 语言服务校验值无效，请重新构建 Lab。');
+  return { path: server.path, sha256: server.sha256, installVersion: `${version}-${server.sha256.slice(0, 12)}` };
 }
 
 function forwardEnv(env) {
@@ -115,8 +131,8 @@ async function prepareServer(distro, proxyEndpoint, officialEndpoint, nat) {
 
 module.exports = {
   LINK_SCRIPT,
-  installDir,
-  bundledServer,
+  hasBundledServer,
+  resolveDistroServer,
   forwardEnv,
   proxyReachable,
   prepareServer,

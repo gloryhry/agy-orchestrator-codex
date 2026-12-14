@@ -39,7 +39,7 @@ function updateControls() {
   const quotaBusy = busy || Boolean(window.siwcQuotaUi?.isRefreshing?.());
   if ($('siwcQuotaRefresh')) $('siwcQuotaRefresh').disabled = quotaBusy;
   if ($('siwcUsageLink')) $('siwcUsageLink').disabled = busy;
-  if ($('siwcCodexBridge')) $('siwcCodexBridge').disabled = quotaBusy;
+  if ($('siwcCodexBridge')) $('siwcCodexBridge').disabled = quotaBusy || !window.siwcQuotaUi?.canSetBridge();
   $('newSource').hidden = sourceMode === 'custom';
   $('newSource').disabled = busy;
   $('picker').hidden = !availableModels.length;
@@ -117,28 +117,55 @@ async function runBusy(message, operation, status = $('status')) {
   }
 }
 
-// Edits the context size in thousands of tokens; the language server picks it up on restart.
-function contextField(row) {
+// Edits a context size in thousands of tokens; the language server picks it up on restart.
+function tokenField({ label, title, tokens, executor = false, onSave, statusText }) {
   const field = document.createElement('label');
   const input = document.createElement('input');
   field.className = 'context';
-  field.title = '上下文大小，重启 Lab 后生效';
+  field.title = title;
   input.type = 'number';
   input.min = '8';
   input.max = '10000';
   input.step = 'any';
-  input.value = String(row.contextTokens / 1000);
+  if (executor) input.placeholder = '跟随主模型';
+  if (tokens != null) input.value = String(tokens / 1000);
   input.disabled = busy;
   input.onchange = () => runBusy('正在保存…', async () => {
     try {
-      const saved = await api.setContext(row.id, Math.round(Number(input.value) * 1000));
-      $('status').textContent = `${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`;
+      const reset = executor && !input.value && !input.validity?.badInput;
+      const saved = await onSave(reset ? null : Math.round(Number(input.value) * 1000));
+      $('status').textContent = statusText(saved, reset);
     } finally {
       await renderConnections();
     }
   });
-  field.append('上下文', input, 'K');
+  const unit = document.createElement('span');
+  unit.textContent = 'K';
+  field.append(label, input, unit);
   return field;
+}
+
+function contextField(row) {
+  return tokenField({
+    label: '上下文',
+    title: '上下文大小，重启 Lab 后生效',
+    tokens: row.contextTokens,
+    onSave: tokens => api.setContext(row.id, tokens),
+    statusText: saved => `${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`,
+  });
+}
+
+function orchestratorContextField(row) {
+  return tokenField({
+    label: '编排执行',
+    title: '单位为 K，留空跟随当前会话的主模型上限，重启 Lab 后生效',
+    tokens: row.orchestratorContextTokens,
+    executor: true,
+    onSave: tokens => api.setOrchestratorContext(row.id, tokens),
+    statusText: (saved, reset) => reset
+      ? `${row.model} 的编排执行已恢复跟随当前会话的主模型，重启 Lab 后生效。`
+      : `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,
+  });
 }
 
 // Picks the request format of a compatible provider; it applies from the next request.
@@ -351,7 +378,7 @@ async function renderConnections() {
     title.className = 'grow';
     name.className = 'name';
     address.className = 'address';
-    name.textContent = row.model;
+    name.textContent = row.label ?? row.model;
     address.textContent = row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl;
     title.append(name, address);
     if (row.skippedModels?.length) {
@@ -389,7 +416,7 @@ async function renderConnections() {
     for (const speed of row.speedOptions || []) controls.append(speedField(row, speed, test));
     if (row.wireApiChoosable) controls.append(wireApiField(row));
     if (row.cacheProfileChoosable) controls.append(cacheProfileField(row));
-    controls.append(placementField(row), imageField(row), effortsField(row), contextField(row), actions);
+    controls.append(placementField(row), imageField(row), effortsField(row), contextField(row), orchestratorContextField(row), actions);
     item.append(header, controls);
     $('list').append(item);
   }
@@ -506,8 +533,12 @@ $('selectAll').onchange = () => {
 $('form').onsubmit = event => {
   event.preventDefault();
   const input = { ...sourceInput(), models: availableModels.filter(model => selectedModels.has(model.id)) };
-  runBusy('正在添加模型…', async () => {
+  runBusy('正在保存模型…', async () => {
     const saved = await api.saveDiscovered(input);
+    if (saved === null) {
+      $('status').textContent = '已取消，本批更改未保存。';
+      return;
+    }
     sourceMode = saved[0].authType === 'siwc' ? 'siwc' : 'saved';
     sourceId = saved[0].id;
     $('baseUrl').value = saved[0].baseUrl;
@@ -518,7 +549,7 @@ $('form').onsubmit = event => {
     await renderConnections();
     const host = new URL(saved[0].baseUrl);
     const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
-    $('status').textContent = `已添加 ${saved.length} 个模型。重启 Antigravity Lab 后，可在模型菜单和 Orchestrator Settings 中选择。` +
+    $('status').textContent = `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单和 Orchestrator Settings。` +
       (cleartext ? '该地址使用未加密的 HTTP，API Key 和对话会在内网中明文传输。' : '');
   });
 };

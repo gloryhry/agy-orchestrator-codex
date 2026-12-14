@@ -275,11 +275,14 @@ const OPTIONAL = {
   markdown: has('plannerResponse', 'disableBrowserPreview:', 'latexFeature'),
   convActions: has('forceStopCascadeTree:', 'deleteCascadeTrajectory:', 'handleMarkAsRead:', 'handleMarkAsUnread:', 'handleUnpin:'),
 };
-const HOOKS = {
+const REQUIRED_HOOKS = {
   resolve: short(900, has('lookupCustomModelInfo', 'customModelInfoOverride', 'checkpointConfig=void 0')),
   segment: has('getStepRendererConfig:', 'hasBeenCollapsed:', 'leadingSteps:'),
   menu: s => /^function\s+[\w$]+\(\w+,\{onRenameClick:/.test(s) && has('onRestoreClick:', 'onCreateGroup:')(s),
+};
+const OPTIONAL_HOOKS = {
   sidebarItems: has('onlyShowFirstFewConvos', 'show-more-', 'See all ('),
+  nativeContextMenu: short(600, has('showContextMenu', 'Failed to display native context menu')),
 };
 
 function selectBindings({ bindings, assignments }) {
@@ -295,8 +298,9 @@ function selectBindings({ bindings, assignments }) {
   for (const [key, predicate] of Object.entries({ ...REQUIRED, ...OPTIONAL })) {
     select(key, candidates.filter(e => e.callable && predicate(e.callable)).map(e => e.name), key in REQUIRED);
   }
-  for (const [key, predicate] of Object.entries(HOOKS)) {
-    const name = select(key, candidates.filter(e => predicate(e.callable || e.body)).map(e => e.name), key !== 'sidebarItems', true);
+  for (const [key, predicate] of Object.entries({ ...REQUIRED_HOOKS, ...OPTIONAL_HOOKS })) {
+    const matches = candidates.filter(e => predicate(e.callable || e.body)).map(e => e.name);
+    const name = select(key, matches, key in REQUIRED_HOOKS, true);
     if (!name) continue;
     const entry = bindings.get(name);
     if (entry.kind !== 'function') missing.push(`${key} (${name} is not a top-level function declaration)`);

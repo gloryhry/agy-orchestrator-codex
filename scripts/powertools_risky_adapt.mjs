@@ -12,6 +12,12 @@ const LAB_RISKY_RESET = {
 const NON_PORTABLE = [...Object.keys(LAB_RISKY_RESET), 'labRiskyMigrated', 'updateChannel'];
 
 function patchSettings(src, replace) {
+  // A stale backup cannot establish current consent. Reuse the existing migration gate.
+  if (src.includes('const backupPath =')) {
+    src = replace(src, 'normalizeSettings(backup.data)',
+      'normalizeSettings(globalThis.__agyLabPowertoolsPaths ? { ...backup.data, labRiskyMigrated: false } : backup.data)',
+      'do not restore experimental permissions from a settings backup');
+  }
   src = replace(src, '  ...WEBDAV_DEFAULTS,', '  ...WEBDAV_DEFAULTS,\n  labBackgroundQuotaSync: false,\n  labForceQuotaRefresh: false,\n  labSideQuestionFork: false,\n  labRiskyMigrated: false,', 'risk settings defaults');
   src = replace(src, 'betaPromptEnhanceContext: true,', 'betaPromptEnhanceContext: !globalThis.__agyLabPowertoolsPaths,', 'workspace context defaults off in Lab');
   src = replace(src, '      return this.set({ ...DEFAULT_SETTINGS });',

@@ -1,5 +1,6 @@
 import hashlib
 import io
+import struct
 import sys
 import tempfile
 import unittest
@@ -87,6 +88,28 @@ class ElectronPreparationTest(unittest.TestCase):
             source = Path(temporary)
             (source / "antigravity").touch()
             self.assertEqual(installer_dependencies.archive_for_source(source), "electron-v44.9.1-linux-x64.zip")
+
+    def test_selects_arm64_archives_and_caches_the_arm64_server(self):
+        from test_platform_windows import minimal_pe
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            windows = root / "windows"
+            linux = root / "linux"
+            for source in (windows, linux):
+                (source / "resources" / "bin").mkdir(parents=True)
+            (windows / "Antigravity.exe").touch()
+            (windows / "resources" / "bin" / "language_server.exe").write_bytes(minimal_pe(0xAA64))
+            (linux / "antigravity").touch()
+            server = linux / "resources" / "bin" / "language_server"
+            server.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183) + b"arm64")
+            self.assertEqual(installer_dependencies.archive_for_source(windows), "electron-v44.9.1-win32-arm64.zip")
+            self.assertEqual(installer_dependencies.archive_for_source(linux), "electron-v44.9.1-linux-arm64.zip")
+            digest = hashlib.sha256(server.read_bytes()).hexdigest()
+            with patch.dict(installer_dependencies.LINUX_ARM64_SERVER_SHA256, {"2.39.0": digest}, clear=True):
+                cached = installer_dependencies.cache_linux_server(server, "2.39.0", root / "cache")
+                self.assertEqual(cached.name, "language_server-linux-arm64")
+                self.assertEqual(installer_dependencies.cached_linux_server("2.39.0", root / "cache", "arm64"), cached)
 
     def test_installs_missing_asar_in_the_project(self):
         with tempfile.TemporaryDirectory() as temporary:

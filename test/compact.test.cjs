@@ -560,6 +560,24 @@ test('a Compact stream interrupted after output neither retries internally nor f
   assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 1);
 });
 
+test('native automatic Compact callbacks count one completed round and reset once at checkpoint', async context => {
+  const f = await routeFixture(context);
+  f.compact.write({ mode: 'default', autoCompactEnabled: true, autoCompactThreshold: 1 });
+  const request = { model: LAB_MODEL, requestType: 'agent', cascadeId: 'conv-1' };
+  const tracking = f.route.observeNativeGeneration(request);
+  assert.equal(tracking.willTrigger, true);
+  const trigger = tracking.onSuccess();
+  assert.ok(trigger.triggerTokens >= FALLBACK_TRIGGER_TOKENS);
+  assert.equal(tracking.onSuccess(), null, 'repeated completion hooks cannot count the same turn twice');
+  assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 1);
+
+  const checkpoint = f.route.observeNativeGeneration({ ...request, requestType: 'checkpoint' });
+  assert.equal(checkpoint.isCompact, true);
+  checkpoint.onSuccess();
+  checkpoint.onSuccess();
+  assert.equal(f.compactTracker.countOf('conv-1', LAB_MODEL), 0);
+});
+
 test('cancelled Compact generation does not retry or fall back to the original model', async () => {
   const { EventEmitter } = require('node:events');
   const response = new EventEmitter();

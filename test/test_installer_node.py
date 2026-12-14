@@ -1,3 +1,4 @@
+import ctypes
 import hashlib
 import io
 import os
@@ -8,17 +9,18 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import installer_host  # noqa: E402
 import installer_node  # noqa: E402
 
 
 def release_archive(target):
     folder = f"node-v{installer_node.NODE_VERSION}-{target}"
     data = io.BytesIO()
-    if target == "win-x64":
+    if target.startswith("win-"):
         with zipfile.ZipFile(data, "w") as archive:
             archive.writestr(folder + "/node.exe", b"node fixture")
             archive.writestr(folder + "/npm.cmd", b"npm fixture")
@@ -44,13 +46,39 @@ class NodePreparationTest(unittest.TestCase):
             ("Darwin", "arm64", "darwin-arm64"),
             ("Darwin", "x86_64", "darwin-x64"),
             ("Linux", "x86_64", "linux-x64"),
+            ("Linux", "aarch64", "linux-arm64"),
             ("Windows", "AMD64", "win-x64"),
+            ("Windows", "ARM64", "win-arm64"),
         ]
         for system, machine, expected in cases:
             with self.subTest(system=system, machine=machine), \
                     patch.object(installer_node.platform, "system", return_value=system), \
-                    patch.object(installer_node.platform, "machine", return_value=machine):
+                    patch.object(installer_host.platform, "machine", return_value=machine), \
+                    patch.object(installer_host, "_windows_native_machine", return_value=None), \
+                    patch.object(installer_host.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
                 self.assertEqual(installer_node.node_platform(), expected)
+
+    def test_windows_x64_emulation_uses_native_arm64_node(self):
+        kernel = Mock()
+        kernel.GetCurrentProcess.return_value = -1
+
+        def probe(_handle, process_arch, native_arch):
+            ctypes.cast(process_arch, ctypes.POINTER(ctypes.c_ushort)).contents.value = 0x8664
+            ctypes.cast(native_arch, ctypes.POINTER(ctypes.c_ushort)).contents.value = 0xAA64
+            return 1
+
+        kernel.IsWow64Process2.side_effect = probe
+        with patch.object(ctypes, "WinDLL", return_value=kernel, create=True), \
+             patch.object(installer_node.platform, "system", return_value="Windows"), \
+             patch.object(installer_host.platform, "machine", return_value="AMD64"):
+            self.assertEqual(installer_node.node_platform(), "win-arm64")
+
+    def test_macos_rosetta_uses_native_arm64_node(self):
+        with patch.object(installer_node.platform, "system", return_value="Darwin"), \
+             patch.object(installer_host.platform, "machine", return_value="x86_64"), \
+             patch.object(installer_host.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "1\n", "")) as probe:
+            self.assertEqual(installer_node.node_platform(), "darwin-arm64")
+            probe.assert_called_once_with(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], capture_output=True, text=True)
 
     def test_reuses_system_node_with_asar_or_usable_npm(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -146,6 +174,22 @@ class NodePreparationTest(unittest.TestCase):
             self.assertEqual(installer_node.npm_command(npm, root / "node.exe"), [
                 str(root / "node.exe"), str(cli),
             ])
+
+    def test_windows_arm64_private_node_uses_windows_layout(self):
+        data = release_archive("win-arm64")
+        archives = dict(installer_node.NODE_ARCHIVES)
+        archives["win-arm64"] = ("zip", hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(installer_node, "node_platform", return_value="win-arm64"), \
+                    patch.object(installer_node, "NODE_ARCHIVES", archives), \
+                    patch.object(installer_node.urllib.request, "urlopen", lambda *_args, **_kwargs: io.BytesIO(data)), \
+                    patch.object(installer_node.subprocess, "check_output", return_value="v22.23.2\n"), \
+                    patch.object(installer_node.subprocess, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0)):
+                bin_dir = installer_node.prepare_project_node(root)
+            self.assertEqual(bin_dir, root / f"node-v{installer_node.NODE_VERSION}-win-arm64")
+            self.assertTrue((bin_dir / "node.exe").is_file())
+            self.assertTrue((bin_dir / "npm.cmd").is_file())
 
 
 if __name__ == "__main__":

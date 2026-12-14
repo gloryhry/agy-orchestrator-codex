@@ -4,7 +4,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
-const { createCliHandler } = require('./cli-gemini.cjs');
+const { createGeminiRestHandler } = require('./gemini-rest.cjs');
 const { cliInventory } = require('./cli-inventories.cjs');
 const { Inventory } = require('./cloud-inventory.cjs');
 const { startCloudProxy } = require('./cloud-proxy.cjs');
@@ -56,7 +56,7 @@ async function startCliRuntime(connections, stateDir) {
   });
   const inventoryRun = cliInventory(stateDir, 'local');
   const inventory = new Inventory(inventoryRun.file);
-  const handle = createCliHandler({
+  const handle = createGeminiRestHandler({
     route, listConnections, token: key, inventory, appDataDir: path.join(stateDir, 'gemini', 'agy-lab-cli'),
   });
   const pending = new Set();

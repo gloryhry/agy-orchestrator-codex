@@ -3,9 +3,12 @@
 const { isDeepStrictEqual } = require('node:util');
 const { digest } = require('./prefix-shape.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
+const { modelThoughtKind, plainSystemInstructionText } = require('./provider-wire.cjs');
 
-function paragraphs(instruction) {
-  const text = (instruction?.parts || []).map(part => part.text || '').join('\n\n');
+function paragraphs(instruction, subscription) {
+  const parts = instruction?.parts || [];
+  const joined = subscription ? plainSystemInstructionText(parts) : undefined;
+  const text = joined ?? parts.map(part => part.text || '').join('\n\n');
   return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim());
 }
 
@@ -71,15 +74,18 @@ function instructionUpdate({ removed, added }) {
   return sections.join('\n\n');
 }
 
+function exceedsParagraphChange(baseParagraphs, currentParagraphs) {
+  if (!baseParagraphs.length) return false;
+  const change = difference(baseParagraphs, currentParagraphs);
+  return change.removed.length + change.added.length > 0.5 * baseParagraphs.length;
+}
+
 function exceedsStableChange(history, length, currentParagraphs) {
   const last = history.updates.at(-1);
   const before = last?.after === length
     ? (history.updates.at(-2) ?? history.initial)
     : (last ?? history.initial);
-  const baseLength = before.current.paragraphs.length;
-  if (!baseLength) return false;
-  const change = difference(before.current.paragraphs, currentParagraphs);
-  return change.removed.length + change.added.length > 0.5 * baseLength;
+  return exceedsParagraphChange(before.current.paragraphs, currentParagraphs);
 }
 
 function availabilityUpdate(unavailable) {
@@ -100,25 +106,45 @@ function planOpening(instruction) {
   return { ...instruction, parts: [...(instruction?.parts || []), { text }] };
 }
 
-function orderedToolPart(part) {
+function orderedFields(value) {
+  const keys = Object.keys(value);
+  if (keys.length < 2) return value;
+  return Object.fromEntries(keys.sort().map(key => [key, value[key]]));
+}
+
+function orderedToolPart(part, orderFields) {
   if (part.functionCall) {
-    const { functionCall } = part;
-    return { ...part, functionCall: { ...functionCall, args: orderedJsonObject(functionCall.args) } };
+    const call = { ...part.functionCall, args: orderedJsonObject(part.functionCall.args) };
+    return { ...part, functionCall: orderFields ? orderedFields(call) : call };
   }
   if (part.functionResponse) {
-    const { functionResponse } = part;
-    return { ...part, functionResponse: { ...functionResponse, response: orderedJsonObject(functionResponse.response) } };
+    const result = { ...part.functionResponse, response: orderedJsonObject(part.functionResponse.response) };
+    return { ...part, functionResponse: orderFields ? orderedFields(result) : result };
   }
   return part;
 }
 
-// Checkpoint the actual order-dependent parts of the history, matching the subscription
-// formatter's treatment of tool objects. Arrays, plain text and reasoning states keep their order.
-function historyKey(contents, length, normalizeToolJson) {
-  const prefix = contents.slice(0, length);
-  return digest(normalizeToolJson
-    ? prefix.map(item => ({ ...item, parts: item.parts?.map(orderedToolPart) }))
-    : prefix);
+function orderedToolItem(item) {
+  return { ...item, parts: item.parts?.map(part => orderedToolPart(part, false)) };
+}
+
+function subscriptionItem(item) {
+  const parts = item.parts?.filter(part =>
+    item.role !== 'model' || part.functionCall || part.functionResponse || !modelThoughtKind(part));
+  // Keep the host's content boundaries for instruction updates. Responses ignores standalone
+  // model thoughts and replays encrypted reasoning only from signatures on tool calls.
+  return orderedFields({ ...item, parts: parts?.map(part => orderedFields(orderedToolPart(part, true))) });
+}
+
+function contentHashes(contents, subscription, normalizeToolJson = subscription) {
+  // Chat replays reasoning text, even when it canonicalizes tool arguments like Responses.
+  return contents.map(item => digest(subscription ? subscriptionItem(item) : normalizeToolJson ? orderedToolItem(item) : item));
+}
+
+function commonPrefixLength(previous, current) {
+  let index = 0;
+  while (index < previous.length && index < current.length && previous[index] === current[index]) index++;
+  return index;
 }
 
 function continues(mark, length, keyAt) {
@@ -185,8 +211,8 @@ function validNotes(notes, limit = Infinity) {
 // Earlier fork versions stored only the final checkpoint. Reuse those updates only
 // after verifying that exact prefix; a rewind before it must establish a new baseline.
 // Old non-plan base/pending states have no opening checkpoint and are not reusable.
-function migrateHistory(history, contents, keyAt) {
-  if (!history || !history.opening || !validNotes(history.updates)) return;
+function migrateHistory(history, contents, keyAt, legacyKeyAt) {
+  if (!history || !validNotes(history.updates)) return;
   if (history.initial) {
     if (!validMark(history.initial.mark) || !validCurrent(history.initial.current) ||
         !validNotes(history.previousUpdates || [], history.initial.mark.length)) return;
@@ -196,11 +222,16 @@ function migrateHistory(history, contents, keyAt) {
           update.after !== update.mark.length || update.after < previous) return;
       previous = update.after;
     }
+    if (legacyKeyAt) {
+      // The previous fork hashed the whole prefix. Only re-key the branch we can verify.
+      if (!rewind(history, contents.length, legacyKeyAt)) return;
+      for (const { mark } of [history.initial, ...history.updates]) mark.key = keyAt(mark.length);
+    }
     return history;
   }
   const mark = history.mark;
-  if (!validMark(mark) || !validCurrent(history.current) || !validNotes(history.updates, mark.length) ||
-      !continues(mark, contents.length, length => historyKey(contents, length, false))) return;
+  if (!history.opening || !validMark(mark) || !validCurrent(history.current) || !validNotes(history.updates, mark.length) ||
+      !continues(mark, contents.length, length => digest(contents.slice(0, length)))) return;
   return {
     opening: history.opening,
     initial: { mark: { length: mark.length, key: keyAt(mark.length) }, current: history.current },
@@ -209,42 +240,113 @@ function migrateHistory(history, contents, keyAt) {
   };
 }
 
-function prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson }) {
-  const { systemInstruction, contents = [] } = request;
-  if (!session) {
-    if (!unavailable.length) return { systemInstruction };
-    const parts = [...(systemInstruction?.parts || []), { text: '\n\n' + availabilityUpdate(unavailable) }];
-    return { systemInstruction: { ...systemInstruction, parts } };
+function statelessInstructions(systemInstruction, unavailable) {
+  return { systemInstruction: unavailable.length ? withNote(systemInstruction, availabilityUpdate(unavailable)) : systemInstruction };
+}
+
+function updatesFor(history) {
+  return [...(history.previousUpdates || []), ...history.updates].map(({ after, text }) => ({ after, text }));
+}
+
+function prepareCheckpoint(history, systemInstruction, length, keyAt, current, matchedPrefixCount) {
+  // Checkpoint compaction is a one-off call against the warm history. Never mutate session state
+  // so a cancelled or retried checkpoint leaves the active conversation prefix intact.
+  const working = { ...history, updates: [...history.updates] };
+  let stabilityResetReason;
+  if (!continues(working.updates.at(-1)?.mark ?? working.initial.mark, length, keyAt)
+      && !rewind(working, length, keyAt)) {
+    const matched = matchedPrefixCount ?? 0;
+    const kept = working.updates.filter(update => update.after <= matched);
+    const baseline = kept.at(-1) ?? working.initial;
+    if (!matched && exceedsParagraphChange(baseline.current.paragraphs, current.paragraphs)) {
+      return {
+        ...statelessInstructions(systemInstruction, current.unavailable),
+        diagnostics: { contentsCount: length, matchedPrefixCount, stabilityResetReason: 'checkpoint_reset' },
+      };
+    }
+    // A legacy checkpoint only verifies previous notes as a single unit.
+    delete working.previousUpdates;
+    working.updates = kept;
+    stabilityResetReason = 'checkpoint_partial';
   }
+  recordUpdate(working, length, keyAt, current);
+  return {
+    systemInstruction: working.opening,
+    historyUpdates: updatesFor(working),
+    diagnostics: {
+      contentsCount: length,
+      ...(matchedPrefixCount !== undefined ? { matchedPrefixCount } : {}),
+      ...(stabilityResetReason ? { stabilityResetReason } : {}),
+    },
+  };
+}
+
+function prepareInstructions(session, request, {
+  planTools, unavailable = [], unavailableFor = () => unavailable, subscription, isCheckpoint, hashes,
+  normalizeToolJson = subscription,
+}) {
+  const { systemInstruction, contents = [] } = request;
   const length = contents.length;
-  const keyAt = size => historyKey(contents, size, normalizeToolJson);
-  let history = session.history = migrateHistory(session.history, contents, keyAt);
-  // These fields belonged to the removed repetition-based adoption algorithm.
+  if (!session) {
+    return {
+      ...statelessInstructions(systemInstruction, unavailableFor(false)),
+      diagnostics: { contentsCount: length },
+    };
+  }
+  hashes ??= contentHashes(contents, subscription, normalizeToolJson);
+  const matchedPrefixCount = Array.isArray(session.lastHashes) ? commonPrefixLength(session.lastHashes, hashes) : undefined;
+  const keyAt = size => digest(hashes.slice(0, size));
+  const current = { paragraphs: paragraphs(systemInstruction, subscription) };
+  const legacyKeyAt = size => {
+    const prefix = contents.slice(0, size);
+    return digest(normalizeToolJson ? prefix.map(orderedToolItem) : prefix);
+  };
+  let history = migrateHistory(session.history, contents, keyAt,
+    !isCheckpoint && matchedPrefixCount === undefined ? legacyKeyAt : undefined);
+  if (isCheckpoint) {
+    current.unavailable = unavailableFor(Boolean(history));
+    if (!history) return statelessInstructions(systemInstruction, current.unavailable);
+    return prepareCheckpoint(history, systemInstruction, length, keyAt, current, matchedPrefixCount);
+  }
+  session.history = history;
+  // Remove obsolete repetition-based adoption state from persisted CLI sessions.
   delete session.base;
   delete session.pending;
   delete session.pendingCount;
   delete session.baseToolNote;
+  let stabilityResetReason;
   if (history && !continues(history.updates.at(-1)?.mark ?? history.initial.mark, length, keyAt)) {
-    if (!rewind(history, length, keyAt)) history = session.history = undefined;
+    if (!rewind(history, length, keyAt)) {
+      history = session.history = undefined;
+      stabilityResetReason = 'rewind_failed';
+    }
   }
-  const current = { paragraphs: paragraphs(systemInstruction), unavailable };
   if (history && !planTools && exceedsStableChange(history, length, current.paragraphs)) {
     history = session.history = undefined;
+    stabilityResetReason = 'large_system_change';
   }
+  current.unavailable = unavailableFor(Boolean(history));
   if (!history) {
     // Seed initial tool restrictions into the opening prefix. Subsequent changes stay
     // checkpointed; otherwise a fresh session could offer catalogued-but-unavailable tools.
-    const initialNote = unavailable.length ? availabilityUpdate(unavailable) : undefined;
     const opening = planTools ? planOpening(systemInstruction) : systemInstruction;
     history = session.history = {
-      opening: initialNote ? withNote(opening, initialNote) : opening,
+      opening: statelessInstructions(opening, current.unavailable).systemInstruction,
       updates: [],
-      initial: { mark: { length, key: keyAt(length) }, current: { paragraphs: current.paragraphs, unavailable: [...unavailable] } },
+      initial: { mark: { length, key: keyAt(length) }, current },
     };
   }
   recordUpdate(history, length, keyAt, current);
-  const historyUpdates = [...(history.previousUpdates || []), ...history.updates].map(({ after, text }) => ({ after, text }));
-  return { systemInstruction: history.opening, historyUpdates };
+  session.lastHashes = hashes;
+  return {
+    systemInstruction: history.opening,
+    historyUpdates: updatesFor(history),
+    diagnostics: {
+      contentsCount: length,
+      ...(matchedPrefixCount !== undefined ? { matchedPrefixCount } : {}),
+      ...(stabilityResetReason ? { stabilityResetReason } : {}),
+    },
+  };
 }
 
-module.exports = { prepareInstructions };
+module.exports = { contentHashes, commonPrefixLength, prepareInstructions };

@@ -579,24 +579,56 @@
       if (!destroyed) (pickerCard.hidden ? fetchForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
-    function contextControl(row) {
+    function tokenControl({ label, title, tokens, executor = false, onSave, statusText }) {
+      const followsPlanner = executor && tokens == null;
       const input = el('input', {
         className: 'agy-lab-input compact',
         type: 'number',
         min: '8',
         max: '10000',
         step: 'any',
-        value: String(row.contextTokens / 1000),
+        value: followsPlanner ? '' : String(tokens / 1000),
+        placeholder: executor ? txt('跟随主模型', 'Use planner') : undefined,
         disabled: busy,
       });
       input.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
         try {
-          const saved = await api.setContext(row.id, Math.round(Number(input.value) * 1000));
-          setStatus(txt(`${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`, `${row.model} context set to ${saved.contextTokens / 1000}K (restart to apply).`));
+          const reset = executor && !input.value && !input.validity?.badInput;
+          const saved = await onSave(reset ? null : Math.round(Number(input.value) * 1000));
+          setStatus(statusText(saved, reset));
         } finally { await renderConnections(); }
       }));
-      return el('label', { className: 'agy-lab-context', title: txt('上下文大小，重启 Lab 后生效', 'Context window (restart to apply)') },
-        txt('上下文', 'Ctx'), input, 'K');
+      return el('label', { className: 'agy-lab-context', title }, label, input, el('span', {}, 'K'));
+    }
+
+    function contextControl(row) {
+      return tokenControl({
+        label: txt('上下文', 'Ctx'),
+        title: txt('上下文大小，重启 Lab 后生效', 'Context window (restart to apply)'),
+        tokens: row.contextTokens,
+        onSave: tokens => api.setContext(row.id, tokens),
+        statusText: saved => txt(
+          `${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`,
+          `${row.model} context set to ${saved.contextTokens / 1000}K (restart to apply).`,
+        ),
+      });
+    }
+
+    function orchestratorContextControl(row) {
+      return tokenControl({
+        label: txt('编排执行', 'Orch Exec'),
+        title: txt('单位为 K，留空跟随当前会话的主模型上限，重启 Lab 后生效', 'In K tokens. Leave blank to follow this conversation’s planner. Restart Lab to apply.'),
+        tokens: row.orchestratorContextTokens,
+        executor: true,
+        onSave: tokens => api.setOrchestratorContext(row.id, tokens),
+        statusText: (saved, reset) => reset ? txt(
+          `${row.model} 的编排执行已恢复跟随当前会话的主模型，重启 Lab 后生效。`,
+          `${row.model} execution will use the conversation’s planner window. Restart Lab to apply.`,
+        ) : txt(
+          `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,
+          `${row.model} orchestrator executor context set to ${saved.orchestratorContextTokens / 1000}K (restart to apply).`,
+        ),
+      });
     }
 
     function wireApiControl(row) {
@@ -744,6 +776,7 @@
           imageControl(row),
           effortsControl(row),
           contextControl(row),
+          orchestratorContextControl(row),
           el('div', { className: 'agy-lab-model-actions' },
             !subscriptionOnly && btn(txt('获取模型', 'Fetch'), () => void useSavedSource(row), 'ghost'),
             btn(txt('测试对话', 'Test chat'), () => runTest('chat'), 'ghost'),
@@ -751,7 +784,7 @@
         return el('li', { className: 'agy-lab-row agy-lab-row-col' },
           el('div', { className: 'agy-lab-row-between', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
             el('div', { className: 'agy-lab-grow' },
-              el('div', { className: 'agy-lab-name' }, row.model),
+              el('div', { className: 'agy-lab-name' }, row.label ?? row.model),
               !subscriptionOnly && el('div', { className: 'agy-lab-sub' }, row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl),
               row.skippedModels?.length > 0 && el('div', { className: 'agy-lab-error-text' }, txt('目录已满，本次未加载：', 'Catalog full, skipped: ') + row.skippedModels.join('、'))),
             btn(txt('移除', 'Remove'), () => void runBusy(txt('正在移除…', 'Removing…'), async () => {
@@ -808,15 +841,16 @@
       if (busy || (sourceMode === 'siwc' && accountLocked) || !selectedModels.size) return;
       const input = { ...sourceInput(), models: availableModels.filter(m => selectedModels.has(m.id)),
         ...(sourceMode === 'siwc' && discoveredSiwcAccountId && { siwcAccountId: discoveredSiwcAccountId }) };
-      void runBusy(txt('正在添加模型…', 'Adding models…'), async () => {
+      void runBusy(txt('正在保存模型…', 'Saving models…'), async () => {
         const saved = await api.saveDiscovered(input);
+        if (saved === null) return setStatus(txt('已取消，本批更改未保存。', 'Cancelled. No changes saved.'));
         await renderConnections();
         resetSource(false, { clearStatus: false });
         const host = new URL(saved[0].baseUrl);
         const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
         setStatus(txt(
-          `已添加 ${saved.length} 个模型。重启 Antigravity Lab 后生效。`,
-          `Added ${saved.length} model(s). Restart Antigravity Lab to apply.`,
+          `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单。`,
+          `Saved ${saved.length} model(s). Restart Antigravity Lab to refresh the model menu.`,
         ) + (cleartext ? txt(' 该地址使用未加密 HTTP，凭据与对话在内网明文传输。', ' Unencrypted HTTP sends keys & messages in cleartext.') : ''));
       });
     });

@@ -49,6 +49,7 @@ function planner(x){let y=clone(schema.CascadeConfigSchema,x);/*lookupCustomMode
 function segment(x){/*getStepRendererConfig: hasBeenCollapsed: leadingSteps:*/return x}
 function menu(x,{onRenameClick:y}){/*onRestoreClick: onCreateGroup:*/return x+y}
 function sidebar(x){/*onlyShowFirstFewConvos show-more- See all (*/return x}
+function nativeMenu(items,done){/*showContextMenu Failed to display native context menu*/return [items,done]}
 function proto(x){x.$typeName=0;return [x.members,x.oneof,Object.create(null)]}
 function parse(x){x._dirtyElements;x._dirtyLeaves;x._parsed=!0;return JSON.parse('null')}
 function serialize(){return JSON.stringify({version:1,singleParagraph:1,type:"root"})}
@@ -59,6 +60,7 @@ globalThis.callPlanner=x=>planner.call({offset:2},x);
 globalThis.callSegment=x=>segment(x);
 globalThis.callMenu=(x,y)=>menu(x,{onRenameClick:y});
 globalThis.callSidebar=x=>sidebar(x);
+globalThis.callNativeMenu=(items,done)=>nativeMenu(items,done);
 }).call(this);`;
 
 async function closedRendererContext() {
@@ -68,23 +70,25 @@ async function closedRendererContext() {
   return context;
 }
 
-async function checkBundledScope(libDir) {
+async function checkBundledScope(libDir, version) {
   const context = await closedRendererContext();
   context.__agyLabManaged = true;
   const bindings = new vm.Script(fs.readFileSync(path.join(libDir, 'native-bindings.js'), 'utf8'));
   const hostSource = fs.readFileSync(path.join(libDir, 'native-host.mjs'), 'utf8');
-  const cleanup = hostSource.match(/delete globalThis\.__agyCompatibilityError;if\(!globalThis\.__agyLabManaged\)\{try\{delete globalThis\.__agyScopeExports;\}catch\{\}\}/);
-  assert.ok(cleanup, 'successful Lab boot must keep build-time bindings');
+  const cleanup = hostSource.match(/if\(!globalThis\.__agyLabManaged\)\{try\{delete globalThis\.__agyScopeExports;\}catch\{\}\}/g);
+  assert.equal(cleanup?.length, 2, 'both success and failure must keep build-time bindings');
   for (let boots = 0; boots < 2; boots++) {
     bindings.runInContext(context);
-    const { names } = context.__agyResolveNativeBindings();
-    assert.equal(Object.keys(names).length, 27);
+    const { names, bindings: resolved } = context.__agyResolveNativeBindings();
+    assert.equal(Object.keys(names).length, version === '2.20.0' ? 27 : 28);
+    if (version !== '2.20.0') assert.equal(resolved.names.nativeContextMenu, 'nativeMenu');
     assert.equal(names.HC, 'pop');
     assert.equal(names.I, 'schema');
     assert.equal(names.tc, 'clone');
     assert.equal(names.resolve, 'planner');
-    vm.runInContext(cleanup[0], context);
+    vm.runInContext(cleanup[boots], context);
   }
+  if (version !== '2.20.0') checkNativeMenuLocalization(context, libDir);
   const stub = path.join(libDir, 'native-scope-bridge.mjs');
   assert.doesNotMatch(fs.readFileSync(stub, 'utf8'), /Debugger\.|Runtime\.getProperties/);
   const { exportClosedBundleScope, installClosedBundleHooks } = await import(pathToFileURL(stub).href);
@@ -93,9 +97,28 @@ async function checkBundledScope(libDir) {
     assert.equal(params.contextId, 1);
     return { result: { value: structuredClone(vm.runInContext(params.expression, context)) } };
   } };
-  assert.deepEqual(await exportClosedBundleScope(client, { contextId: 1 }), { ok: true, exported: 27 });
+  assert.deepEqual(await exportClosedBundleScope(client, { contextId: 1 }), { ok: true, exported: 28 });
   assert.deepEqual(await installClosedBundleHooks(client, ['planner', 'absent'], { contextId: 1 }),
     { ok: true, hooked: [], reused: ['planner'], failed: ['absent'] });
+}
+
+function checkNativeMenuLocalization(context, libDir) {
+  const ui = fs.readFileSync(path.join(libDir, 'native-ui.js'), 'utf8');
+  const hooks = ui.match(/const readNativeHook = [\s\S]+?(?=    const menuName=)/)[0];
+  const localize = ui.match(/const nativeContextMenuName = [\s\S]+?(?=    let activeFileMenuCleanup)/)[0];
+  context.__agyNativeBindings = context.__agyResolveNativeBindings().bindings;
+  context.options = { enabled: true, localizeHostUi: true, language: 'zh-CN' };
+  context.__agyI18n = { t: text => text === 'Copy' ? '复制' : text };
+  vm.runInContext(hooks + localize, context);
+  const done = () => {};
+  const items = [{ label: 'Edit', items: [{ label: 'Copy', action: done }] }];
+  const [result, callback] = context.callNativeMenu(items, done);
+  assert.equal(result[0].items[0].label, '复制');
+  assert.equal(result[0].items[0].action, done);
+  assert.equal(callback, done);
+  assert.equal(items[0].items[0].label, 'Copy');
+  context.options.localizeHostUi = false;
+  assert.equal(context.callNativeMenu(items, done)[0], items);
 }
 
 function makeTempDir(t) {
@@ -131,7 +154,7 @@ function makeFakeContents({ id, session, url, title = 'AGY Lab', type = 'window'
   return emitter;
 }
 
-test('powertools-electron scopes strictly to default-session loopback HTTPS Hub contents and validates IPC', async () => {
+test('powertools-electron scopes strictly to default-session loopback HTTP or HTTPS Hub contents and validates IPC', async () => {
   const defaultSession = { name: 'default' };
   const browserSession = { name: 'persist:hub-browser-1' };
   const app = new EventEmitter();
@@ -171,7 +194,8 @@ test('powertools-electron scopes strictly to default-session loopback HTTPS Hub 
   }
 
   assert.equal(loopbackHttpsOrigin('https://127.0.0.1:43123/c/abc'), 'https://127.0.0.1:43123');
-  assert.equal(loopbackHttpsOrigin('http://127.0.0.1:43123/'), '');
+  assert.equal(loopbackHttpsOrigin('http://127.0.0.1:43123/'), 'http://127.0.0.1:43123');
+  assert.equal(loopbackHttpsOrigin('http://example.com/'), '');
   assert.equal(loopbackHttpsOrigin('https://example.com/'), '');
   assert.equal(isEligibleContents(hub, defaultSession), true);
   assert.equal(isEligibleContents(browserTab, defaultSession), false);
@@ -258,7 +282,9 @@ test('build-time scope bridge leaves older bundles unchanged and dispatches stri
   assert.equal(context.callSegment(3), 3);
   assert.equal(context.callMenu(3, 4), 7);
   assert.equal(context.callSidebar(3), 3);
-  assert.deepEqual(Object.keys(context.__agyScopeTrampolines), ['planner', 'segment', 'menu', 'sidebar']);
+  assert.deepEqual(Object.keys(context.__agyScopeTrampolines), ['planner', 'segment', 'menu', 'sidebar', 'nativeMenu']);
+  const withoutMenu = CLOSED_RENDERER.replace('showContextMenu', 'olderHost');
+  assert.doesNotMatch(injectScopeBridge(withoutMenu), /Trampolines\["nativeMenu"\]/);
   context.__agyScopeHooks.planner = function (x) { return x * this.offset; };
   context.__agyScopeHooks.segment = x => x + 1;
   context.__agyScopeHooks.menu = (x, { onRenameClick }) => x * onRenameClick;
@@ -283,6 +309,26 @@ test('powertools_bundle rejects an incompatible renderer missing required marker
   );
 });
 
+for (const [version, source, label] of [
+  ['2.20.5', STAGED_POWERTOOLS, "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
+  ['2.20.3', path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools-2.20.3'), "}, `${liveSpeed} tok/s`)"],
+]) {
+  test(`Powertools ${version} keeps its composer speed label after adaptation`, async t => {
+    if (!fs.existsSync(source)) return t.skip(`Powertools ${version} source is not staged locally`);
+    const dir = makeTempDir(t);
+    const renderer = path.join(dir, 'renderer.js');
+    fs.writeFileSync(renderer, CLOSED_RENDERER);
+    const { bundlePowertools } = await import(pathToFileURL(path.join(PROJECT_ROOT, 'scripts', 'powertools_bundle.mjs')).href);
+    const destination = path.join(dir, 'bundle');
+    const result = await bundlePowertools(source, renderer, destination);
+    assert.equal(result.version, version);
+    const adapted = fs.readFileSync(path.join(destination, 'lib', 'native-ui.js'), 'utf8');
+    const composerLabel = adapted.split('\n').find(line => line.includes('showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed,'));
+    assert.ok(composerLabel, 'the Lab composer label must be present');
+    assert.ok(composerLabel.includes(label), `the ${version} native label must remain the fallback`);
+  });
+}
+
 test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and disabled conflicting RPCs', async t => {
   if (!fs.existsSync(STAGED_POWERTOOLS)) {
     t.skip('build/source/agy-powertools is not staged locally');
@@ -305,7 +351,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.ok(bundled.declaredCount >= 2);
   assert.ok(fs.existsSync(path.join(bundledDir, 'LICENSE')));
   assert.ok(fs.existsSync(path.join(bundledDir, 'declared-names.json')));
-  await checkBundledScope(path.join(bundledDir, 'lib'));
+  await checkBundledScope(path.join(bundledDir, 'lib'), bundled.version);
 
   const panelsSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-panels.js'), 'utf8');
   assert.match(panelsSrc, /__agyLabManaged/);
@@ -317,6 +363,17 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /MIT 许可/);
   assert.match(panelsSrc, /agy-lab-google-accounts-quota/);
   assert.match(panelsSrc, /agy-lab-chatgpt-quota-section/);
+  await t.test('fallback ChatGPT quota distinguishes its source and unspecified limit', () => {
+    const render = panelsSrc.match(/const renderChatgptPill=[\s\S]*?(?=const renderChatgptUsage=)/)?.[0];
+    assert.ok(render);
+    const quota = vm.runInNewContext(render + '\nrenderChatgptQuota', {
+      text: (_zh, en) => en,
+      h: (tag, props, ...children) => ({ tag, props, children }),
+    });
+    const { children } = quota({ weekly: { remainingFraction: 0.5 }, source: 'siwc-header', limitHitAt: Date.now() });
+    assert.equal(children[0].props['data-pt-tip'], '7d 50% remaining · Subscription response headers');
+    assert.equal(children[1].children.join(''), 'Limit reached');
+  });
   assert.match(panelsSrc, /agy-overview-source-filter/);
   assert.match(panelsSrc, /agy-overview-source-breakdown/);
   assert.match(panelsSrc, /const labModelSource=model=>/);
@@ -1102,6 +1159,17 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   const { createQuotaTracker } = await importLib('quota.mjs');
   const { resolveModelQuotaGroup } = await importLib('account-helpers.mjs');
   const { shortModelName, modelContexts } = await importLib('context.mjs');
+  const { decodeGeneration } = await importLib('database.mjs');
+  // gen_metadata.chat_model.start.context_window_metadata.max_context_tokens
+  const contextCapacity = value => {
+    const bytes = [];
+    while (value >= 128) { bytes.push((value & 127) | 128); value >>>= 7; }
+    bytes.push(value);
+    return decodeGeneration(Buffer.from([10, bytes.length + 5, 74, bytes.length + 3, 82, bytes.length + 1, 32, ...bytes]))
+      .context.maxTokens;
+  };
+  assert.equal(contextCapacity(353000), 353000);
+  assert.equal(contextCapacity(512000), 512000);
   const { shortSubagentModel } = await importLib('subagents.mjs');
   const { createPricingStore, estimateCost } = await importLib('pricing.mjs');
   const { usageDashboard } = await importLib('analytics.mjs');

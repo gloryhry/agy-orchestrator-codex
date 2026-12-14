@@ -62,7 +62,7 @@ class DualReleaseBuildTest(unittest.TestCase):
                 prepared = {'source': 'verified-source', 'electron_archive': 'electron.zip', 'checksums': 'checksums',
                             'installer': 'official.exe', 'makensis': 'makensis.exe'}
                 revisions = {'agy-powertools': 'c' * 40, 'agy-context-speed': 'd' * 40}
-                addons = {'powertools_project': 'powertools-project', 'powertools_version': '2.20.0', 'context_speed_project': 'context-project',
+                addons = {'powertools_project': 'powertools-project', 'powertools_version': '2.20.5', 'context_speed_project': 'context-project',
                           'commits': revisions, 'context_speed_patch_sha256': 'e' * 64}
                 commands = []
 

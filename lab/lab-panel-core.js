@@ -35,6 +35,7 @@
         test: (id, mode) => call('test', id, mode),
         remove: id => call('remove', id),
         setContext: (id, tokens) => call('set-context', id, tokens),
+        setOrchestratorContext: (id, tokens) => call('set-orchestrator-context', id, tokens),
         setEfforts: (id, efforts) => call('set-efforts', id, efforts),
         setWireApi: (id, value) => call('set-wire-api', id, value),
         setCacheProfile: (id, value) => call('set-cache-profile', id, value),
@@ -146,6 +147,59 @@
   }
 
   // Push notifications and invoke replies can reach the renderer in either order.
+  // Selection indexes are valid only for the most recently displayed input.
+  function createGoogleImportPreview(api, renderRows) {
+    let revision = 0;
+    let current;
+    let selection;
+    let timer;
+    function clearPreview() {
+      clearTimeout(timer);
+      revision++;
+      current = undefined;
+      renderRows([]);
+    }
+    function invalidate() {
+      selection = undefined;
+      clearPreview();
+    }
+    function select(index, checked) {
+      const id = current?.rows[index]?.selectionId;
+      if (!id) return;
+      // Until the first explicit choice, valid records are included by default.
+      selection ??= new Set(current.rows.filter(row => !row.error).map(row => row.selectionId));
+      if (checked) selection.add(id);
+      else selection.delete(id);
+    }
+    async function preview(text) {
+      clearTimeout(timer);
+      if (!text.trim()) return clearPreview();
+      const version = ++revision;
+      let rows;
+      try { rows = await api.googleBackupPreview(text); }
+      catch (error) { rows = [{ error: cleanError(error) }]; }
+      if (version !== revision) return;
+      current = { text, rows };
+      renderRows(rows, row => !row.error && (!selection || selection.has(row.selectionId)));
+      return rows;
+    }
+    return {
+      invalidate,
+      select,
+      preview,
+      schedule(text) {
+        clearPreview();
+        if (text.trim()) timer = setTimeout(() => void preview(text), 250);
+      },
+      async forSubmit(text) {
+        if (current?.text === text) return current.rows;
+        const rows = await preview(text);
+        // A fresh multi-account list must be seen before any verification starts.
+        return rows?.length === 1 && !selection ? rows : null;
+      },
+    };
+  }
+
   function createQuotaSnapshotState(onExpire) {
     let latest = null;
     let revision;
@@ -192,6 +246,7 @@
 
   Object.assign(ui, {
     createLabApi,
+    createGoogleImportPreview,
     createQuotaSnapshotState,
     el,
     svgIcon,

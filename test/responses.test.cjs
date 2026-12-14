@@ -122,7 +122,7 @@ test('streams tool calls and replays encrypted reasoning with tool results', asy
   assert.equal(received[0].payload.parallel_tool_calls, undefined);
   assert.equal(received[0].payload.tools[0].parameters.properties.path.type, 'string');
   assert.equal(received[0].payload.tool_choice, 'required');
-  assert.equal(received[1].payload.parallel_tool_calls, false);
+  assert.equal(received[1].payload.parallel_tool_calls, undefined);
   assert.deepEqual(received[1].payload.input.slice(-4), [
     reasoning,
     priorMessage,
@@ -666,8 +666,8 @@ function providerReadCall(number, args) {
   return { id: `fc_${number}`, type: 'function_call', call_id: `call_${number}`, name: 'read_file', arguments: args };
 }
 
-function readResult(text) {
-  return { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: text } }] };
+function readResult(text, id) {
+  return { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: text, ...(id && { id }) } }] };
 }
 
 function providerResult(number, output) {
@@ -817,14 +817,35 @@ for (const [name, fields] of [
   });
 }
 
-function signedReadCall(call, prefix) {
+function signedReadCall(call, prefix, id) {
   const thoughtSignature = Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64');
-  return { functionCall: { name: call.name, args: JSON.parse(call.arguments) }, thoughtSignature };
+  return { functionCall: { name: call.name, args: JSON.parse(call.arguments), ...(id && { id }) }, thoughtSignature };
 }
 
 function subscriptionInput(contents) {
   return requestFor({ model: 'gpt-6.2-sol', authType: 'siwc' }, { contents }, 'low').input;
 }
+
+test('isolates tool replay when successive turns reuse a host call ID', () => {
+  const first = providerReadCall(1, '{"path":"a"}');
+  const second = providerReadCall(2, '{"path":"b"}');
+  const stateA = { type: 'reasoning', encrypted_content: 'A' };
+  const stateB = { type: 'reasoning', encrypted_content: 'B' };
+  const turns = [
+    signedReadCall(first, [stateA]),
+    signedReadCall(second, [stateB]),
+    { functionCall: { name: 'read_file', args: { path: 'c' } } },
+  ];
+  const contents = turns.flatMap((part, index) => {
+    part.functionCall.id = 'reused';
+    return [{ role: 'model', parts: [part] }, readResult(['A', 'B', 'C'][index])];
+  });
+  assert.deepEqual(subscriptionInput(contents), [
+    stateA, first, providerResult(1, 'A'), stateB, second, providerResult(2, 'B'),
+    { type: 'function_call', call_id: 'reused', name: 'read_file', arguments: '{"path":"c"}' },
+    { type: 'function_call_output', call_id: 'reused', output: 'C' },
+  ]);
+});
 
 test('replays a reply that continued after a rejected tool call and preserves host text on mismatch', () => {
   const call = providerReadCall(1, '{}');
@@ -858,6 +879,25 @@ test('matches normalized commentary across provider fragments and host message b
   }
 });
 
+test('replays signed commentary across a split sentence and keeps earlier assistant text', () => {
+  const call = providerReadCall(1, '{}');
+  const commentary = providerMessage('Read A and B.', 'msg_1');
+  const earlier = 'I will use two tools.\n';
+  const contents = [
+    { role: 'model', parts: [{ text: earlier }] },
+    { role: 'model', parts: [{ text: 'Read A' }] },
+    { role: 'model', parts: [{ text: 'and B.' }, signedReadCall(call, [commentary])] },
+    readResult('{}'),
+  ];
+  assert.deepEqual(subscriptionInput(contents), [
+    { role: 'assistant', content: earlier }, commentary, call, providerResult(1, '{}'),
+  ]);
+  contents[1].parts[0].text = earlier + 'Read A';
+  assert.deepEqual(subscriptionInput(contents.slice(1)), [
+    { role: 'assistant', content: earlier }, commentary, call, providerResult(1, '{}'),
+  ]);
+});
+
 test('preserves each signed call and result when the host merges calls and omits commentary', () => {
   const first = providerReadCall(1, '{"path":"a.txt"}');
   const second = providerReadCall(2, '{"path":"b.txt"}');
@@ -866,14 +906,47 @@ test('preserves each signed call and result when the host merges calls and omits
   const hostText = '宿主保留的说明。';
   const parts = [{ text: hostText },
     signedReadCall(first, [reasoning, providerMessage('Read A.', 'msg_1')]),
-    signedReadCall(second, [nextReasoning, providerMessage('Read B.', 'msg_2')])];
-  assert.deepEqual(subscriptionInput([{ role: 'model', parts }, readResult('file A'), readResult('file B')]), [
+    signedReadCall(second, [nextReasoning, providerMessage('Read B.', 'msg_2')], 'host_b')];
+  assert.deepEqual(subscriptionInput([{ role: 'model', parts }, readResult('file A'), readResult('file B', 'host_b')]), [
     { role: 'assistant', content: hostText }, reasoning, first, nextReasoning, second,
     providerResult(1, 'file A'), providerResult(2, 'file B'),
   ]);
 });
 
-test('allows parallel tool calls when IDs are intact and falls back only when history strips IDs', () => {
+test('restores interleaved Responses commentary after the host merges parallel calls', async context => {
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{"path":"b.txt"}');
+  const original = [
+    { type: 'reasoning', encrypted_content: 'first state' },
+    providerMessage('Read A.\n', 'msg_1'), first,
+    { type: 'reasoning', encrypted_content: 'second state' },
+    providerMessage('Read B.', 'msg_2'), second,
+  ];
+  const sent = [];
+  mockUpstream(context, (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return Response.json({ status: 'completed', output: sent.length === 1
+      ? original
+      : [providerMessage('Done.', 'msg_final')] });
+  });
+  const connection = { baseUrl: 'https://compatible.example/v1', model: 'gpt-6.1-sol', wireApi: 'responses' };
+  const contents = [{ role: 'user', parts: [{ text: 'Read two files.' }] }];
+  const chunks = [];
+  await generateResponses({ connection, request: { contents }, onChunk: chunk => chunks.push(chunk) });
+  const calls = replyParts(chunks).filter(part => part.functionCall);
+  contents.push(
+    { role: 'model', parts: [{ text: 'First, get the files. Read A.\r\nRead B.' }, ...calls] },
+    readResult('File A', first.call_id), readResult('File B', second.call_id),
+  );
+  await generateResponses({ connection, request: { contents }, onChunk() {} });
+  assert.deepEqual(sent[1].input, [
+    { role: 'user', content: 'Read two files.' },
+    { role: 'assistant', content: 'First, get the files. ' },
+    ...original, providerResult(1, 'File A'), providerResult(2, 'File B'),
+  ]);
+});
+
+test('allows parallel tools when history is attributable and preserves ambiguous history as data', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
   const first = providerReadCall(1, '{"path":"a.txt"}');
@@ -911,7 +984,10 @@ test('allows parallel tool calls when IDs are intact and falls back only when hi
     delete strippedBoth.contents[1].parts[2].functionCall.id;
     delete strippedBoth.contents[2].parts[0].functionResponse.id;
     delete strippedBoth.contents[2].parts[1].functionResponse.id;
-    assert.equal(requestFor(connection, strippedBoth, 'high').parallel_tool_calls, false);
+    const stripped = requestFor(connection, strippedBoth, 'high');
+    assert.equal(stripped.parallel_tool_calls, false);
+    assert.equal(stripped.input.some(item => item.type === 'reasoning' || item.type?.startsWith('function_call')), false);
+    assert.match(stripped.input.at(-1).content, /file B.*file A/);
     const strippedResult = {
       tools,
       contents: [
@@ -920,7 +996,7 @@ test('allows parallel tool calls when IDs are intact and falls back only when hi
         { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { content: 'file A' } } }] },
       ],
     };
-    assert.equal(requestFor(connection, strippedResult, 'high').parallel_tool_calls, false);
+    assert.equal(requestFor(connection, strippedResult, 'high').parallel_tool_calls, undefined);
   }
 });
 

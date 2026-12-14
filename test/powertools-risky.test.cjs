@@ -90,6 +90,41 @@ async function checkDashboardQuota(lib) {
   assert.deepEqual(googleRefreshes, [true, true, false]);
 }
 
+async function checkSettingsRecovery(t, lib, dataDir) {
+  globalThis.__agyLabPowertoolsPaths = { dataDir };
+  t.after(() => { delete globalThis.__agyLabPowertoolsPaths; });
+  const { createSettingsStore } = await import(pathToFileURL(path.join(lib, 'settings.mjs')).href);
+  const file = path.join(dataDir, 'settings.json');
+  const settings = createSettingsStore(dataDir);
+  assert.equal(settings.peek().includeCliUsage, false);
+  assert.equal(settings.get().overviewCodexQuota, true);
+  const saved = settings.set({ compact: false, overviewCodexQuota: false, autoAllow: true,
+    webdavEnabled: true, betaActivityTranslate: true, labSideQuestionFork: true });
+  assert.deepEqual(createSettingsStore(dataDir).get(), saved, 'normal restart retains local opt-ins');
+  const backup = JSON.parse(fs.readFileSync(file + '.bak', 'utf8'));
+  assert.deepEqual(backup, saved);
+  fs.writeFileSync(file + '.bak', JSON.stringify({ ...backup, includeCliUsage: true, externalSubagents: true }));
+  fs.writeFileSync(file, '{truncated');
+  const recovered = createSettingsStore(dataDir);
+  const values = recovered.get();
+  for (const key of ['compact', 'overviewCodexQuota', 'autoAllow', 'webdavEnabled', 'betaActivityTranslate',
+    'labSideQuestionFork', 'labRiskyMigrated', 'includeCliUsage', 'externalSubagents']) {
+    assert.equal(values[key], false, key);
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), '{truncated', 'recovery reads do not rewrite the file');
+  recovered.set({ language: 'en' });
+  assert.equal(createSettingsStore(dataDir).get().autoAllow, false);
+  const corrupt = fs.readdirSync(dataDir).find(name => name.startsWith('settings.json.corrupt-'));
+  assert.equal(fs.readFileSync(path.join(dataDir, corrupt), 'utf8'), '{truncated');
+
+  const unreadable = path.join(dataDir, 'unreadable');
+  fs.mkdirSync(path.join(unreadable, 'settings.json'), { recursive: true });
+  const blocked = createSettingsStore(unreadable);
+  assert.equal(blocked.get().includeCliUsage, false);
+  assert.throws(() => blocked.set({ compact: true }), /暂时无法读取/);
+  assert.deepEqual(fs.readdirSync(unreadable), ['settings.json']);
+}
+
 async function checkWebdavRevocation(lib, dataDir) {
   const importLib = file => import(pathToFileURL(path.join(lib, file)).href);
   const { createWebdavSync } = await importLib('webdav-sync.mjs');
@@ -140,6 +175,7 @@ async function checkQuotaFallback(lib) {
   const sync = ui.match(/    let lastNativeQuotaKey;[\s\S]+?(?=    async function loadQuotaHistory\(\))/)?.[0];
   const refresh = ui.match(/    function refreshAccount\(force = false,[\s\S]+?(?=\n    function loadAccounts\(\))/)?.[0];
   const retrieve = client.match(/  async function retrieveUserQuotaSummary\(opts = \{\}\) \{[\s\S]+?(?=\n  const projectService)/)?.[0];
+  const cacheReader = client.match(/function readCachedNativeQuotaSummary\([\s\S]+?\n\}/)?.[0] || '';
   assert.ok(sync && refresh && retrieve);
   let email = 'a@example.test', now = 300, entry;
   const records = [], observed = [];
@@ -158,6 +194,7 @@ async function checkQuotaFallback(lib) {
     let lastManualForceAt = 0, lastAutoSwitchForceAt = 0, loadingAccount = null, loadingAccounts = null;
     let quotaSnapshot = null, sidebarMonitor = null, pendingDeferredMount = false;
     const currentQuota = () => quotaSnapshot?.email === adapter.capabilities().email ? quotaSnapshot : null;
+    ${cacheReader}
     ${retrieve}
     adapter.retrieveUserQuotaSummary = retrieveUserQuotaSummary;
     ${sync}
@@ -176,14 +213,27 @@ async function checkQuotaFallback(lib) {
   now = 400;
   entry = sample(310, 370);
   const accepted = await vm.runInContext('refreshAccount(false, { allowAutoSwitch: false })', context);
-  assert.equal(accepted.ok, true);
+  assert.equal(accepted.cached, true);
+  assert.equal(accepted.synced, false, 'cache fallback must not claim a live refresh');
   assert.deepEqual([records[1].email, records[1].syncedAtMs], ['b@example.test', 370]);
   assert.equal(vm.runInContext('quotaSnapshot.fetchedAt', context), 370);
   delete adapter.retrieveUserQuotaSummary;
   now = 500;
   entry = sample(410, 450);
-  assert.equal((await vm.runInContext('refreshAccount(false, { allowAutoSwitch: false })', context)).ok, true);
+  assert.equal((await vm.runInContext('refreshAccount(false, { allowAutoSwitch: false })', context)).cached, true);
   assert.deepEqual([records[2].email, records[2].syncedAtMs], ['b@example.test', 450]);
+  await vm.runInContext('refreshAccount(false)', context);
+  assert.equal(records.length, 3, 'one observation per completed query');
+  if (cacheReader) {
+    entry = { ...sample(460, 490), error: { message: 'offline' } };
+    assert.equal(vm.runInContext('syncNativeStoreQuota()', context), false);
+    await assert.rejects(vm.runInContext('refreshAccount(false)', context), /cache read failed/);
+    entry = sample(460, 490);
+    now = 40000;
+    context.options.labForceQuotaRefresh = true;
+    await assert.rejects(vm.runInContext('refreshAccount(true, { explicitManual: true })', context), /live quota service/);
+    assert.equal(records.length, 3);
+  }
 }
 
 async function checkForkRevocation(lib) {
@@ -220,8 +270,12 @@ test('bundled Powertools respects risk controls with the staged 2.20 source', { 
   `);
   const { bundlePowertools } = await import('../scripts/powertools_bundle.mjs');
   const out = path.join(dir, 'powertools');
-  await bundlePowertools(staged, renderer, out);
+  const { version } = await bundlePowertools(staged, renderer, out);
   const lib = path.join(out, 'lib');
+  if (version !== '2.20.0') {
+    await t.test('settings recovery preserves preferences without reviving stale permissions',
+      sub => checkSettingsRecovery(sub, lib, path.join(dir, 'recovery')));
+  }
   await t.test('dashboard polling remains local without consent, but explicit refresh works', () => checkDashboardQuota(lib));
   await t.test('WebDAV disable cancels queued work and prevents new requests after a late response', () => checkWebdavRevocation(lib, path.join(dir, 'data')));
   await t.test('cached Redux quota retains its account and observation time', () => checkQuotaFallback(lib));

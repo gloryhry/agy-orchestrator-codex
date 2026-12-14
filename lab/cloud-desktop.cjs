@@ -16,10 +16,13 @@ const compactTracker = createCompactTracker();
 
 let shared;
 let activeInventory;
+let gemini;
 let skippedByConnection = new Map();
 
 function skippedModelLabels(connectionId) {
-  return skippedByConnection.get(connectionId)?.map(variant => variant.label);
+  return skippedByConnection.get(connectionId)?.map(
+    variant => (variant.orchestratorExec ? `${variant.label}（编排执行上下文）` : variant.label),
+  );
 }
 
 function inventoryPath() {
@@ -62,27 +65,38 @@ function nativeRoute() {
   const { PromptStability } = require('./prompt-stability.cjs');
   const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
   const data = app.getPath('userData');
-  return {
-    ...createNativeRoute({
-      listConnections: connections.listConnections,
-      getConnection: connections.resolveConnection,
-      autoReview: autoReviewController(),
-      compact: compactController(),
-      compactTracker,
-      generate,
-      activity: externalActivity,
-      onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
-      slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
-      signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
-      stability: new PromptStability(path.join(data, 'native-tool-catalog.json'), undefined, {
-        sessionsFile: path.join(data, 'native-prompt-sessions.json'),
-      }),
-      onCatalogueSkipped(variants) {
-        skippedByConnection = Map.groupBy(variants, variant => variant.connectionId);
-      },
+  const slotTable = new SlotTable(path.join(data, 'native-model-slots.json'));
+  const route = createNativeRoute({
+    listConnections: connections.listConnections,
+    getConnection: connections.resolveConnection,
+    autoReview: autoReviewController(),
+    compact: compactController(),
+    compactTracker,
+    generate,
+    activity: externalActivity,
+    onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
+    slotTable,
+    signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
+    stability: new PromptStability(path.join(data, 'native-tool-catalog.json'), undefined, {
+      sessionsFile: path.join(data, 'native-prompt-sessions.json'),
     }),
-    rewriteExperiments: disableAicodeRouting,
-  };
+    includeOrchestratorExec: true,
+    onCatalogueSkipped(variants) {
+      skippedByConnection = Map.groupBy(variants, variant => variant.connectionId);
+    },
+  });
+  gemini = require('./desktop-gemini.cjs').desktopGemini({
+    route, slotTable, listConnections: connections.listConnections, appDataDir: path.join(data, 'gemini', 'agy-lab'),
+  });
+  return { ...route, rewriteExperiments: disableAicodeRouting, gemini };
+}
+
+function geminiModels(planners) {
+  return gemini?.models(planners) ?? { models: [], groupedModels: {} };
+}
+
+function geminiEnvironment(url) {
+  return gemini.environment(url);
 }
 
 // The proxy in front of `officialEndpoint`, started once per process.
@@ -94,6 +108,7 @@ function sharedProxy(officialEndpoint) {
     app.once?.('will-quit', () => { runInventory.close(); });
     shared = startCloudProxy({
       upstream: officialEndpoint, inventoryFile: runInventory.file, external: nativeRoute(),
+      subscriptionDirectory: app.getPath('userData'), observeNativeCache: true,
     }).then(proxy => ({
       ...proxy,
       async close() {
@@ -116,6 +131,18 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
+function closeProxyOnQuit(app) {
+  app.once('will-quit', () => {
+    if (!shared) return;
+    // The host owns the quit sequence. Open spool handles are removed by the OS.
+    void shared.then(proxy => proxy.close()).catch(error => {
+      const code = /^[A-Z0-9_]{1,32}$/.test(error.code || '') ? error.code : 'INTERNAL_ERROR';
+      console.error(`[agy-lab] Could not close the local cloud proxy (${code})`);
+    });
+  });
+}
+
 module.exports = {
+  geminiModels, geminiEnvironment, closeProxyOnQuit,
   sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels, autoReviewController, compactController,
 };

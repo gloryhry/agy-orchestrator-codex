@@ -2,9 +2,8 @@
 
 const path = require('node:path');
 
-// The patched Linux x64 language server a build ships for WSL and SSH hosts
-// (the build writes linux-server.json beside this file); null when it has none.
-function bundledLinuxServer() {
+// linux-server.json identifies the patched servers a build ships for WSL and SSH.
+function bundledLinuxServer(arch = 'x64') {
   let metadata;
   try {
     metadata = require('./linux-server.json');
@@ -12,11 +11,15 @@ function bundledLinuxServer() {
     if (error.code === 'MODULE_NOT_FOUND') return null;
     throw error;
   }
+  let entry;
+  if (metadata.servers && typeof metadata.servers === 'object') entry = metadata.servers[arch];
+  else if (arch === 'x64') entry = metadata;
+  if (!entry) return null;
   // Locate the bundled server in the resources directory alongside app.asar.
   const resources = path.dirname(require('electron').app.getAppPath());
   return {
-    path: path.join(resources, 'bin', metadata.file),
-    sha256: metadata.sha256,
+    path: path.join(resources, 'bin', entry.file),
+    sha256: entry.sha256,
   };
 }
 

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -126,9 +128,10 @@ class SwapHelperTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             target = root / "Antigravity Lab"
-            staged = root / "staged"
+            staging_root = root / ".agy-lab-staging-test"
+            staged = staging_root / "Antigravity Lab"
             target.mkdir()
-            staged.mkdir()
+            staged.mkdir(parents=True)
             result_file = root / "last-result.json"
             with patch.object(swap_helper, "pid_running", return_value=True):
                 code = swap_helper.execute_swap(
@@ -137,7 +140,8 @@ class SwapHelperTest(unittest.TestCase):
                         "pids": [999999],
                         "target": str(target),
                         "staged": str(staged),
-                        "backup": str(root / "backup"),
+                        "stagingRoot": str(staging_root),
+                        "backup": str(root / ".agy-lab-backup-test"),
                         "resultFile": str(result_file),
                     },
                     exit_timeout=0.05,
@@ -148,6 +152,59 @@ class SwapHelperTest(unittest.TestCase):
             result = json.loads(result_file.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "failed")
             self.assertIn("超时", result["error"])
+
+    def test_interrupted_swap_recovers_original_without_starting_a_new_update(self):
+        for replace_done in (False, True):
+            with self.subTest(replace_done=replace_done), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                target = root / "Antigravity Lab"
+                staging_root = root / ".agy-lab-staging-test"
+                staged = staging_root / "Antigravity Lab"
+                backup = root / ".agy-lab-backup-test"
+                result = root / "last-result.json"
+                target.mkdir()
+                staged.mkdir(parents=True)
+                (target / "version").write_text("old", encoding="utf-8")
+                (staged / "version").write_text("new", encoding="utf-8")
+                plan = {"target": str(target), "staged": str(staged), "stagingRoot": str(staging_root),
+                        "backup": str(backup), "resultFile": str(result)}
+
+                def interrupted_rename(source, destination, **_options):
+                    if source != staged or replace_done:
+                        source.rename(destination)
+                    if source == staged:
+                        raise SystemExit(99)
+
+                with patch.object(swap_helper, "rename_with_retry", side_effect=interrupted_rename):
+                    with self.assertRaises(SystemExit):
+                        swap_helper.execute_swap(plan)
+                self.assertFalse(result.exists())
+                self.assertEqual((backup / "version").read_text(encoding="utf-8"), "old")
+
+                self.assertEqual(swap_helper.execute_swap(plan, recovery_only=True), 0)
+                data = json.loads(result.read_text(encoding="utf-8"))
+                self.assertEqual(data["status"], "succeeded" if replace_done else "rolled_back")
+                self.assertEqual((target / "version").read_text(encoding="utf-8"), "new" if replace_done else "old")
+                self.assertFalse((root / "swap-progress.json").exists())
+                self.assertEqual(swap_helper.execute_swap(plan, recovery_only=True), 0)
+
+    @unittest.skipIf(os.name == "nt", "requires directory symlink privileges")
+    def test_swap_refuses_to_use_a_symlink_as_the_staging_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "Antigravity Lab"
+            target.mkdir()
+            elsewhere = root / "user-data"
+            (elsewhere / "Antigravity Lab").mkdir(parents=True)
+            staging_root = root / ".agy-lab-staging-test"
+            staging_root.symlink_to(elsewhere, target_is_directory=True)
+            plan = {"target": str(target), "staged": str(staging_root / "Antigravity Lab"),
+                    "stagingRoot": str(staging_root), "backup": str(root / ".agy-lab-backup-test"),
+                    "resultFile": str(root / "last-result.json")}
+            with self.assertRaises(RuntimeError):
+                swap_helper.execute_swap(plan)
+            self.assertTrue(target.exists())
+            self.assertTrue((elsewhere / "Antigravity Lab").exists())
 
 
 class BuildPatchesAndCacheTest(unittest.TestCase):
@@ -249,7 +306,9 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_disabled": True}))
             with zipfile.ZipFile(full, "w") as zf:
                 zf.writestr("Antigravity-Lab-Installer/package.json", json.dumps({"version": "0.10.0"}))
-                zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_server_version": "2.38.0"}))
+                zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({
+                    "ssh_server_version": "2.38.0", "ssh_server_arm64_version": "2.38.0",
+                }))
             manifest = release_manifest.build_manifest(
                 [lite, full, cli],
                 lab_version="0.10.0",
@@ -259,13 +318,18 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual(manifest["labVersion"], "0.10.0")
             # Legacy clients only accept the exact value of cliSupportedVersion, not the version list.
             self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
-            self.assertEqual(manifest["cliSupportedVersions"], ["1.5.16", "1.5.25", "1.5.26", "1.5.27"])
-            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.27")
+            self.assertEqual(manifest["cliSupportedVersions"], list(release_manifest.SUPPORTED_CLI_VERSIONS))
+            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.30")
             self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
+            self.assertEqual(manifest["sshServerArm64Version"], "2.38.0")
+            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0", "2.40.0"])
+            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0", "2.40.0"])
             self.assertEqual(manifest["zhCompatible"], ["2.38.0"])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])
             self.assertIn("2.39.0", manifest["supportedAntigravity"]["darwin-arm64"])
+            for target in ("darwin-arm64", "darwin-x64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"):
+                self.assertIn("2.40.0", manifest["supportedAntigravity"][target])
             self.assertEqual(
                 manifest["assets"][lite.name]["sha256"],
                 hashlib.sha256(lite.read_bytes()).hexdigest(),
@@ -300,6 +364,58 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertTrue((staged / "rebuilt").is_file())
             self.assertIn("--no-ssh", commands[0])
 
+    def test_update_build_checks_source_arch_for_old_and_current_updater_calls(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            source.mkdir()
+
+            def fake_run(cmd, **_kwargs):
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            for host, module in (("win32", "platform_windows"), ("linux", "platform_linux")):
+                for source_arch, current_arch, built_arch in (
+                    ("arm64", None, "arm64"),
+                    ("x64", None, "x64"),
+                    ("arm64", "arm64", "arm64"),
+                    ("x64", "arm64", "x64"),
+                    ("x64", None, "arm64"),
+                ):
+                    with self.subTest(host=host, source=source_arch, current=current_arch, built=built_arch):
+                        expected_arch = current_arch or "x64"
+                        source_matches = source_arch == expected_arch
+                        matches = source_matches and built_arch == expected_arch
+                        staged = root / f"{host}-{source_arch}-{current_arch}-{built_arch}"
+                        output = io.StringIO()
+                        env = {"AGY_LAB_UPDATE_CURRENT_ARCH": current_arch} if current_arch is not None else {}
+                        args = ["update_build.py", "--source", str(source), "--cache-dir", str(root / "cache"),
+                                "--output-staged", str(staged), "--no-zh", "--no-powertools", "--no-ssh",
+                                "--json-progress"]
+                        with patch.object(sys, "platform", host), patch.object(sys, "argv", args), \
+                             patch.dict(os.environ, env, clear=True), redirect_stdout(output), \
+                             patch.object(update_build, "PROJECT_ROOT", root), \
+                             patch.object(update_build, "source_version", return_value="2.39.0"), \
+                             patch(f"{module}.detect_source_arch", return_value=source_arch), \
+                             patch.object(update_build, "staged_desktop_arch", return_value=built_arch) as staged_arch, \
+                             patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})) as prepare, \
+                             patch.object(update_build.subprocess, "run", side_effect=fake_run):
+                            if matches:
+                                update_build.main()
+                            else:
+                                with self.assertRaises(SystemExit) as failure:
+                                    update_build.main()
+                                self.assertEqual(failure.exception.code, 1)
+                            self.assertEqual(prepare.call_count, int(source_matches))
+                            self.assertEqual(staged_arch.call_count, int(source_matches))
+                        last = json.loads(output.getvalue().splitlines()[-1])
+                        self.assertEqual(staged.is_dir(), matches)
+                        if matches:
+                            self.assertEqual(last["arch"], source_arch)
+                        else:
+                            self.assertEqual(last["stage"], "error")
+                            self.assertIn("架构不一致", last["message"])
+
     def test_windows_update_preserves_wsl_helpers_independently_of_ssh(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -320,7 +436,8 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             with patch.object(update_build.sys, "platform", "win32"), \
                  patch.object(update_build, "PROJECT_ROOT", lab.parent), \
                  patch.object(update_build, "source_version", return_value="2.38.0"), \
-                 patch.object(update_build, "resolve_linux_server", return_value=server) as resolve_server, \
+                 patch.object(update_build, "native_architecture", return_value="x64"), \
+                 patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch="x64": server if arch == "x64" else None) as resolve_server, \
                  patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
                  patch.object(update_build.subprocess, "run", side_effect=fake_run):
                 wsl_only = update_build.update_build(source, root / "cache", root / "wsl", ssh=False, wsl=True)
@@ -329,7 +446,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "未内置 WSL 助手"):
                     update_build.update_build(source, root / "cache", root / "missing", ssh=False, wsl=True)
 
-            self.assertEqual(resolve_server.call_count, 2)
+            self.assertEqual(resolve_server.call_count, 4)
             for command in commands:
                 self.assertEqual(command[command.index("--linux-server") + 1], str(server))
             self.assertIn("--no-ssh", commands[0])
@@ -340,6 +457,70 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual((ssh_only["ssh"], ssh_only["wsl"]), (True, False))
             self.assertTrue((root / "wsl").is_dir())
             self.assertFalse((root / "missing").exists())
+
+    def test_emulated_windows_wsl_update_builds_with_the_native_companion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lab = root / "bundle" / "lab"
+            lab.mkdir(parents=True)
+            for name in bundle_base.WSL_HELPER_FILES:
+                (lab / name).touch()
+            servers = {arch: root / f"language_server-linux-{arch}" for arch in ("x64", "arm64")}
+
+            def fake_run(cmd, **_kwargs):
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch.object(update_build.sys, "platform", "win32"), \
+                 patch.object(update_build, "PROJECT_ROOT", lab.parent), \
+                 patch.object(update_build, "source_version", return_value="2.39.0"), \
+                 patch("platform_windows.detect_source_arch", return_value="x64"), \
+                 patch.object(update_build, "native_architecture", return_value="arm64") as native_arch, \
+                 patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch: servers.get(arch)), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build.subprocess, "run", side_effect=fake_run) as build:
+                info = update_build.update_build(root / "official", root / "cache", root / "wsl",
+                                                 ssh=False, wsl=True, preferred_wsl_arch="arm64")
+                native_arch.assert_not_called()
+                command = build.call_args.args[0]
+                self.assertEqual(info["arch"], "x64")
+                self.assertTrue(info["wsl"])
+                self.assertEqual(command[command.index("--linux-server") + 1], str(servers["x64"]))
+                self.assertEqual(command[command.index("--linux-server-arm64") + 1], str(servers["arm64"]))
+                del servers["arm64"]
+                with self.assertRaisesRegex(RuntimeError, "Linux arm64"):
+                    update_build.update_build(root / "official", root / "cache", root / "missing",
+                                              ssh=True)
+                native_arch.assert_called_once_with("Windows")
+                build.assert_called_once()
+
+    def test_windows_arm64_ssh_only_update_accepts_x64_server(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            source.mkdir()
+            x64_server = root / "language_server-linux-x64"
+            commands = []
+
+            def fake_run(cmd, **_kwargs):
+                commands.append(cmd)
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch.object(update_build.sys, "platform", "win32"), \
+                 patch.object(update_build, "source_version", return_value="2.39.0"), \
+                 patch("platform_windows.detect_source_arch", return_value="arm64"), \
+                 patch.object(update_build, "native_architecture", return_value="arm64"), \
+                 patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch="x64": x64_server if arch == "x64" else None), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build.subprocess, "run", side_effect=fake_run):
+                result = update_build.update_build(source, root / "cache", root / "ssh-arm64", ssh=True, wsl=False)
+                with self.assertRaisesRegex(RuntimeError, "Linux arm64"):
+                    update_build.update_build(source, root / "cache", root / "wsl-arm64", ssh=False, wsl=True)
+
+            self.assertEqual(commands[0][commands[0].index("--linux-server") + 1], str(x64_server))
+            self.assertIn("--no-wsl-helpers", commands[0])
+            self.assertEqual((result["ssh"], result["wsl"]), (True, False))
 
     def test_update_build_surfaces_real_stderr_from_failed_build_app(self):
         with tempfile.TemporaryDirectory() as temporary:

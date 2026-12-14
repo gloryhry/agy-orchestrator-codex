@@ -11,17 +11,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bundle_base import PROJECT_ROOT, read_lab_version, sha256_file  # noqa: E402
-from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from bundle_login import MACOS_LAYOUTS  # noqa: E402
 from bundle_macos_x64 import MACOS_X64_LAYOUTS  # noqa: E402
 from bundled_resources import MANIFEST as BUNDLED_MANIFEST, POWERTOOLS_ROOT, verified_powertools_payload  # noqa: E402
 from install_cli import SUPPORTED_CLI_VERSION, SUPPORTED_CLI_VERSIONS  # noqa: E402
 from package_cli_installer import PACKAGE as CLI_PACKAGE  # noqa: E402
-from platform_linux import EXPECTED_ELECTRON_VERSION, LINUX_APP_SHA256  # noqa: E402
-from platform_windows import WINDOWS_INPUT_SHA256  # noqa: E402
+from platform_linux import EXPECTED_ELECTRON_VERSION, LINUX_APP_SHA256, LINUX_ARM64_APP_SHA256  # noqa: E402
+from platform_windows import WINDOWS_ARM64_INPUT_SHA256, WINDOWS_INPUT_SHA256  # noqa: E402
 
 
 REPO_SLUG = "Fanch-hui/agy-lab"
+SSH_DESKTOP_ASSETS = {"Antigravity-Lab-Installer.zip", "Antigravity-Lab-Installer-Google-Import.zip"}
 # Single-version updaters require this exact version. Keep it until their update path is retired.
 LEGACY_CLI_SUPPORTED_VERSION = "1.5.16"
 
@@ -93,6 +93,18 @@ def check_powertools_zip(archive, prefix, filenames, declared_version):
         raise RuntimeError("发布 ZIP 的 Powertools 清单版本与实际资源不一致。")
 
 
+def shared_ssh_version(bundles, metadata_key, arch):
+    versions = set()
+    for bundle in bundles:
+        version = bundle.get(metadata_key)
+        if version is not None and (not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version)):
+            raise RuntimeError(f"桌面安装包声明的 Linux {arch} 语言服务版本无效。")
+        versions.add(version)
+    if len(versions) > 1:
+        raise RuntimeError(f"桌面标准版与 Google 导入版的 Linux {arch} 语言服务版本不一致。")
+    return next(iter(versions), None)
+
+
 def build_manifest(
     asset_paths,
     *,
@@ -110,6 +122,7 @@ def build_manifest(
         raise RuntimeError(f"发布标签 {tag} 与 Lab 版本 {version} 不一致。")
     assets = {}
     desktop_bundles = []
+    ssh_bundles = []
     for item in asset_paths:
         path = Path(item).resolve()
         if not path.is_file():
@@ -120,6 +133,8 @@ def build_manifest(
             bundle = inspect_release_zip(path, version)
             if bundle is not None:
                 desktop_bundles.append(bundle)
+                if path.name in SSH_DESKTOP_ASSETS:
+                    ssh_bundles.append(bundle)
         assets[path.name] = {
             "name": path.name,
             "size": path.stat().st_size,
@@ -140,8 +155,8 @@ def build_manifest(
             zh_compatible = bundled_zh
     if desktop_bundles and not pt_version and powertools_compatible:
         raise RuntimeError("桌面安装包未包含 Powertools，不能声明兼容版本。")
-    ssh_version = next((bundle["ssh_server_version"] for bundle in desktop_bundles
-                        if isinstance(bundle.get("ssh_server_version"), str)), None)
+    ssh_version = shared_ssh_version(ssh_bundles, "ssh_server_version", "x64")
+    ssh_arm64_version = shared_ssh_version(ssh_bundles, "ssh_server_arm64_version", "ARM64")
     manifest = {
         "schemaVersion": 1,
         "labVersion": version,
@@ -152,15 +167,20 @@ def build_manifest(
             "darwin-arm64": sorted_versions(MACOS_LAYOUTS.keys()),
             "darwin-x64": sorted_versions(MACOS_X64_LAYOUTS.keys()),
             "win32-x64": sorted_versions(WINDOWS_INPUT_SHA256.keys()),
+            "win32-arm64": sorted_versions(WINDOWS_ARM64_INPUT_SHA256.keys()),
             "linux-x64": sorted_versions(LINUX_APP_SHA256.keys()),
+            "linux-arm64": sorted_versions(LINUX_ARM64_APP_SHA256.keys()),
         },
-        "sshServerVersion": ssh_version or max(LINUX_X64_SERVER_SHA256, key=version_key),
         "cliSupportedVersion": LEGACY_CLI_SUPPORTED_VERSION,
         "cliSupportedVersions": sorted_versions(SUPPORTED_CLI_VERSIONS),
         "cliRecommendedVersion": SUPPORTED_CLI_VERSION,
         "notes": notes.strip(),
         "assets": assets,
     }
+    if ssh_version:
+        manifest["sshServerVersion"] = ssh_version
+    if ssh_arm64_version:
+        manifest["sshServerArm64Version"] = ssh_arm64_version
     if pt_version:
         manifest["powertoolsVersion"] = pt_version
     if zh_compatible is not None:

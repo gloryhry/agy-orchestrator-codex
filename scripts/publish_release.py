@@ -236,7 +236,8 @@ def _write_release_notes(directory, values, commit, manifest, platform=None):
         f'Commit: {commit}\n\n'
         f'Based on Antigravity {manifest["antigravity_version"]} and Electron {manifest["electron_version"]}.\n\n'
         f'{delivery}'
-        'Basic packages keep the current AGY Lab UI. Enhanced packages add the Chinese UI and the Context & Speed usage panel; both editions replace each other and share the same data directory.\n\n'
+        'Basic packages keep the current AGY Lab UI. Enhanced packages add '
+        f'Agy Powertools {manifest["addons"]["powertools_version"]} with Chinese localization and the Context & Speed usage panel; both editions replace each other and share the same data directory.\n\n'
         '- Windows x64: run the setup EXE; installation is per user. The installer is not certificate-signed.\n'
         f'- Ubuntu 22.04 / 24.04 / 26.04 amd64: choose one DEB; for basic use `sudo apt install ./agy-lab-{values["version"]}-linux-amd64.deb`. '
         f'To switch to enhanced at the same version use `sudo apt install --reinstall ./agy-lab-{values["version"]}-enhanced-linux-amd64.deb`; '
@@ -298,7 +299,7 @@ def _attach_to_published(github, tag, commit, platform, remote, paths):
 
 
 def publish(directory, version, tag, commit, github, platform=None, *,
-            draft_wait_seconds=90, poll_interval=5):
+            draft_wait_seconds=300, poll_interval=5):
     values = parse_version(version)
     if not tag:
         raise ValueError("Publishing requires an existing v-prefixed tag")

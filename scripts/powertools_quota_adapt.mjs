@@ -7,11 +7,8 @@ import path from 'node:path';
 function patchSettings(src, replaceOnce) {
   return replaceOnce(
     src,
-    "        current = labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}));",
-    `        const raw = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-        const seeded = globalThis.__agyLabPowertoolsPaths && raw && typeof raw === 'object' && !Object.hasOwn(raw, 'overviewCodexQuota')
-          ? { overviewCodexQuota: true, ...raw } : raw;
-        current = labSafe(normalizeSettings(seeded));`,
+    'overviewCodexQuota: false,',
+    'overviewCodexQuota: Boolean(globalThis.__agyLabPowertoolsPaths),',
     'settings.mjs default overviewCodexQuota on in Lab',
   );
 }
@@ -173,20 +170,11 @@ function patchHost(src, replaceOnce) {
   );
 }
 
-function patchClient(src, replaceOnce) {
-  return replaceOnce(src, '    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;',
-    `    if (globalThis.__agyLabManaged) {
-      const mqEntry = store()?.getState?.()?.modelQuotaApi?.queries?.all;
-      if (mqEntry?.status !== 'fulfilled' || mqEntry.data?.readFailed === true ||
-          !Array.isArray(mqEntry.data?.groups) || !mqEntry.data.groups.length) {
-        throw new Error('Antigravity quota service is unavailable');
-      }
-      return { response: mqEntry.data, __labReduxCache: {
-        status: mqEntry.status, requestId: mqEntry.requestId,
-        startedTimeStamp: mqEntry.startedTimeStamp, fulfilledTimeStamp: mqEntry.fulfilledTimeStamp
-      } };
-    }
-    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;`, 'tag Redux quota fallback with its original query metadata');
+// 2.20.0 had two inline fallbacks. 2.20.3 already tags both in readCachedNativeQuotaSummary.
+function tagLegacyCache(src, replaceOnce) {
+  if (src.includes('readCachedNativeQuotaSummary(')) return src;
+  return replaceOnce(src, 'return { response: mqData };',
+    'return { response: mqData, cached: Boolean(globalThis.__agyLabManaged) };', 'mark legacy Google quota cache');
 }
 
 function patchNativeQuotaSync(src, replaceOnce) {
@@ -211,13 +199,13 @@ function patchNativeQuotaSync(src, replaceOnce) {
       if (email) lastObservedCapEmail = email;
       return { email, changed };
     }
-    function validateNativeReduxQuota(entry, cap, { requireNewKey = false } = {}) {
+    function validateNativeReduxQuota(entry, cap) {
       const { email, changed } = observeCapAccount(cap);
-      if (!email || changed || entry?.status !== 'fulfilled') return null;
+      if (!email || changed || entry?.status !== 'fulfilled' || entry.readFailed || entry.error) return null;
       const started = entry.startedTimeStamp;
       const ts = entry.fulfilledTimeStamp;
       const key = JSON.stringify([entry.requestId, started, ts]);
-      if (requireNewKey && key === lastNativeQuotaKey) return null;
+      if (key === lastNativeQuotaKey) return null;
       // The query key has no account scope; at the transition boundary ownership is uncertain.
       if (!Number.isFinite(started) || started <= accountChangedAtMs || !Number.isFinite(ts) || ts < started) return null;
       const rawData = entry.data;
@@ -232,7 +220,7 @@ function patchNativeQuotaSync(src, replaceOnce) {
       if (disposed || !globalThis.__agyLabManaged) return false;
       const entry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
       const cap = adapter.capabilities?.() || {};
-      const validated = validateNativeReduxQuota(entry, cap, { requireNewKey: true });
+      const validated = validateNativeReduxQuota(entry, cap);
       if (!validated || !options.enabled || switchingInProgress) return false;
       const { email, ts, key, rawData, active, groups } = validated;
       lastNativeQuotaKey = key;
@@ -265,33 +253,16 @@ function patchNativeQuotaSync(src, replaceOnce) {
       if (globalThis.__agyLabManaged) observeCapAccount(cap);
       const email = quotaEmail(cap.email);
       const multiAccount = Boolean(options.multiAccount);`, 'track account transitions before quota refresh');
-  src = replaceOnce(src, `          const mqData = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all?.data;
-          if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
-            return { response: mqData };
-          }`, `          const mqEntry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
-          const mqData = mqEntry?.data;
-          if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
-            return { response: mqData, ...(globalThis.__agyLabManaged && { __labReduxCache: {
-              status: mqEntry.status, requestId: mqEntry.requestId,
-              startedTimeStamp: mqEntry.startedTimeStamp, fulfilledTimeStamp: mqEntry.fulfilledTimeStamp
-            } }) };
-          }`, 'tag direct Redux quota fallback');
-  src = replaceOnce(src, `          if (stale()) return staleResult;
-          const fetchedAt = Date.now();
-          const response = reply?.response || null;`, `          if (stale()) return staleResult;
-          let validated;
-          if (globalThis.__agyLabManaged && reply?.__labReduxCache) {
-            validated = validateNativeReduxQuota({ ...reply.__labReduxCache, data: reply.response }, adapter.capabilities?.() || cap);
-            if (!validated) return staleResult;
-            lastNativeQuotaKey = validated.key;
-          }
-          const fetchedAt = validated ? validated.ts : Date.now();
-          const response = reply?.response || null;`, 'validate cached Redux quota before refresh writes');
-  src = replaceOnce(src, `          lastAccountAt = fetchedAt;
-          lastAccountFailAt = 0;
-          const snapshot =`, `          lastAccountAt = validated ? Math.max(lastAccountAt, fetchedAt) : fetchedAt;
-          lastAccountFailAt = 0;
-          const snapshot =`, 'retain cached quota observation timestamp');
+  src = tagLegacyCache(src, replaceOnce);
+  // Native cached replies have no account key. Adopt only the timestamped store
+  // observation through the same deduplication path as the store subscription.
+  const replyStart = '        .then(async reply => {\n          if (stale()) return staleResult;';
+  src = replaceOnce(src, replyStart, `${replyStart}
+          if (globalThis.__agyLabManaged && reply?.cached === true) {
+            lastAccountFailAt = Date.now();
+            if (!syncNativeStoreQuota()) return staleResult;
+            return { ok: false, synced: false, cached: true, credentialMismatch: false };
+          }`, 'keep cached Google quota separate from a live refresh');
   src = replaceOnce(src, '      if (isForce && refreshQuota) refreshCodexQuota(true);\n      const nowMs = Date.now();',
     `      if (isForce && refreshQuota) refreshCodexQuota(true);
       if (typeof syncNativeStoreQuota === 'function') syncNativeStoreQuota();
@@ -395,10 +366,10 @@ function patchUi(src, replaceOnce) {
     };`,
     'native-ui.js labQuota state',
   );
-  src = replaceOnce(
-    src,
-    '          const groups = serializeQuotaGroups(response?.groups);',
-    `          const groups = serializeQuotaGroups(response?.groups);
+  const groupLine = src.includes('readCachedNativeQuotaSummary(')
+    ? '          const groups = serializeQuotaGroups(response.groups);'
+    : '          const groups = serializeQuotaGroups(response?.groups);';
+  src = replaceOnce(src, groupLine, `${groupLine}
           if (globalThis.__agyLabManaged && !isRemoteSshWindow() && email && Array.isArray(groups) && groups.length > 0) {
             void request('labQuota.recordGoogle', {
               snapshot: { email: cap.email, planName: cap.plan || cap.subscription?.label || '', groups, syncedAtMs: fetchedAt }
@@ -640,51 +611,65 @@ function patchPanels(src, replaceOnce) {
           proxy_conflict:text('分流代理无法自动读取本机 Codex','Split proxy prevents reading local Codex'),
         };
         const bridgeHint=labChatgptData?.bridgeEnabled?bridgeNoteMap[labChatgptData?.bridgeStatus]:'';
-        const quotaCell=(label,win,localWin,isFiveHour,acct)=>{
-          const hasPct=Number.isFinite(win?.remainingFraction);
-          const frac=hasPct?win.remainingFraction:null;
-          const resetMs=win?.resetsAt?win.resetsAt*1000:null;
-          const totalTok=(localWin?.inputTokens||0)+(localWin?.outputTokens||0);
-          const reqs=localWin?.requests||0;
-          const rightVal=hasPct?\`\${(frac*100).toFixed(1)}%\`:(isFiveHour&&acct.limitHitAt?text('已触达限额','Limit hit'):'-');
-          const rightStyle=isFiveHour&&acct.limitHitAt&&!hasPct?{color:'var(--error)'}:undefined;
-          const fillBg=frac!=null?(frac<0.1?'var(--error)':frac<0.25?'var(--warning)':undefined):(isFiveHour&&acct.limitHitAt?'var(--error)':undefined);
-          const fillW=frac!=null?Math.max(0,Math.min(1,frac))*100:0;
-          const rightFoot=resetMs?fmtLabReset(resetMs)
-            :(isFiveHour&&acct.codexAccountMismatch?text('本机 Codex 为其他账号','Local Codex: other account')
-              :text(isFiveHour?'本机近 5 小时':'本机近 7 天',isFiveHour?'Local 5h':'Local 7d'));
-          return h('div',{key:label,className:'pt-quota'},
-            h('div',{className:'pt-row'},
-              h('span',null,t(label)),
-              h('span',{className:'font-medium tabular-nums',style:rightStyle},rightVal)),
-            h('div',{className:'pt-bar'},h('div',{className:'pt-fill',style:{width:\`\${fillW}%\`,background:fillBg}})),
-            h('div',{className:'pt-row'},
-              h('span',{className:'pt-estimate'},
-                h('span',{className:'inline-flex items-center gap-1'},icon('token',14),reqs>0?n(totalTok):'-'),
-                reqs>0&&h('span',null,\`\${reqs} \${text('次','req')}\`)),
-              h('span',{className:'pt-muted'},rightFoot)));
+        const renderChatgptPill=(lbl,win,source)=>{
+          if(!Number.isFinite(win?.remainingFraction))return null;
+          const frac=win.remainingFraction;
+          const pct=Math.max(0,Math.min(100,Math.round(frac*100)));
+          const tone=frac<0.1?'critical':frac<0.25?'warning':'ok';
+          const reset=win.resetsAt?fmtLabReset(win.resetsAt*1000):'';
+          const remaining=text(lbl+' 剩余 '+pct+'%',lbl+' '+pct+'% remaining');
+          const tip=[remaining,source,reset&&text(reset+' 重置','Resets '+reset)].filter(Boolean).join(' · ');
+          return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':tone,'data-pt-tip':tip},
+            h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),
+            h('span',null,pct+'%'),
+            h('span',{className:'pt-ov-qpill-bar',style:{width:pct+'%'}}));
         };
-        return h('div',{className:'pt-stack','data-testid':'agy-lab-chatgpt-quota-section'},
-          h('div',{className:'pt-row',style:{minHeight:28,padding:'0 2px'}},
-            h('h2',{className:'pt-section-title'},text('ChatGPT 订阅','ChatGPT Subscription')),
-            h('div',{className:'pt-toolbar',style:{gap:8}},
-              bridgeHint&&h('span',{className:'pt-muted',style:{fontSize:11.5}},bridgeHint),
-              h(Uy,{variant:'ghost',size:'sm',type:'button','data-testid':'agy-lab-chatgpt-open-usage',onClick:()=>{env.openCodexUsage?.();}},
-                h('span',null,text('官网用量','Usage')),icon('open_in_new',13)))),
-          ...sorted.map(acct=>{
-            const srcBadge=acct.source==='wham-oauth'?text('实时额度','Live quota')
-              :acct.source==='codex-bridge'?text('本机 Codex','Local Codex')
-                :acct.source==='siwc-header'?'SIWC'
-                  :text('本机统计','Local');
-            const titleNode=h('div',{style:{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}},
-              h('h2',null,acct.email||text('ChatGPT 账号','ChatGPT Account')),
-              acct.active&&h('span',{className:'pt-acct-pill','data-tone':'active'},text('当前','Active')),
-              acct.planLabel&&h('span',{className:'pt-acct-pill'},acct.planLabel));
-            const rightNode=h('span',{className:'pt-muted',style:{fontSize:11.5}},srcBadge);
-            return card(titleNode,h('div',{className:'pt-grid2'},
-              quotaCell('周限额',acct.weekly,acct.localUsage?.window7d,false,acct),
-              quotaCell('5 小时限额',acct.fiveHour,acct.localUsage?.window5h,true,acct)),rightNode);
-          }));
+        const renderChatgptQuota=acct=>{
+          const source={
+            'wham-oauth':text('ChatGPT 实时额度','ChatGPT live quota'),
+            'codex-bridge':text('本机 Codex','Local Codex'),
+            'siwc-header':text('订阅响应头','Subscription response headers'),
+            'local-only':text('本机统计','Local usage'),
+          }[acct.source];
+          const pills=[renderChatgptPill(text('周','7d'),acct.weekly,source),renderChatgptPill('5h',acct.fiveHour,source)].filter(Boolean);
+          if(acct.limitHitAt)pills.push(h('span',{key:'hit',className:'pt-ov-qpill','data-tone':'critical','data-pt-tip':source},text('已达限额','Limit reached')));
+          return pills.length
+            ?h('span',{className:'pt-ov-quota-pills',style:{flexDirection:'column',alignItems:'flex-start'}},...pills)
+            :h('span',{className:'pt-muted','data-pt-tip':source},'-');
+        };
+        const renderChatgptUsage=acct=>{
+          const w7=acct.localUsage?.window7d,w5=acct.localUsage?.window5h;
+          const req7=w7?.requests||0,req5=w5?.requests||0;
+          if(!req7&&!req5)return h('span',{className:'pt-muted'},'-');
+          const tok7=(w7?.inputTokens||0)+(w7?.outputTokens||0),tok5=(w5?.inputTokens||0)+(w5?.outputTokens||0);
+          return h('div',null,
+            h('div',null,req7>0?\`\${n(tok7)} · \${req7} \${text('次','req')}\`:'-'),
+            req5>0&&h('div',{className:'pt-muted',style:{fontSize:11}},\`5h \${n(tok5)} · \${req5} \${text('次','req')}\`));
+        };
+        const rightActions=h('div',{className:'pt-toolbar',style:{gap:8}},
+          bridgeHint&&h('span',{className:'pt-muted',style:{fontSize:11.5}},bridgeHint),
+          h(Uy,{variant:'ghost',size:'sm',type:'button','data-testid':'agy-lab-chatgpt-open-usage',onClick:()=>{env.openCodexUsage?.();}},
+            h('span',null,text('官网用量','Usage')),icon('open_in_new',13)));
+        return h('div',{'data-testid':'agy-lab-chatgpt-quota-section'},
+          card(text(\`ChatGPT 订阅 (\${sorted.length})\`,\`ChatGPT Subscription (\${sorted.length})\`),
+            h('div',{className:'pt-table-wrap','data-testid':'agy-lab-chatgpt-accounts-quota'},
+              h('table',{className:'pt-table'},
+                h('thead',null,h('tr',null,
+                  h('th',null,text('账号','Account')),
+                  h('th',null,text('额度','Quota')),
+                  h('th',{className:'numeric'},text('近 7 天本机用量','Local 7d usage')))),
+                h('tbody',null,...sorted.map(acct=>h('tr',{key:acct.accountId||acct.email,'data-testid':\`agy-lab-chatgpt-row-\${acct.accountId||acct.email}\`},
+                  h('td',null,
+                    h('div',{style:{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}},
+                      h('span',{style:{fontWeight:'var(--agy-fw-medium,500)'}},acct.email||text('ChatGPT 账号','ChatGPT Account')),
+                      acct.active&&h('span',{className:'pt-acct-pill','data-tone':'active'},text('当前','Active')),
+                      acct.planLabel&&h('span',{className:'pt-acct-pill'},acct.planLabel)),
+                    acct.quotaAuthError
+                      ?h('div',{style:{fontSize:11,marginTop:2,color:'var(--error)'}},acct.quotaAuthError)
+                      :(acct.codexAccountMismatch&&h('div',{className:'pt-muted',style:{fontSize:11,marginTop:2}},text('本机 Codex 为其他账号','Local Codex: other account')))),
+                  h('td',null,renderChatgptQuota(acct)),
+                  h('td',{className:'numeric'},renderChatgptUsage(acct))))))),
+            rightActions));
       };
       const labSectionTitle=globalThis.__agyLabManaged&&!isRemoteSsh&&labGoogleAccounts.length>1
         ?text('当前 Google 账号','Current Google account')
@@ -747,7 +732,7 @@ export async function adaptChatgptQuota(libDir, { patchFile, replaceOnce }) {
   for (const [name, patch] of [
     ['settings.mjs', patchSettings],
     ['quota.mjs', patchQuotaTracker],
-    ['native-client.js', patchClient],
+    ['native-client.js', tagLegacyCache],
     ['native-host.mjs', patchHost],
     ['native-ui.js', patchUi],
     ['native-panels.js', patchPanels],

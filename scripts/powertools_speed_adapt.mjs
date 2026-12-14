@@ -106,8 +106,11 @@ function patchContext(src, replaceOnce) {
 }
 
 function patchDashboard(src, replaceOnce) {
-  const average = between(src, 'function summarizeAverageSpeed(', '\n\nexport function requestRetryErrors');
-  src = replaceOnce(src, average, `function dashboardSpeedGroupKey(r) {
+  const legacyAverage = 'function summarizeAverageSpeed(';
+  const legacy = src.includes(legacyAverage);
+  const retryErrors = 'export function requestRetryErrors';
+  const anchor = legacy ? between(src, legacyAverage, retryErrors) : retryErrors;
+  src = replaceOnce(src, anchor, `function dashboardSpeedGroupKey(r) {
   const { id, effort } = modelIdentity(r?.model || '');
   return JSON.stringify([id || String(r?.model || '').toLowerCase(), effort || '', r?.serviceTier || '']);
 }
@@ -150,18 +153,18 @@ function filterDashboardSpeedOutliers(list, { checkBurst = false } = {}) {
 function summarizeSpeedBuckets(rows = []) {
   const streamRows = [], wholeRows = [];
   for (const r of rows) {
-    if (!r || isAuxiliaryRequest(r) || !(r.outputTokens > 0)) continue;
+    if (!r || isAuxiliaryRequest(r)) continue;
+    const output = Number(r.outputTokens);
+    if (!(output > 0) || !Number.isFinite(output)) continue;
     const fullDuration = requestDuration(r);
     const streamMode = r.tpsMode === 'stream' || (r.tpsMode == null && r.streamingMs > 0 && r.tpsDurationMs === r.streamingMs);
-    const bufferedTail = streamMode && isBufferedTailFlush(r.outputTokens, r.streamingMs, fullDuration);
+    const bufferedTail = streamMode && isBufferedTailFlush(output, r.streamingMs, fullDuration);
     const isStream = streamMode && !bufferedTail;
     const duration = bufferedTail ? fullDuration : (r.tpsDurationMs > 0 ? r.tpsDurationMs : (isStream && r.streamingMs > 0 ? r.streamingMs : fullDuration));
-    if (!(duration > 0)) continue;
-    const wholeTps = Number.isFinite(r.wholeTps) && r.wholeTps > 0 ? r.wholeTps
-      : (fullDuration > 0 ? Number((r.outputTokens * MS_PER_SECOND / fullDuration).toFixed(1)) : null);
-    const tps = bufferedTail ? wholeTps : (Number.isFinite(r.tps) ? r.tps : r.outputTokens * MS_PER_SECOND / duration);
+    if (!(duration > 0) || !Number.isFinite(duration)) continue;
+    const tps = output * MS_PER_SECOND / duration;
     const bucket = isStream ? streamRows : wholeRows;
-    bucket.push({ row: r, output: r.outputTokens, duration, tps, streamMs: isStream ? r.streamingMs : 0, fullDuration });
+    bucket.push({ row: r, output, duration, tps, streamMs: isStream ? r.streamingMs : 0, fullDuration });
   }
   const sum = list => {
     let output = 0, duration = 0;
@@ -169,7 +172,8 @@ function summarizeSpeedBuckets(rows = []) {
       output += row.output;
       duration += row.duration;
     }
-    return { output, duration, tps: duration > 0 ? output * MS_PER_SECOND / duration : null, count: list.length };
+    const tps = duration > 0 ? Number((output * MS_PER_SECOND / duration).toFixed(1)) : null;
+    return { output, duration, tps, count: list.length };
   };
   const cleanStream = filterDashboardSpeedOutliers(streamRows, { checkBurst: true });
   const cleanWhole = filterDashboardSpeedOutliers(wholeRows);
@@ -180,49 +184,43 @@ function summarizeSpeedBuckets(rows = []) {
   return {
     output: active.output, duration: active.duration, avgTps: active.tps, peakTps,
     avgTpsMode: stream.duration ? 'stream' : (whole.duration ? 'whole' : null),
-    streamAvgTps: stream.tps != null ? Number(stream.tps.toFixed(1)) : null,
-    wholeAvgTps: whole.tps != null ? Number(whole.tps.toFixed(1)) : null,
+    streamAvgTps: stream.tps, wholeAvgTps: whole.tps,
     streamCount: stream.count, wholeCount: whole.count,
   };
 }
 
-function summarizeAverageSpeed(rows) {
+function summarizeLabDashboardSpeed(rows) {
   const { output, duration, avgTps, peakTps } = summarizeSpeedBuckets(rows);
   return { output, duration, avgTps, peakTps };
-}`, 'dashboard filtered mean speed');
-  src = replaceOnce(src, `      const rows=modelRows.get(m.id);
-      return{...m,...summarizeAverageSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),peakTps:rows?robustPeakTps(rows):null,`,
-    `      const rows=modelRows.get(m.id);
-      return{...m,...summarizeAverageSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),`, 'dashboard model speed');
-  src = replaceOnce(src, `    const rows = deviceRows.get(d.id);
+}
+
+${legacy ? '' : retryErrors}`, 'dashboard filtered mean speed');
+  const modelSpeed = between(src, '      return{...m,...summarize', 'cacheHitPercent:mIn');
+  src = replaceOnce(src, modelSpeed,
+    '      return{...m,...summarizeLabDashboardSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),', 'dashboard model speed');
+  const deviceSpeed = between(src, '    const rows = deviceRows.get(d.id);', '      cacheHitPercent: totalIn');
+  src = replaceOnce(src, deviceSpeed, `    const rows = deviceRows.get(d.id);
     return {
       ...d,
-      ...summarizeAverageSpeed(rows),
-      peakTps: rows ? robustPeakTps(rows) : null,`, `    const rows = deviceRows.get(d.id);
-    return {
-      ...d,
-      ...summarizeAverageSpeed(rows),`, 'dashboard device speed');
-  const variantCounters = between(src, '        streamOut: 0,', '        ttfts: newTtftBucket(),');
-  src = replaceOnce(src, variantCounters, '', 'remove unfiltered variant speed counters');
-  const variantAccumulation = between(src, '    if (outTok > 0) {\n      const fullDuration = requestDuration(r);', '    b.rows.push(r);');
-  src = replaceOnce(src, variantAccumulation, '', 'remove unfiltered variant speed accumulation');
-  const variantAverage = between(src, '      const streamAvgTps = b.streamDur', '      const routing = b.unrecorded');
+      ...summarizeLabDashboardSpeed(rows),
+`, 'dashboard device speed');
+  if (legacy) {
+    const variantCounters = between(src, '        streamOut: 0,', '        ttfts: newTtftBucket(),');
+    src = replaceOnce(src, variantCounters, '', 'remove unfiltered variant speed counters');
+    const variantAccumulation = between(src, '    if (outTok > 0) {\n      const fullDuration = requestDuration(r);', '    b.rows.push(r);');
+    src = replaceOnce(src, variantAccumulation, '', 'remove unfiltered variant speed accumulation');
+  }
+  const variantAverage = between(src, legacy ? '      const streamAvgTps = b.streamDur' : '      const samples = requestSpeedSamples(b.rows);', '      const routing = b.unrecorded');
   src = replaceOnce(src, variantAverage, `      const { streamAvgTps, wholeAvgTps, streamCount, wholeCount, avgTpsMode, peakTps } = summarizeSpeedBuckets(b.rows);
       const avgTps = streamAvgTps ?? wholeAvgTps;
 `, 'dashboard variant speed');
-  return replaceOnce(src, `        streamCount: b.streamCount,
-        wholeCount: b.wholeCount,
-        avgTps,
-        avgTpsMode,
-        peakTps: robustPeakTps(b.rows)`, `        streamCount,
-        wholeCount,
-        avgTps,
-        avgTpsMode,
-        peakTps`, 'dashboard variant speed results');
+  const variantSpeed = between(src, '        ...summarizeTtftBucket(b.ttfts),\n', '\n      };');
+  return replaceOnce(src, variantSpeed, `        ...summarizeTtftBucket(b.ttfts),
+        streamAvgTps, wholeAvgTps, streamCount, wholeCount, avgTps, avgTpsMode, peakTps`, 'dashboard variant speed results');
 }
 
 function patchParser(src, replaceOnce) {
-  const dashboardImport = "import { classifyModelRouting, isBufferedTailFlush, modelIdentity, robustPeakTps, summarizeResponseModels, summarizeTtftValues } from './dashboard.mjs';";
+  const dashboardImport = between(src, 'import { classifyModelRouting,', '\nimport { readProgress,');
   src = replaceOnce(src, dashboardImport, `import { classifyModelRouting, modelIdentity, summarizeResponseModels, summarizeTtftValues } from './dashboard.mjs';
 import { analyzePureStreamSpeed, isAuxRequest, isBufferedTailFlush } from './lab-speed-core.mjs';
 import { labSpeedModelKey } from './lab-speed-session.mjs';`, 'parser speed imports');
@@ -230,17 +228,28 @@ import { labSpeedModelKey } from './lab-speed-session.mjs';`, 'parser speed impo
   src = replaceOnce(src, turnTps, `    t.tps = analyzePureStreamSpeed(turnGens, {
       peakGroup: g => labSpeedModelKey({ model: g.modelName, modelEnum: g.modelEnum, role: g.role }, modelIdentity)
     }).tps;`, 'turn speed');
+  const telemetrySpeed = between(src, '      tps: generationTimeMs > 0', '      errorCount: countSessionErrors');
+  src = replaceOnce(src, telemetrySpeed, `      tps: labSpeedSummary.tps, peakTps: labSpeedSummary.peakTps,
+      latestTps: labSpeedSummary.lastTps ?? labSpeedSummary.history.at(-1)?.tps ?? labSpeedSummary.tps, tpsMode: labSpeedSummary.mode,
+      requestCount: requests.length,
+`, 'parser telemetry speed');
   const sessionTps = between(src, '  const isAuxRequest = ', '  const sessionRouting = summarizeResponseModels(decodeRequests);');
   src = replaceOnce(src, sessionTps, `  const decodeRequests = requests.filter(r => !isAuxRequest(r));
   const labSpeedSummary = analyzePureStreamSpeed(decodeRequests, {
     peakGroup: request => labSpeedModelKey(request, modelIdentity)
   });
 `, 'session speed');
-  return replaceOnce(src, `      tps: generationTimeMs > 0 ? Number((timedOutputTokens * 1000 / generationTimeMs).toFixed(1)) : null,
-      peakTps,
-      latestTps: speeds.at(-1) ?? null, requestCount: requests.length,`, `      tps: labSpeedSummary.tps, peakTps: labSpeedSummary.peakTps,
-      latestTps: labSpeedSummary.lastTps ?? labSpeedSummary.history.at(-1)?.tps ?? labSpeedSummary.tps, tpsMode: labSpeedSummary.mode,
-      requestCount: requests.length,`, 'parser telemetry speed');
+  src = replaceOnce(src, '      timedOutputTokens, generationTimeMs: generationTimeMs || null,',
+    `      timedOutputTokens: labSpeedSummary.sample.reduce((sum, item) => sum + item.out, 0),
+      generationTimeMs: labSpeedSummary.sample.reduce((sum, item) => sum + item.usedDurationMs, 0) || null,`,
+    'parser telemetry sample totals');
+  // Both transcript and database timing still feed TTFT and total model time.
+  // The former speed counters would disagree with the filtered Lab sample.
+  src = replaceOnce(src, '  let modelTimeMs = 0, timedOutputTokens = 0, generationTimeMs = 0;', '  let modelTimeMs = 0;', 'parser timing counters');
+  src = replaceOnce(src, '          timedOutputTokens += output;\n          generationTimeMs += streamMs;\n', '', 'parser transcript speed counters');
+  src = replaceOnce(src, '    modelTimeMs = generationTimeMs = timedOutputTokens = 0;', '    modelTimeMs = 0;', 'parser database timing reset');
+  const legacyCounters = '      generationTimeMs += decodeMs;\n      timedOutputTokens += g.outputTokens;\n';
+  return src.includes(legacyCounters) ? replaceOnce(src, legacyCounters, '', 'parser database speed counters') : src;
 }
 
 function patchHost(src, replaceOnce) {
@@ -277,6 +286,9 @@ function patchHost(src, replaceOnce) {
 
 function patchComposerSpeed(src, replaceOnce) {
   const icon = '    function SpeedIcon({ tps }) {';
+  const speedSpan = src.includes("FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)")
+    ? "h('span', { className: 'text-sm tabular-nums agy-composer-label', 'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed))"
+    : "h('span', { className: 'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`)";
   src = replaceOnce(src, icon, `    function labComposerFallback(data) {
       const latest = speed => speed?.lastTps ?? speed?.history?.at(-1)?.tps ?? speed?.tps ?? null;
       const modelSpeed = data?.labSpeed?.models?.find(model => latest(model.speed) != null)?.speed;
@@ -304,10 +316,10 @@ ${icon}`, 'composer speed fallback');
   src = replaceOnce(src, "'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',",
     "'aria-label': speedTip || t('会话统计'), 'data-pt-tip': speedTip, 'data-testid': 'agy-speed-stats-trigger',", 'composer speed tooltip');
   src = replaceOnce(src, `            style: { color: speedColor }
-          }, h(SpeedIcon, { tps: liveSpeed }), showSpeedLabel ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, \`\${liveSpeed} tok/s\`) : null)),`,
+          }, h(SpeedIcon, { tps: liveSpeed }), showSpeedLabel ? ${speedSpan} : null)),`,
     `            style: isDualSpeed ? undefined : { color: speedColor }
           }, isDualSpeed ? h('span', { className: 'inline-flex shrink-0', style: { color: speedColor } }, h(SpeedIcon, { tps: liveSpeed })) : h(SpeedIcon, { tps: liveSpeed }),
-            showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed, { h, muted: mutedIndicators, uiText }) : h('span', { className: 'text-sm tabular-nums agy-composer-label' }, \`\${liveSpeed} tok/s\`)))),`, 'composer speed labels');
+            showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed, { h, muted: mutedIndicators, uiText }) : ${speedSpan}))),`, 'composer speed labels');
   src = replaceOnce(src, "options.speedStats ? (tel.latestTps ?? tel.tps ?? '') : ''",
     "options.speedStats ? (globalThis.__agyLabManaged ? labComposerSignature(d) : (tel.latestTps ?? tel.tps ?? '')) : ''",
     'composer speed render signature');

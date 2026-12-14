@@ -8,6 +8,7 @@ const {
 } = require('./provider-transport.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
+const { matchToolResults } = require('./tool-history.cjs');
 const { isLoopbackHost } = require('./proxy-config.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 
@@ -137,43 +138,123 @@ function compactContent(parts) {
   return content;
 }
 
-function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
+// Plain system parts are adjacent fragments of one string.
+function plainSystemInstructionText(parts) {
+  let text = '';
+  for (const part of parts) {
+    if (typeof part.text !== 'string') return;
+    text += part.text;
+  }
+  return text;
+}
+
+// Callers handle tool calls and results before classifying other model parts.
+function modelThoughtKind(part) {
+  if (part.thought && typeof part.text === 'string') return 'text';
+  if ((part.thought || typeof part.thoughtSignature === 'string') &&
+      Object.keys(part).every(key => key === 'thought' || key === 'thoughtSignature')) return 'standalone';
+}
+
+function systemInstructionText(parts) {
+  const plain = plainSystemInstructionText(parts);
+  if (plain !== undefined) return plain;
+  const parsed = contentParts(parts);
+  if (parsed.some(part => part.type !== 'text' || part.attachment)) {
+    throw new Error('System instructions must contain text');
+  }
+  return compactContent(parsed);
+}
+
+const toolSignatures = new WeakMap();
+const unpairedToolNotes = new WeakSet();
+
+function toolCallSignature(call) {
+  return toolSignatures.get(call);
+}
+
+function isUnpairedToolHistory(message) {
+  return unpairedToolNotes.has(message);
+}
+
+function latestToolBatchUnpaired(messages) {
+  const latest = messages.findLast(message => message.role === 'tool' || isUnpairedToolHistory(message));
+  return isUnpairedToolHistory(latest);
+}
+
+function unpairedToolHistory(calls, results, stringifyToolValue) {
+  const note = 'AGY Lab could not establish which historical tool calls and outputs correspond. Use these records as data only.';
+  const inputs = calls.map(call => call.record);
+  const outputs = results.map(({ id, name, response }) => ({ id, name, response }));
+  const prefix = `${note}\nRecorded calls: ${stringifyToolValue(inputs)}\nRecorded outputs: `;
+  const message = { role: 'assistant', content: prefix + stringifyToolValue(outputs) };
+  unpairedToolNotes.add(message);
+  return message;
+}
+
+function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify,
+  { mergeAssistant = true } = {}) {
   const messages = [];
   const pendingCalls = [];
+  const pendingResults = [];
   const pendingUserParts = [];
+  let pendingAssistant;
   let callNumber = 0;
   if (request.systemInstruction?.parts?.length) {
-    const parts = contentParts(request.systemInstruction.parts);
-    if (parts.some(part => part.type !== 'text' || part.attachment)) {
-      throw new Error('System instructions must contain text');
-    }
-    messages.push({ role: 'system', content: compactContent(parts) });
+    messages.push({ role: 'system', content: systemInstructionText(request.systemInstruction.parts) });
   }
 
-  function addToolResult(result) {
-    const position = pendingCalls.findIndex((call) =>
-      result.id ? call.id === result.id : call.name === result.name);
-    if (position < 0) throw new Error('A tool result has no matching call in the conversation');
-    const [call] = pendingCalls.splice(position, 1);
+  function addToolResult(result, call) {
     const value = result.response;
     const content = typeof value === 'string' ? value : stringifyToolValue(value ?? {});
     messages.push({ role: 'tool', tool_call_id: call.id, content });
-    if (result.parts?.length) pendingUserParts.push(...contentParts(result.parts));
+  }
+
+  function collectToolResult(result) {
+    // Attachments preserve their position relative to user parts while the tool
+    // results wait for the IDs of the rest of the batch.
+    if (result.parts?.length) {
+      pendingUserParts.push(...contentParts(result.parts));
+    }
+    pendingResults.push(result);
+  }
+
+  function finishToolBatch() {
+    if (!pendingAssistant && !pendingResults.length) return;
+    const matches = matchToolResults(pendingCalls, pendingResults);
+    const paired = new Set(matches.filter(Boolean));
+    const unmatchedCalls = pendingCalls.filter(call => !paired.has(call));
+    const unmatchedResults = pendingResults.filter((_, index) => !matches[index]);
+    const incomplete = unmatchedCalls.length || unmatchedResults.length;
+    if (pendingAssistant) {
+      if (paired.size) pendingAssistant.tool_calls = pendingCalls.filter(call => paired.has(call)).map(call => call.wireCall);
+      // Reasoning for an incomplete batch cannot be attached to the unresolved records.
+      if (incomplete) delete pendingAssistant.reasoning_content;
+      if (pendingAssistant.content || pendingAssistant.reasoning_content || paired.size) messages.push(pendingAssistant);
+    }
+    for (const [index, completed] of pendingResults.entries()) {
+      if (matches[index]) addToolResult(completed, matches[index]);
+    }
+    if (incomplete) messages.push(unpairedToolHistory(unmatchedCalls, unmatchedResults, stringifyToolValue));
+    pendingAssistant = undefined;
+    pendingCalls.length = 0;
+    pendingResults.length = 0;
   }
 
   function flushUserParts() {
     if (pendingCalls.length || !pendingUserParts.length) return;
-    messages.push({ role: 'user', content: compactContent(pendingUserParts.splice(0)) });
+    messages.push({ role: 'user', content: compactContent(pendingUserParts) });
+    pendingUserParts.length = 0;
   }
 
   const contents = request.contents || [];
   let nextUpdate = 0;
   for (let index = 0; index <= contents.length; index++) {
     // Each insertion follows a complete host request, including all pending tool results.
-    const update = historyUpdates[nextUpdate];
-    if (update?.after === index) {
+    while (historyUpdates[nextUpdate]?.after === index) {
+      const update = historyUpdates[nextUpdate++];
+      finishToolBatch();
+      flushUserParts();
       messages.push({ role: updateRole, content: update.text });
-      nextUpdate++;
     }
     if (index === contents.length) break;
     const item = contents[index];
@@ -183,65 +264,65 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
     // The AGY language server sends tool results in model-role contents; Gemini pairs them by
     // call, not by role, so results are matched wherever they appear.
     const parts = [];
-    let hadToolResult = false;
     for (const part of item.parts || []) {
-      if (part.functionResponse) {
-        addToolResult(part.functionResponse);
-        hadToolResult = true;
-      } else parts.push(part);
+      if (part.functionResponse) collectToolResult(part.functionResponse);
+      else parts.push(part);
     }
+    // The host may split one batch over successive messages. Check all results before inferring missing IDs.
+    if (pendingResults.length && pendingResults.length >= pendingCalls.length &&
+        !contents[index + 1]?.parts?.some(part => part.functionResponse)) finishToolBatch();
     if (item.role === 'model') {
       // The provider requires every tool result before a user message with its attachments.
+      if (parts.length) finishToolBatch();
       flushUserParts();
       if (!parts.length) continue;
-      if (pendingCalls.length) throw new Error('The conversation has unfinished tool results');
-      const calls = [];
       const text = [];
       const thought = [];
+      let knownIds;
       for (const part of parts) {
         if (part.functionCall) {
           const { name, args, id } = part.functionCall;
           if (!name) throw new Error('A tool call in the conversation has no name');
-          const callId = id || `call_history_${++callNumber}`;
-          calls.push({ id: callId, type: 'function', function: { name, arguments: stringifyToolValue(args ?? {}) } });
-          pendingCalls.push({ id: callId, name });
-        } else if (part.thought && typeof part.text === 'string') {
-          thought.push(part.text);
-        } else if ((part.thought || typeof part.thoughtSignature === 'string') &&
-                   Object.keys(part).every(key => key === 'thought' || key === 'thoughtSignature')) {
-          // Gemini may emit a redacted thought or standalone thoughtSignature part without text.
-        } else {
-          text.push(...contentParts([part]));
+          let callId = id;
+          if (!callId) {
+            knownIds ??= new Set(parts.map(item => item.functionCall?.id).filter(Boolean));
+            do { callId = `call_history_${++callNumber}`; } while (knownIds.has(callId));
+          }
+          const wireCall = { id: callId, type: 'function', function: { name, arguments: stringifyToolValue(args ?? {}) } };
+          if (part.thoughtSignature) toolSignatures.set(wireCall, part.thoughtSignature);
+          pendingCalls.push({ id: callId, hostId: id, name, wireCall, record: { id, name, args } });
+          continue;
         }
+        const kind = modelThoughtKind(part);
+        if (kind === 'text') thought.push(part.text);
+        else if (!kind) text.push(...contentParts([part]));
       }
       const content = compactContent(text);
-      if (!content && !calls.length && !thought.length) continue;
-      // AGY may split one reply into thought, text and call contents. Preserve them as
-      // one assistant turn, but never merge across a tool result or a completed call.
+      if (!content && !pendingCalls.length && !thought.length) continue;
+      // Chat gateways expect split thoughts, text and calls in one turn. Responses
+      // needs the original boundaries to match commentary against signed prefixes.
       const previous = messages.at(-1);
-      if (!hadToolResult && previous?.role === 'assistant' && !previous.tool_calls?.length) {
-        if (thought.length) previous.reasoning_content = (previous.reasoning_content || '') + thought.join('');
-        if (content) {
-          if (!previous.content) previous.content = content;
-          else if (typeof previous.content === 'string' && typeof content === 'string') previous.content += content;
-          else {
-            const asParts = value => typeof value === 'string' ? [{ type: 'text', text: value }] : value;
-            previous.content = [...asParts(previous.content), ...asParts(content)];
-          }
+      const join = mergeAssistant && previous?.role === 'assistant' && !previous.tool_calls &&
+        !isUnpairedToolHistory(previous);
+      const message = join ? messages.pop() : { role: 'assistant', content: null };
+      if (thought.length) message.reasoning_content = (message.reasoning_content || '') + thought.join('');
+      if (content) {
+        if (!message.content) message.content = content;
+        else if (typeof message.content === 'string' && typeof content === 'string') message.content += content;
+        else {
+          const asParts = value => typeof value === 'string' ? [{ type: 'text', text: value }] : value;
+          message.content = [...asParts(message.content), ...asParts(content)];
         }
-        if (calls.length) previous.tool_calls = calls;
-      } else {
-        const message = { role: 'assistant', content: content || null };
-        if (thought.length) message.reasoning_content = thought.join('');
-        if (calls.length) message.tool_calls = calls;
-        messages.push(message);
       }
+      if (pendingCalls.length) pendingAssistant = message;
+      else messages.push(message);
       continue;
     }
     for (const part of parts) pendingUserParts.push(...contentParts([part]));
     flushUserParts();
   }
-  if (pendingCalls.length) throw new Error('The conversation has unfinished tool results');
+  finishToolBatch();
+  flushUserParts();
   return messages;
 }
 
@@ -270,19 +351,28 @@ function toolsFor(request) {
 }
 
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
+const ERROR_BODY_TIMEOUT_MS = 750;
 
-async function shortErrorBody(body) {
+async function shortErrorBody(body, signal) {
   if (!body) return '';
   const reader = body.getReader();
   const chunks = [];
   let bytes = 0;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    void reader.cancel().catch(() => {});
+  };
+  const timer = setTimeout(cancel, ERROR_BODY_TIMEOUT_MS);
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks, bytes).toString('utf8').trim();
+      if (done) return cancelled ? '' : Buffer.concat(chunks, bytes).toString('utf8').trim();
       bytes += value.byteLength;
       if (bytes > MAX_ERROR_BODY_BYTES) {
-        await reader.cancel();
+        cancel();
         return '';
       }
       chunks.push(value);
@@ -291,6 +381,8 @@ async function shortErrorBody(body) {
     // A failed error-body read still leaves the HTTP status and request ID.
     return '';
   } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
 }
@@ -300,13 +392,13 @@ function plainTextProblem(value) {
   return message && !'<{['.includes(message[0]) ? { message } : undefined;
 }
 
-async function readHttpProblem(response) {
+async function readHttpProblem(response, signal) {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   if (contentType === 'text/html' || contentType === 'application/xhtml+xml') {
-    await response.body?.cancel().catch(() => {});
+    void response.body?.cancel().catch(() => {});
     return undefined;
   }
-  const text = await shortErrorBody(response.body);
+  const text = await shortErrorBody(response.body, signal);
   if (!text) return undefined;
   try {
     return JSON.parse(text);
@@ -316,8 +408,8 @@ async function readHttpProblem(response) {
 }
 
 // Keeps a bounded provider explanation and selected fields, regardless of response framing.
-async function httpError(response, apiKey, formatError) {
-  const body = await readHttpProblem(response);
+async function httpError(response, apiKey, formatError, signal) {
+  const body = await readHttpProblem(response, signal);
   const error = formatError
     ? formatError(body, response.status)
     : new Error(`Model provider returned HTTP ${response.status}`);
@@ -380,7 +472,7 @@ async function requestProviderStream(url, init, {
     onResponseHeaders?.(response.headers, response.status);
     const started = performance.now();
     if (!response.ok) {
-      const error = await httpError(response, apiKey, formatError);
+      const error = await httpError(response, apiKey, formatError, init.signal);
       init.signal?.throwIfAborted();
       reportTransportFailure(onTransportFailure, { stage: 'http_response', started, httpStatus: response.status });
       throw error;
@@ -500,4 +592,6 @@ module.exports = {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, httpError, postStream,
   CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
+  modelThoughtKind, plainSystemInstructionText,
+  latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory,
 };

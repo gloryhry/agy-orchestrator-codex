@@ -331,6 +331,7 @@ async function shouldRestart(code, signal) {
     assert.equal(lastSpawn.env.WSLENV, 'native/u:ANTIGRAVITY_AUTH_SUCCESS_APP/u');
     assert.equal(lastSpawn.env.ANTIGRAVITY_AUTH_SUCCESS_APP, 'antigravity-cli');
     assert.deepEqual(lastSpawn.spawnArgs, ['ANTIGRAVITY_AUTH_SUCCESS_APP=antigravity-cli ANTIGRAVITY_VSCODE_HOST=1 exec "/test/language_server" "$@"']);
+    assert.equal(lastSpawn.env.AGY_LAB_GEMINI_API_URL, undefined);
     assert.equal(lastSpawn.env.HTTP_PROXY, undefined);
     assert.equal(lastSpawn.env.http_proxy, undefined);
     assert.equal(relay.sessions[0].closed, false);
@@ -351,6 +352,7 @@ async function shouldRestart(code, signal) {
     await startLanguageServer(0, 'test-csrf', { ...options, wsl: null });
     assert.equal(lastSpawn.env.ANTIGRAVITY_AUTH_SUCCESS_APP, 'antigravity-cli');
     assert.ok(lastSpawn.args.includes('--host_bridge_url=http://127.0.0.1:8005'));
+    assert.equal(lastSpawn.env.AGY_LAB_GEMINI_API_URL, 'http://127.0.0.1:8000');
     assert.equal(lastSpawn.env.HTTP_PROXY, 'http://127.0.0.1:8010');
     const proxy = require('./lab/proxy-desktop.cjs');
     assert.equal(proxy.lookups, 1);
@@ -358,6 +360,7 @@ async function shouldRestart(code, signal) {
     shellEnv = { https_proxy: 'http://shell.invalid:8118' };
     await startLanguageServer(0, 'test-csrf', { ...options, wsl: null });
     assert.equal(lastSpawn.env.https_proxy, 'http://shell.invalid:8118');
+    assert.equal(lastSpawn.env.AGY_LAB_GEMINI_API_URL, 'http://127.0.0.1:8000');
     assert.equal(lastSpawn.env.HTTP_PROXY, undefined);
     assert.equal(proxy.lookups, 1);
     assert.equal(relay.sessions.length, 4);
@@ -391,7 +394,8 @@ export http_proxy=${distroProxy[1]}` : '';
             (electron / "index.js").write_text("exports.app = { getPath: () => '.' };", encoding="utf-8")
             (runtime / "languageServer.js").write_text(native.replace("/* wslBootstrap */", WSL_BOOTSTRAP), encoding="utf-8")
             (runtime / "lab" / "cloud-desktop.cjs").write_text(
-                "exports.cloudEndpoint = async () => 'http://127.0.0.1:8000';", encoding="utf-8",
+                "exports.cloudEndpoint = async () => 'http://127.0.0.1:8000';"
+                "exports.geminiEnvironment = url => ({ AGY_LAB_GEMINI_API_URL: url });", encoding="utf-8",
             )
             (runtime / "lab" / "proxy-desktop.cjs").write_text("""
 exports.lookups = 0;

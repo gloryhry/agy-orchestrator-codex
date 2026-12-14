@@ -67,8 +67,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   webdavSyncAccountMeta: false,
 });
 
-const LAB_DISABLED_SETTINGS_JS = JSON.stringify(LAB_DISABLED_SETTINGS);
-
 function replaceOnce(source, expected, replacement, description) {
   const index = source.indexOf(expected);
   if (index < 0 || source.indexOf(expected, index + expected.length) >= 0) {
@@ -158,40 +156,19 @@ async function adaptBackendModules(libDir) {
   ));
 
   await patchFile(path.join(libDir, 'settings.mjs'), src => {
-    const enforce = `const labSafe = v => globalThis.__agyLabPowertoolsPaths ? { ...v, ...${LAB_DISABLED_SETTINGS_JS} } : v;`;
     src = replaceOnce(
       src,
       'export function detectSystemLanguage({ locale, env = process.env } = {}) {\n  const candidates = [\n    locale,\n    env?.LC_ALL,',
       'export function detectSystemLanguage({ locale, env = process.env } = {}) {\n  const candidates = [\n    locale,\n    globalThis.__agyLabPowertoolsPaths?.systemLocale,\n    env?.LC_ALL,',
       'settings.mjs detectSystemLanguage systemLocale',
     );
-    src = replaceOnce(
-      src,
-      `  let current = DEFAULT_SETTINGS;
-  return {
-    peek() { return { ...current }; },
-    get() {
-      try {
-        current = existsSync(path) ? normalizeSettings(JSON.parse(readFileSync(path, 'utf8'))) : normalizeSettings({});
-      }
-      catch { current = normalizeSettings({}); }`,
-      `  ${enforce}
-  let current = labSafe(DEFAULT_SETTINGS);
-  return {
-    peek() { return { ...current }; },
-    get() {
-      try {
-        current = labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}));
-      }
-      catch { current = labSafe(normalizeSettings({})); }`,
-      'settings.mjs get',
-    );
-    return replaceOnce(
-      src,
-      '      const value = normalizeSettings({ ...existing, ...syncedPatch });',
-      '      const value = labSafe(normalizeSettings({ ...existing, ...syncedPatch }));',
-      'settings.mjs set',
-    );
+    // Both store versions normalize every read and write, including 2.20.3 backup recovery.
+    src = replaceOnce(src, '  let current = DEFAULT_SETTINGS;', '  let current = normalizeSettings({});',
+      'settings.mjs initial Lab settings');
+    return replaceOnce(src, '  const source = migrateAnimationFps(raw);',
+      `  const source = migrateAnimationFps(globalThis.__agyLabPowertoolsPaths
+    ? { ...raw, ...${JSON.stringify(LAB_DISABLED_SETTINGS)} } : raw);`,
+      'settings.mjs enforce Lab isolation on all inputs');
   });
 
   await patchFile(path.join(libDir, 'native-host.mjs'), src => {
@@ -225,12 +202,10 @@ async function adaptBackendModules(libDir) {
       '  function pollCodexWorkerCompletion() {\n    if (labMode || !codexQuotaEnabled() || isRemoteSshEnvironment({ platform, env, wsl })) {',
       'native-host.mjs pollCodexWorkerCompletion',
     );
-    src = replaceOnce(
-      src,
-      'delete globalThis.__agyCompatibilityError;try{delete globalThis.__agyScopeExports;}catch{}',
-      'delete globalThis.__agyCompatibilityError;if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}',
-      'native-host.mjs keep build-time scope bindings on reinjection',
-    );
+    // The closed renderer cannot rediscover these bindings after either boot path.
+    const cleanup = /try\s*\{\s*delete globalThis\.__agyScopeExports;\s*\}\s*catch\s*\{\}/g;
+    if (src.match(cleanup)?.length !== 2) throw new Error('Agy Powertools adaptation anchor mismatch (scope cleanup)');
+    src = src.replace(cleanup, 'if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}');
     const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|sync)\\./.test(request.method)) {
           if (request.method === 'update.check' || request.method === 'update.autoCheck') reply = { status: 'current', version: pluginVersion, labManaged: true };
           else if (request.method === 'update.status') reply = { status: 'idle', labManaged: true };
@@ -280,12 +255,16 @@ async function adaptBackendModules(libDir) {
       "      }\n      if (!Array.isArray(targets)) throw new Error('调试接口返回格式异常');",
       'native-host.mjs poll listTargets end',
     );
-    return replaceOnce(
-      src,
-      '      const hubs = targets.filter(t => isHubTarget(t) || (isLoopbackHttpsPage(t) && clients.get(t.id)?.origin === new URL(t.url).origin));',
-      '      const hubs = targets.filter(t => (labMode && isLoopbackHttpsPage(t)) || isHubTarget(t) || (isLoopbackHttpsPage(t) && clients.get(t.id)?.origin === new URL(t.url).origin));',
-      'native-host.mjs hubs filter',
-    );
+    const oldHubs = '      const hubs = targets.filter(t => isHubTarget(t) || (isLoopbackHttpsPage(t) && clients.get(t.id)?.origin === new URL(t.url).origin));';
+    if (src.includes(oldHubs)) {
+      return replaceOnce(src, oldHubs,
+        '      const hubs = targets.filter(t => (labMode && isLoopbackHttpsPage(t)) || isHubTarget(t) || (isLoopbackHttpsPage(t) && clients.get(t.id)?.origin === new URL(t.url).origin));',
+        'native-host.mjs hubs filter');
+    }
+    return replaceOnce(src,
+      '        const matched = matchesHub(target, url) || clients.get(target.id)?.origin === url.origin;',
+      '        const matched = labMode || matchesHub(target, url) || clients.get(target.id)?.origin === url.origin;',
+      'native-host.mjs hubs filter');
   });
 }
 
@@ -437,13 +416,14 @@ async function adaptFrontendModules(libDir) {
       '    function refreshWindowsDirectLauncher() {\n      if (globalThis.__agyLabManaged) return Promise.resolve(null);',
       'native-ui.js refreshWindowsDirectLauncher',
     );
+    const metricsClass = src.includes('pt-popover-card agy-metrics-menu') ? ' agy-metrics-menu' : '';
     src = replaceOnce(
       src,
-      `          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-subagent-popover', 'aria-label': uiText('子智能体统计', 'Subagent telemetry'), role: 'dialog' },
+      `          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto pt-popover-card${metricsClass}', 'data-testid': 'agy-subagent-popover', 'aria-label': uiText('子智能体统计', 'Subagent telemetry'), role: 'dialog' },
             h('div', { className: 'flex flex-col pb-0.5' },
               h('div', { className: 'px-2 pt-1.5 pb-1 text-compact font-medium text-muted-foreground truncate', 'data-pt-tip': stats.modelName || undefined }, \`\${uiText('子智能体统计', 'Subagent telemetry')}\${stats.shortModel ? \` (\${stats.shortModel})\` : ''}\`),
               h(SubagentStatsBody, { stats })))));`,
-      `          h(JC, { className: \`\${globalThis.__agyLabManaged ? '!w-80' : '!w-72'} max-h-[80vh] overflow-y-auto pt-popover-card\`, 'data-testid': 'agy-subagent-popover', 'aria-label': uiText('子智能体统计', 'Subagent telemetry'), role: 'dialog' },
+      `          h(JC, { className: \`\${globalThis.__agyLabManaged ? '!w-80' : '!w-72'} max-h-[80vh] overflow-y-auto pt-popover-card${metricsClass}\`, 'data-testid': 'agy-subagent-popover', 'aria-label': uiText('子智能体统计', 'Subagent telemetry'), role: 'dialog' },
             h('div', { className: 'flex flex-col pb-0.5' },
               globalThis.__agyLabManaged && h(R.Fragment, null, h(ContextDetails, { data: stats, isSubagent: true }), separator('sub-composer-stats-sep')),
               h('div', { className: 'px-2 pt-1.5 pb-1 text-compact font-medium text-muted-foreground truncate', 'data-pt-tip': stats.modelName || undefined }, \`\${uiText('子智能体统计', 'Subagent telemetry')}\${stats.shortModel ? \` (\${stats.shortModel})\` : ''}\`),
@@ -480,18 +460,22 @@ async function adaptFrontendModules(libDir) {
           showStepCache && h('div', { className: extrasOnly ? 'flex flex-col gap-0.5' : 'flex flex-col gap-0.5 mt-2 pt-2 border-t border-border', 'data-testid': 'agy-step-cache-breakdown' },`,
       'native-ui.js ContextDetails extrasOnly step cache',
     );
+    const stepNewClass = src.includes("'text-foreground font-medium text-right whitespace-nowrap', style: { minWidth: '3.4em' } }, stepNewPct")
+      ? 'text-foreground font-medium text-right whitespace-nowrap' : 'text-foreground text-right whitespace-nowrap';
     src = replaceOnce(
       src,
-      `              h('span', { className: 'text-foreground font-medium text-right whitespace-nowrap', style: { minWidth: '3.4em' } }, stepNewPct)))),
+      `              h('span', { className: '${stepNewClass}', style: { minWidth: '3.4em' } }, stepNewPct)))),
         showOrchestrator && h(R.Fragment, null,`,
-      `              h('span', { className: 'text-foreground font-medium text-right whitespace-nowrap', style: { minWidth: '3.4em' } }, stepNewPct))))),
+      `              h('span', { className: '${stepNewClass}', style: { minWidth: '3.4em' } }, stepNewPct))))),
         showOrchestrator && h(R.Fragment, null,`,
       'native-ui.js ContextDetails extrasOnly close',
     );
+    const statsHeadingClass = src.includes("'px-2 pt-1.5 pb-1 text-xs text-muted-foreground' }, t('会话统计')")
+      ? 'text-xs' : 'text-compact font-medium';
     src = replaceOnce(
       src,
       `      return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },
-        h('div', { className: 'px-2 pt-1.5 pb-1 text-compact font-medium text-muted-foreground' }, t('会话统计')),`,
+        h('div', { className: 'px-2 pt-1.5 pb-1 ${statsHeadingClass} text-muted-foreground' }, t('会话统计')),`,
       `      const statsCw = liveData?.contextWindow || {};
       const labCompactBadge = globalThis.__agyLabManaged && (statsCw.compactedPending
         ? h('span', {
@@ -502,7 +486,7 @@ async function adaptFrontendModules(libDir) {
             style: { fontSize: 11, padding: '1px 6px', borderRadius: 9999, background: 'var(--secondary)', color: 'var(--muted-foreground)' }
           }, uiText(\`已压缩 \${statsCw.compactions} 次\`, \`Compacted \${statsCw.compactions}x\`)));
       return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },
-        h('div', { className: 'px-2 pt-1.5 pb-1 flex items-center justify-between gap-2 text-compact font-medium text-muted-foreground' },
+        h('div', { className: 'px-2 pt-1.5 pb-1 flex items-center justify-between gap-2 ${statsHeadingClass} text-muted-foreground' },
           h('span', null, t('会话统计')),
           labCompactBadge),`,
       'native-ui.js SessionStatsDetails compaction badge',
@@ -521,8 +505,8 @@ async function adaptFrontendModules(libDir) {
     );
     src = replaceOnce(
       src,
-      "          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }))),",
-      "          h(JC, { className: `${globalThis.__agyLabManaged ? '!w-80' : '!w-72'} max-h-[80vh] overflow-y-auto pt-popover-card`, 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }), globalThis.__agyLabManaged && h(ContextDetails, { data, extrasOnly: true }))),",
+      "          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto pt-popover-card" + metricsClass + "', 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }))),",
+      "          h(JC, { className: `${globalThis.__agyLabManaged ? '!w-80' : '!w-72'} max-h-[80vh] overflow-y-auto pt-popover-card" + metricsClass + "`, 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }), globalThis.__agyLabManaged && h(ContextDetails, { data, extrasOnly: true }))),",
       'native-ui.js NativeEntry unified popover card',
     );
     return replaceOnce(

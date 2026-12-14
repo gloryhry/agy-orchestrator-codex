@@ -10,7 +10,7 @@ function samePath(first, second) {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
-function cliConversationId(systemInstruction, appDataDir) {
+function geminiConversationId(systemInstruction, appDataDir) {
   if (!appDataDir || !Array.isArray(systemInstruction?.parts)) return;
   const matches = new Set();
   for (const part of systemInstruction.parts) {
@@ -24,4 +24,4 @@ function cliConversationId(systemInstruction, appDataDir) {
   if (matches.size === 1) return matches.values().next().value;
 }
 
-module.exports = { cliConversationId };
+module.exports = { geminiConversationId };

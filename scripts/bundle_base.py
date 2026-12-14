@@ -22,6 +22,7 @@ ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db
 ANTIGRAVITY_2370_ASAR_SHA256 = "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f"
 ANTIGRAVITY_2380_ASAR_SHA256 = "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192"
 ANTIGRAVITY_2390_ASAR_SHA256 = "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677"
+ANTIGRAVITY_2400_ASAR_SHA256 = "2b9919d7afadf9209fecbdff9ec967cd601a68fc562a14521ad866a99270e396"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 ANTIGRAVITY_2390_UNPACKED_TREE_SHA256 = "0c0da4f744eac2a9fa844fd0515382d325f276d5186c4e12b243de85f6b9df89"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
@@ -163,15 +164,15 @@ LAB_PRELOAD_SNIPPET = f"""
 (() => {{
     const {{ contextBridge, ipcRenderer }} = require('electron');
     if (typeof window === 'undefined' || window !== window.top) return;
-    const isLoopbackHttps = () => location.protocol === 'https:'
+    const isLoopbackHttps = () => ['http:', 'https:'].includes(location.protocol)
         && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
     const COMMANDS = new Set([
         'google-accounts', 'google-switch', 'google-add', 'google-backup-preview',
         'google-backup-import', 'google-remove', 'storage-warning',
         'siwc-accounts', 'siwc-add', 'siwc-signin', 'siwc-activate', 'siwc-remove',
         'siwc-cancel-signin', 'siwc-quota', 'siwc-quota-authorize', 'siwc-quota-disconnect', 'siwc-set-codex-bridge', 'siwc-open-usage',
-        'list', 'discover', 'save-discovered', 'test', 'remove',
-        'set-context', 'set-efforts', 'set-wire-api', 'set-cache-profile', 'set-orchestrator-only', 'set-image-support',
+        'list', 'discover', 'save-discovered', 'test', 'remove', 'gemini-external-models',
+        'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-cache-profile', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'set-placement', 'auto-review-get', 'auto-review-set', 'auto-review-test',
         'compact-get', 'compact-set', 'compact-test',
         'history-mode', 'set-history-mode',
@@ -218,7 +219,7 @@ POWERTOOLS_PRELOAD_SNIPPET = f"""
 (() => {{
     const {{ contextBridge, ipcRenderer }} = require('electron');
     if (typeof window === 'undefined' || window !== window.top) return;
-    const isLoopbackHttps = () => location.protocol === 'https:'
+    const isLoopbackHttps = () => ['http:', 'https:'].includes(location.protocol)
         && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
     contextBridge.exposeInMainWorld('__agyPowertoolsHost', (payload) => {{
         if (typeof payload === 'string' && isLoopbackHttps()) {{
@@ -447,6 +448,7 @@ def patch_language_server(app_root, *, wsl_nat=False):
         const labProxy = require('./lab/proxy-desktop.cjs');
         const descriptor = await labProxy.languageServerProxyEnv({{ env: labLaunchEnv, cloudEndpoint: labCloudEndpoint, trackMainServer: true }});
         labProxy.applyEnv(labLaunchEnv, descriptor);
+        Object.assign(labLaunchEnv, require('./lab/cloud-desktop.cjs').geminiEnvironment(labCloudEndpoint));
     }}"""
         startup_anchors = (
             "    const loginShellEnv = await shellEnvReads.take();",
@@ -580,7 +582,7 @@ def patch_error_backend(app_root):
         return replace_once(
             source, anchor,
             "        _activeLsCsrfToken = params.csrfToken;\n    }\n"
-            "    require('./lab/error-backends.cjs').setLocalErrorBackend(_activeLsPort, _activeLsCsrfToken);\n}",
+            "    require('./lab/error-backends.cjs').setLocalErrorBackend(_activeLsPort, _activeLsCsrfToken, constants_1.WINDOW_ORIGIN);\n}",
             "language server error monitoring lifecycle",
         )
 
@@ -594,15 +596,55 @@ def patch_wsl(app_root):
         source = replace_once(
             source,
             "    return `$HOME/.antigravity-server/bin/${version}`;",
-            "    return require('./lab/wsl.cjs').installDir(version);",
+            "    return `$HOME/.agy-lab-server/bin/${version}`;",
             "WSL server install directory",
         )
-        return replace_once(
+        source = replace_once(
             source,
-            "    const override = process.env.ANTIGRAVITY_WSL_LS_PATH;",
-            "    const override = require('./lab/wsl.cjs').bundledServer();",
-            "WSL server binary override",
+            "    return process.platform === 'win32' && fs.existsSync(exports.WSL_EXE);",
+            "    return process.platform === 'win32' && fs.existsSync(exports.WSL_EXE)\n"
+            "        && require('./lab/wsl.cjs').hasBundledServer();",
+            "WSL server availability",
         )
+        # Keep the native checksum check and atomic move, using the selected bundle's digest.
+        source = replace_once(
+            source,
+            "async function installServerBinary(distro, version, data) {",
+            "async function installServerBinary(distro, version, data, sha256) {",
+            "WSL binary install function",
+        )
+        source = replace_once(source, "    const sha256 = crypto.hash('sha256', data, 'hex');\n", "", "WSL checksum source")
+        source = replace_once(source, 'const crypto = __importStar(require("crypto"));\n', "", "WSL checksum import")
+        find = (
+            r"    if \(!\(await isServerInstalled\(distro, (?P<version>validatedVersion|version)\)\)\) \{\n"
+            r"        onStatus\?\.\('Downloading the Antigravity binary\\u2026'\);\n"
+            r"        const data = await resolveServerBinarySource\((?P=version), isInsiders(?:, fetchImpl)?\);\n"
+            r"        onStatus\?\.\(`Installing into \$\{distro\}\\u2026`\);\n"
+            r"        await installServerBinary\(distro, (?P=version), data\);\n"
+            r"    \}\n"
+            r"    return serverBinaryPath\((?P=version)\);"
+        )
+        replacement = (
+            "    const { path: serverPath, sha256, installVersion } = await require('./lab/wsl.cjs')\n"
+            r"        .resolveDistroServer(distro, \g<version>, execWsl);" "\n"
+            "    if (!(await isServerInstalled(distro, installVersion))) {\n"
+            r"        onStatus?.(`Installing into ${distro}\\u2026`);" "\n"
+            "        await installServerBinary(distro, installVersion, await fs.promises.readFile(serverPath), sha256);\n"
+            "    }\n"
+            "    return serverBinaryPath(installVersion);"
+        )
+        source, count = re.subn(find, replacement, source)
+        if count != 1:
+            raise RuntimeError(f"Unsupported runtime: expected one WSL server provisioning hook, found {count}")
+        source, count = re.subn(
+            r"/\*\*\n \* Returns the Linux LS binary[^\n]*\n[^\n]*\n \*/\n"
+            r"async function resolveServerBinarySource\([^\n]*\) \{\n[\s\S]*?\n\}\n",
+            "", source,
+        )
+        if count != 1:
+            raise RuntimeError(f"Unsupported runtime: expected one WSL binary download function, found {count}")
+        source = replace_once(source, "exports.resolveServerBinarySource = resolveServerBinarySource;\n", "", "WSL binary download export")
+        return source
 
     update_file(path, transform)
 
@@ -664,6 +706,19 @@ def patch_updater(app_root):
         return source
 
     update_file(path, transform)
+
+
+def patch_lab_pick_retention(app_root):
+    # The Lab-only retention decision must see the latest committed window's choices.
+    anchor = "            for (const [key, value] of Object.entries(changes)) {"
+    hook = "            changes = require('./lab/orchestrator-retention.cjs').retainPicks(currentItems, changes);"
+
+    def transform(source):
+        if "currentItems" not in source.partition(anchor)[0] or hook in source:
+            raise RuntimeError("Unsupported runtime: missing or already patched storage snapshot for Lab picks")
+        return replace_once(source, anchor, hook + "\n" + anchor, "Lab pick retention")
+
+    update_file(app_root / "dist" / "storage.js", transform)
 
 
 def patch_ipc_updater(app_root):
@@ -808,6 +863,7 @@ def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_
     patch_menu(app_root)
     patch_updater(app_root)
     patch_ipc_updater(app_root)
+    patch_lab_pick_retention(app_root)
 
 
 def sign_item(original, target, entitlement_file):

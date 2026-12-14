@@ -37,7 +37,7 @@ const CLOUD_CODE_UPSTREAM = 'https://daily-cloudcode-pa.googleapis.com';
 const AUTH_OVERRIDES = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH',
   'AGY_LLM_GATEWAY_URL', 'AGY_CLI_CDE_AUTH_ACTION', 'CLOUD_CODE_URL', 'USE_AICODE', 'AICODE_ENDPOINT_URL',
   'AGY_USE_BAIC_FETCH_CONFIG', 'AGY_USE_BAIC_FETCH_DEFAULT_CONFIG', 'AGY_CDE_ENTERPRISE_AUTH',
-  'AGY_CDE_SEAMLESS_AUTH', 'AGY_ACP_ENABLE_GATEWAY_AUTH', 'AGY_ENABLE_SHARED_SERVER', 'AGY_UNIFIED_LOGIN'];
+  'AGY_CDE_SEAMLESS_AUTH', 'AGY_ACP_ENABLE_GATEWAY_AUTH', 'AGY_ENABLE_SHARED_SERVER', 'AGY_ENABLE_HUB', 'AGY_UNIFIED_LOGIN'];
 const MODE_FILE = 'mode.json';
 const MODE_HINT = 'agy-lab mode google   使用 Google 登录，Google 模型与 Lab 模型同在一个会话\n' +
   'agy-lab mode local    只使用 Lab 模型，不需要 Google 登录（默认）';
@@ -182,7 +182,7 @@ function setMode(data, args, googleLogin) {
   }
   if (args.length !== 1 || !['google', 'local'].includes(args[0])) throw new Error(MODE_HINT);
   if (args[0] === 'google' && !googleLogin) {
-    throw new Error('此构建不支持 Google 登录。请用官方 agy 1.5.16、1.5.25、1.5.26 或 1.5.27 的 macOS Apple Silicon、Windows x64 或 Linux x64（glibc）版本重新构建。');
+    throw new Error('此构建不支持 Google 登录。请按安装包内 INSTALL-CLI.txt 列出的官方 agy 版本重新构建。支持 macOS Apple Silicon、Windows x64 / ARM64、Linux x64（glibc）和 Linux ARM64（glibc / musl）。');
   }
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(data, MODE_FILE), JSON.stringify({ mode: args[0] }) + '\n', { mode: 0o600 });
@@ -291,6 +291,9 @@ async function main(args, directory = __dirname) {
     return triggerBackgroundCheck({ dataDir: data });
   };
   const googleMode = readMode(data) === 'google';
+  if (!googleMode && ['login', 'logout'].includes(options.command)) {
+    throw new Error('Google 登录和退出仅适用于 Google 模式。请先运行 agy-lab mode google。');
+  }
   if (options.remoteControl && !googleMode) {
     throw new Error('当前会话远控需要 Google 登录。请先运行 agy-lab mode google。');
   }

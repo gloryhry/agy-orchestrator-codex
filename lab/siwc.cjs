@@ -10,8 +10,10 @@ const { subscriptionSpeed } = require('./subscription-speed.cjs');
 const SIWC_ISSUER = 'https://auth.openai.com';
 const SIWC_RESOURCE_URL = 'https://api.openai.com/v1';
 const sharing = 'chatgpt.tokens.use.direct';
+const POLICY_DENIED = '3p_delegated_access_policy_denied';
 const grantErrors = new Set('invalid_grant invalid_refresh_token token_expired refresh_token_expired refresh_token_invalidated refresh_token_reused'.split(' '));
 const messages = {
+  [POLICY_DENIED]: '当前组织的访问策略禁止向此应用授权。请联系工作区管理员检查第三方应用的访问权限。',
   subscription_sharing_usage_limit_exceeded: 'ChatGPT 订阅共享额度已达上限，不会自动切换为 API 计费。',
   subscription_sharing_user_not_eligible: '当前 ChatGPT 账号或工作区不支持订阅额度共享。',
   subscription_sharing_unsupported_capability: '当前请求包含订阅共享不支持的能力。',
@@ -36,7 +38,9 @@ function siwcRequestTier(selection) {
 function formatSiwcError(body, status, selection) {
   const value = upstreamProblem(body);
   const raw = typeof value === 'string' ? value : value?.code;
-  const code = typeof raw === 'string' ? raw.replace(/^subscription_sharing_v2_/, 'subscription_sharing_') : '';
+  const denied = body?.error_code === POLICY_DENIED || value?.error_code === POLICY_DENIED;
+  const normalized = typeof raw === 'string' ? raw.replace(/^subscription_sharing_v2_/, 'subscription_sharing_') : '';
+  const code = denied ? POLICY_DENIED : normalized;
   if (grantErrors.has(code)) return fail(code, 'ChatGPT 登录已失效，请重新登录。');
   if (Object.hasOwn(messages, code)) return fail(code, `${messages[code]} (${code})`);
   const fallback = { 401: 'ChatGPT 未接受授权，请重新登录。', 403: 'ChatGPT 拒绝了请求。', 429: 'ChatGPT 请求过多，请稍后重试。', 400: 'ChatGPT 拒绝了请求格式。', 422: 'ChatGPT 不支持此请求格式。' };
@@ -220,6 +224,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
         settled = true;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.end(`<!doctype html><meta charset="utf-8"><title>AGY Lab</title><p>请返回 AGY Lab 查看授权结果。</p><script>${script}</script>`);
+        if (query.get('error_code') === POLICY_DENIED) return reject(formatSiwcError({ error: POLICY_DENIED }));
         if (query.has('error')) return reject(formatSiwcError({ error: query.get('error') }));
         const code = query.get('code'), clientId = query.get('client_id') ?? previous;
         if (!code || query.getAll('code').length !== 1 || query.getAll('client_id').length > 1 ||

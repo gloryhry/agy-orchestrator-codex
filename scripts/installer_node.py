@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 from bundle_base import extract_zip_safely, sha256_file
+from installer_host import native_architecture
 
 
 NODE_VERSION = "22.23.2"
@@ -21,7 +22,9 @@ NODE_ARCHIVES = {
     "darwin-arm64": ("tar.gz", "61130f394c1630d211dd50aecc4353d379480f36d3ac913cd85dbba1aed585c6"),
     "darwin-x64": ("tar.gz", "58e99022c2ff89395576cc7fd4d98cea24bb68081475d5f88b801ee8729fb026"),
     "linux-x64": ("tar.gz", "b294a556e639d64338823920e5866c21c02741742d2e1529ee1a225c1ec9252a"),
+    "linux-arm64": ("tar.gz", "013b59cfd2819703a6f4a14ab891fc46fc2a4e3f5bcd92de3fb4929b43e35b30"),
     "win-x64": ("zip", "1177b4137ba5adaa56354ae40f1080c7450e8ae09cecb47da459d1c52ac99f97"),
+    "win-arm64": ("zip", "fec025a6da31757e3b6af84c5a1628e9d38442ca99a2161091d78f2fcfa35ef3"),
 }
 
 
@@ -35,12 +38,8 @@ def download(url, destination, name="Electron"):
 
 def node_platform():
     system = platform.system()
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64"):
-        arch = "x64"
-    elif machine in ("arm64", "aarch64"):
-        arch = "arm64"
-    else:
+    arch = native_architecture(system)
+    if arch is None:
         raise RuntimeError("当前电脑架构不支持自动准备 Node.js。")
     targets = {"Darwin": "darwin", "Linux": "linux", "Windows": "win"}
     target = f"{targets.get(system, '')}-{arch}"
@@ -88,7 +87,7 @@ def npm_usable(npm, node, environment):
 
 
 def _runtime_paths(root, target):
-    if target == "win-x64":
+    if target.startswith("win-"):
         return root / "node.exe", root / "npm.cmd", root
     return root / "bin" / "node", root / "bin" / "npm", root / "bin"
 

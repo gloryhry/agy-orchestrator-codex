@@ -8,6 +8,7 @@ import subprocess
 import zlib
 from pathlib import Path
 
+from renderer_gemini import patch_gemini_models
 from renderer_roles import patch_source as patch_orchestrator, replace_one
 
 
@@ -25,8 +26,10 @@ def inject_powertools_scope_bridge(source):
     return result.stdout.decode("utf-8")
 
 
-def patch_source(source, *, powertools_scope_bridge=False):
+def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False):
     source = patch_orchestrator(source)
+    if local_gemini:
+        source = patch_gemini_models(source)
     # Keep the native account preference and local switch; only default an absent value to on.
     source = replace_one(
         source, r'(?<![\w$])([\w$]+\?\.get\("contextUsageIndicatorEnabled"\))==="true"',
@@ -79,13 +82,24 @@ def find_renderer(binary):
     return local, central, data_start, size
 
 
-def patch_renderer(binary_path, *, powertools_scope_bridge=False):
+def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_scope_bridge=False):
+    # The local Hub owns the key setting. SSH and WSL servers do not get a desktop REST client.
+    local_gemini = version in ("2.38.0", "2.39.0", "2.40.0")
+    if local_gemini:
+        from bundle_gemini_env import patch_gemini_env
+        from bundle_gemini_exec import patch_gemini_executor
+        patch_gemini_env(binary_path, platform, arch, version)
+        patch_gemini_executor(binary_path, platform, arch, version)
+    return patch_renderer(binary_path, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
+
+
+def patch_renderer(binary_path, *, powertools_scope_bridge=False, local_gemini=False):
     """Patch the embedded renderer in place and return the patched source."""
     with Path(binary_path).open("r+b") as stream:
         with mmap.mmap(stream.fileno(), 0) as binary:
             local, central, data_start, size = find_renderer(binary)
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
-            patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge)
+            patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
             updated = patched.encode("utf-8")
             compressor = zlib.compressobj(level=9, wbits=-15)
             compressed = compressor.compress(updated) + compressor.flush()

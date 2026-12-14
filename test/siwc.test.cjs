@@ -7,7 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const Module = require('node:module');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
-const { createSiwcAuth, SIWC_ISSUER, SIWC_RESOURCE_URL } = require('../lab/siwc.cjs');
+const { createSiwcAuth, formatSiwcError, SIWC_ISSUER, SIWC_RESOURCE_URL } = require('../lab/siwc.cjs');
 const { generate } = require('../lab/provider.cjs');
 const { discoverModels } = require('../lab/model-discovery.cjs');
 const { variantsFor } = require('../lab/native-models.cjs');
@@ -118,6 +118,32 @@ test('desktop completes browser sign-in when the OIDC discovery URL returns 403'
 test('identifies a 403 returned by the authorization code exchange', async t => {
   const { auth } = fixture(t, { denyExchange: true });
   await assert.rejects(auth.signIn(), { code: 'siwc_request_failed', message: '用授权码换取登录凭据失败：ChatGPT 拒绝了请求。 (HTTP 403)' });
+});
+
+test('reports organization policy denials without disclosing the OAuth response or assuming a plan', async t => {
+  const { auth, storageFile } = fixture(t);
+  const code = '3p_delegated_access_policy_denied';
+  const check = error => {
+    assert.equal(error.code, code);
+    assert.match(error.message, /组织.*管理员/);
+    assert.doesNotMatch(error.message, /private|Team|Plus|Pro/);
+    return true;
+  };
+  for (const params of [{ error: code }, { error: 'access_denied', error_code: code }]) {
+    await assert.rejects(auth.signIn({ async openBrowser(target) {
+      const query = new URL(target).searchParams;
+      const callback = new URL(query.get('redirect_uri'));
+      callback.search = new URLSearchParams({ state: query.get('state'), ...params, error_description: 'private' });
+      const response = await fetch(callback);
+      assert.equal(response.status, 200);
+      assert.doesNotMatch(await response.text(), /private|policy_denied/);
+    } }), check);
+  }
+  assert.equal(fs.existsSync(storageFile), false);
+  check(formatSiwcError({ error: { code, message: 'private' } }, 403));
+  check(formatSiwcError({ error_code: code }, 403));
+  check(formatSiwcError({ error: 'access_denied', error_code: code }, 403));
+  assert.equal(formatSiwcError({ error: 'access_denied' }, 403).code, 'access_denied');
 });
 
 test('verifies OAuth, encrypts credentials, checkpoints rotation and revokes', async t => {
