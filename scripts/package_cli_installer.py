@@ -12,6 +12,7 @@ from install_cli import PROJECT_ROOT, cli_modules
 PACKAGE = "Antigravity-Lab-CLI-Installer"
 INSTALL_FILES = (
     "LICENSE", "INSTALL-CLI.txt", "package.json",
+    "scripts/installer_host.py", "scripts/bundle_cli_arm64.py",
     "scripts/install_cli.py", "scripts/bundle_cli.py", "scripts/bundle_cli_linux.py",
     "scripts/bundle_cli_windows.py", "scripts/bundle_binary.py",
     "scripts/bundle_context.py", "scripts/bundle_login.py",

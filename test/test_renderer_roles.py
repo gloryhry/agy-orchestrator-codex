@@ -11,6 +11,9 @@ from renderer_roles import ROLE_FILTER, replace_one
 
 
 NATIVE_PICKER = (
+    'const asOption=d=>d;'
+    'function sortedOptions(a,b){var c=new Map;'
+    'a.forEach(d=>{var f=asOption(d);f&&c.set(d.label,f)});return b.map(label=>c.get(label))}'
     'const E$=/-(low|medium|high|xhigh|max)$/;'
     'function choices(a,b,c){var d=new Set(b==="orchestrator"?c.orchestrators:c.executors);'
     'return a.filter(f=>!f.disabled&&!f.isCustom&&f.value!==0&&!f.coordinator&&'
@@ -140,6 +143,19 @@ def run_renderer(source, scenario):
 
 
 class RendererRolesTest(unittest.TestCase):
+    def test_context_indicator_uses_host_usage_and_limit_without_interception(self):
+        indicator = """
+        function summarize(a) {
+            var c=a.estimatedTokensUsed,d=a.maxContextTokens;a=a.tokenGroups;
+            return [c,d];
+        }
+        """
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST + indicator), """
+            const usage = (used, max) => summarize({estimatedTokensUsed:used,maxContextTokens:max,tokenGroups:[]});
+            console.log(JSON.stringify([usage(368704, 512000), usage(30899, 353000), usage(368704, 353000)]));
+        """)
+        self.assertEqual(result, [[368704, 512000], [30899, 353000], [368704, 353000]])
+
     def test_context_indicator_defaults_on_and_respects_native_preferences(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
             const key='contextUsageIndicatorEnabled', readValue=()=>pref(key), values=[readValue()];
@@ -171,7 +187,7 @@ class RendererRolesTest(unittest.TestCase):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
             const options = [
                 {modelId: 'planner-high'}, {modelId: 'executor'}, {modelId: 'chat-only'},
-                {modelId: 'agy-ext-local'}, {modelId: 'disabled', disabled: true},
+                {modelId: 'agy-ext-local'}, {modelId: 'agy-ext--exec-local'}, {modelId: 'disabled', disabled: true},
                 {modelId: 'custom', isCustom: true}, {modelId: 'coordinator', coordinator: true},
                 {modelId: 'alias', value: 0}, {},
             ];
@@ -208,6 +224,16 @@ class RendererRolesTest(unittest.TestCase):
         for message in fixed["cold"] + fixed["missing"]:
             self.assertIn("Orchestrator Settings", message)
         self.assertEqual(fixed["reset"], {"planModel": 900})
+
+    def test_corrupted_conversation_pick_cannot_silently_use_global_roles(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            current=-1;
+            const invalid=resolveConfig('damaged');
+            current=agyLabPickRole(current, 'planner', 532);
+            const valid=resolveConfig('damaged');
+            console.log(JSON.stringify([invalid.config,invalid.getLiveConfig(),valid.config]));
+        """)
+        self.assertEqual(result, [None, None, {"revision": 1, "planModel": 532, "executionModel": 1202}])
 
     def test_modern_live_and_cached_configs_preserve_blocked_roles(self):
         result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
@@ -380,6 +406,126 @@ class RendererRolesTest(unittest.TestCase):
         self.assertIn("Orchestrator Settings", result["reason"])
         self.assertEqual(result["disabled"], [True, True])
         self.assertEqual(result["reset"], {"planModel": 900})
+
+    def test_normal_picker_never_resolves_same_label_to_executor_slot(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            const google = {value: 532, modelId: 'gemini-plan', label: 'Gemini'};
+            const ordinary = {value: 1202, modelId: 'agy-ext-abc', label: 'Coder'};
+            const executor = {value: 1203, modelId: 'agy-ext--exec-abc', label: 'Coder'};
+            const alias = {value: 0, label: 'Alias'};
+            prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1202};
+            const cases = [[ordinary, executor], [executor, ordinary]].map(entries => {
+                catalog = [google, ...entries, alias];
+                const picked = sortedOptions(catalog, ['Gemini', 'Coder', 'Alias']);
+                return [picked.map(o => o.value), resolveConfig('conversation').config.executionModel];
+            });
+            console.log(JSON.stringify(cases));
+        """)
+        self.assertEqual(result, [[[532, 1202, 0], 1203]] * 2)
+
+    def test_orchestrator_executor_auto_maps_external_hidden_slot_only(self):
+        scenario = """
+            catalog = [
+                {value: 525, modelId: 'gemini-exec', label: 'Gemini Exec'},
+                {value: 532, modelId: 'gemini-plan', label: 'Gemini Plan'},
+                {value: 1202, modelId: 'agy-ext-abc-high', label: 'GPT (High)'},
+                {value: 1203, modelId: 'agy-ext--exec-abc-high', label: 'GPT (High)'},
+                {value: 1205, modelId: 'agy-ext-same-high', label: 'Same (High)'},
+            ];
+            const provider = renderProvider();
+            const visiblePlanners = provider.orchestratorPlanners.map(o => o.value);
+            const visibleExecutors = provider.orchestratorExecutors.map(o => o.value);
+
+            // Google planner + external executor -> maps executor to hidden 1203 while UI stays 1202.
+            prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1202};
+            current = 0;
+            const googlePlanExtExec = send();
+            const triggerLabel = renderTrigger().plannerLabel;
+
+            // External planner + Google executor -> keeps external planner on 1202 and Google executor on 525.
+            prefs = {orchestratorModel: 1202, orchestratorExecutorModel: 525};
+            const extPlanGoogleExec = send();
+
+            // Let the native resolver collapse duplicate choices before mapping an actual handoff.
+            prefs = {orchestratorModel: 1202, orchestratorExecutorModel: 1202};
+            const extBoth = send();
+
+            // A real handoff needs its execution slot. A duplicate choice never needs one.
+            prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1205};
+            const noCompanion = config();
+            prefs = {orchestratorModel: 1205, orchestratorExecutorModel: 1205};
+            const sameWithoutCompanion = send();
+
+            // Per-conversation pick stores regular 1202, sends hidden 1203.
+            prefs = {};
+            choose(1202, 'executor');
+            const picked = current;
+            const pickedSend = send();
+
+            console.log(JSON.stringify({
+                visiblePlanners, visibleExecutors, googlePlanExtExec, triggerLabel,
+                extPlanGoogleExec, extBoth, noCompanion, sameWithoutCompanion, picked, pickedSend,
+            }));
+        """
+        legacy = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), scenario)
+        self.assertEqual(legacy["visiblePlanners"], [525, 532, 1202, 1205])
+        self.assertEqual(legacy["visibleExecutors"], [525, 532, 1202, 1205])
+        self.assertEqual(legacy["googlePlanExtExec"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1203}})
+        self.assertEqual(legacy["triggerLabel"], "Gemini Plan / GPT (High)")
+        self.assertEqual(legacy["extPlanGoogleExec"], {"planModel": 1202, "planExecuteConfig": {"executionModel": 525}})
+        self.assertEqual(legacy["extBoth"], {"planModel": 1202})
+        self.assertIsNone(legacy["noCompanion"])
+        self.assertEqual(legacy["sameWithoutCompanion"], {"planModel": 1205})
+        self.assertEqual(legacy["picked"], "0:1202")
+        self.assertEqual(legacy["pickedSend"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1203}})
+
+        modern = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            catalog = [
+                {value: 525, modelId: 'gemini-exec', label: 'Gemini Exec'},
+                {value: 532, modelId: 'gemini-plan', label: 'Gemini Plan'},
+                {value: 1202, modelId: 'agy-ext-abc-high', label: 'GPT (High)'},
+                {value: 1203, modelId: 'agy-ext--exec-abc-high', label: 'GPT (High)'},
+            ];
+            prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1202};
+            const state = resolveConfig('conversation');
+            revision = 2;
+            const mixed = [state.config, send(state)];
+            prefs = {orchestratorModel: 1202, orchestratorExecutorModel: 1202};
+            const same = resolveConfig('conversation');
+            console.log(JSON.stringify([...mixed, same.config, send(same)]));
+        """)
+        self.assertEqual(modern, [
+            {"revision": 1, "planModel": 532, "executionModel": 1203},
+            {"revision": 2, "planModel": 532, "executionModel": 1203},
+            {"revision": 2, "planModel": 1202},
+            {"revision": 2, "planModel": 1202},
+        ])
+
+    def test_follow_planner_is_per_conversation_for_cached_and_live_sends(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            catalog = [
+                {value: 532, modelId: 'gemini-plan', label: 'Gemini'},
+                {value: 1202, modelId: 'agy-ext-worker-high', label: 'Worker'},
+                {value: 1203, modelId: 'agy-ext--exec-worker-high', label: 'Worker',
+                 tagDescription: 'agy-lab:planner:{"gemini-plan":786432,"agy-ext-large":800000}'},
+                {value: 1204, modelId: 'agy-ext--exec-worker-high--ctx786432', label: 'Worker'},
+                {value: 1205, modelId: 'agy-ext-large', label: 'Large'},
+                {value: 1206, modelId: 'agy-ext--exec-worker-high--ctx800000', label: 'Worker'},
+            ];
+            prefs={orchestratorModel:532,orchestratorExecutorModel:1202};
+            const first=resolveConfig('a');
+            current='1205:1202';
+            const second=resolveConfig('b');
+            current='532:1202';
+            const switched=resolveConfig('b');
+            revision=2;
+            const visible=renderProvider().orchestratorExecutors.map(item=>item.value);
+            catalog=catalog.filter(item=>item.value!==1204);
+            const missing=config('b');
+            console.log(JSON.stringify([first.config.executionModel,second.config.executionModel,
+              send(second).executionModel,send(first).executionModel,send(switched).executionModel,visible,missing]));
+        """)
+        self.assertEqual(result, [1204, 1206, 1206, 1204, 1204, [532, 1202, 1205], None])
 
     def test_unknown_selection_persistence_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "Unsupported runtime"):

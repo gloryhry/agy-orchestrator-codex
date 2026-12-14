@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 
 CHUNK = 32 * 1024
+GENERATION_PATH = "/v1internal:streamGenerateContent"
+MAX_EXACT_LENGTH = (1 << 53) - 1
 LOOPBACK_HEX = f"{struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]:08X}"
 ACTIVE_LINUX_TCP_STATES = {"01", "04", "05"}
 ACTIVE_DARWIN_TCP_STATES = {"ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2"}
@@ -119,8 +121,9 @@ class Session:
     def open_request(self):
         with self.lock:
             identifier, inbox = next(self.ids), queue.SimpleQueue()
-            self.pending[identifier] = inbox
-        return identifier, inbox
+            upload_acks = queue.SimpleQueue()
+            self.pending[identifier] = (inbox, upload_acks)
+        return identifier, inbox, upload_acks
 
     def close_request(self, identifier):
         with self.lock:
@@ -128,9 +131,13 @@ class Session:
 
     def dispatch(self, frame):
         with self.lock:
-            inbox = self.pending.get(frame["id"])
-            if inbox is not None:
-                inbox.put(frame)
+            queues = self.pending.get(frame["id"])
+            if queues is not None:
+                inbox, upload_acks = queues
+                if frame["op"] == "upload-ack":
+                    upload_acks.put(True)
+                else:
+                    inbox.put(frame)
 
 
 class InvalidRequest(ValueError):
@@ -198,7 +205,7 @@ class PeerHandler(BaseHTTPRequestHandler):
 
     def fixed_body(self, remaining):
         while remaining:
-            chunk = self.rfile.read(min(CHUNK, remaining))
+            chunk = self.rfile.read1(min(CHUNK, remaining))
             if not chunk:
                 raise ConnectionError()
             yield chunk
@@ -243,12 +250,12 @@ class PeerHandler(BaseHTTPRequestHandler):
         readable, _, _ = select.select([self.connection], [], [], 0)
         return bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
 
-    def next_frame(self, inbox):
+    def next_frame(self, inbox, can_peek=None):
         while True:
             try:
                 return inbox.get(timeout=0.15)
             except queue.Empty:
-                if self.client_disconnected():
+                if (can_peek is None or can_peek()) and self.client_disconnected():
                     raise ConnectionError()
 
     def start_reply(self, frame):
@@ -270,15 +277,15 @@ class PeerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         return chunked
 
-    def relay_reply(self, session, identifier, inbox):
-        first = self.next_frame(inbox)
+    def relay_reply(self, session, identifier, inbox, can_peek=None):
+        first = self.next_frame(inbox, can_peek)
         if first["op"] != "headers":
-            self.send_error(502)
+            self.send_error(first.get("status", 502))
             return
         chunked = self.start_reply(first)
         while True:
-            frame = self.next_frame(inbox)
-            if frame["op"] == "error":
+            frame = self.next_frame(inbox, can_peek)
+            if frame["op"] in ("error", "request-error"):
                 # The missing final chunk tells the HTTP client its response was interrupted.
                 return
             if frame["op"] == "end":
@@ -291,12 +298,51 @@ class PeerHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             session.send("ack", id=identifier)
 
+    def relay_generation(self, session, identifier, inbox, upload_acks, body):
+        def cancel_upload(status):
+            inbox.put({"op": "request-error", "status": status})
+            try:
+                session.send("cancel", id=identifier)
+            except BrokenPipeError:
+                pass
+
+        def upload():
+            try:
+                for chunk in body:
+                    session.send("body", id=identifier, data=base64.b64encode(chunk).decode("ascii"))
+                    if not self.next_frame(upload_acks):
+                        return
+                session.send("end", id=identifier)
+            except InvalidRequest as error:
+                cancel_upload(error.status)
+            except OSError:
+                cancel_upload(400)
+
+        # Read uploads and relay HTTP independently so an early 413 can stop the
+        # sender and an incomplete upload cannot keep its Windows connection alive.
+        sender = threading.Thread(target=upload, daemon=True)
+        sender.start()
+        try:
+            self.relay_reply(session, identifier, inbox, lambda: not sender.is_alive())
+        finally:
+            upload_acks.put(False)
+            if sender.is_alive():
+                try:
+                    self.connection.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass
+                sender.join()
+
     def do_GET(self):
         self.close_connection = True
         session = self.server.session
         try:
             service, target = self.request_target(session)
-            length = self.body_framing(session.max_body)
+            streaming = (service == "cloud" and self.command == "POST"
+                         and target.split("?", 1)[0] == GENERATION_PATH)
+            # Windows's Cloud Code proxy classifies models and bounds external JSON bodies.
+            max_body = MAX_EXACT_LENGTH if streaming else session.max_body
+            length = self.body_framing(max_body)
         except InvalidRequest as error:
             self.send_error(error.status)
             return
@@ -304,7 +350,7 @@ class PeerHandler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
 
-        identifier, inbox = session.open_request()
+        identifier, inbox, upload_acks = session.open_request()
         finished = False
         try:
             if self.headers.get("Expect", "").lower() == "100-continue":
@@ -312,11 +358,14 @@ class PeerHandler(BaseHTTPRequestHandler):
                 self.end_headers()
             session.send("request", id=identifier, service=service, method=self.command,
                          path=target, headers=self.request_headers())
-            body = self.chunked_body(session.max_body) if length is None else self.fixed_body(length)
-            for chunk in body:
-                session.send("body", id=identifier, data=base64.b64encode(chunk).decode("ascii"))
-            session.send("end", id=identifier)
-            self.relay_reply(session, identifier, inbox)
+            body = self.chunked_body(max_body) if length is None else self.fixed_body(length)
+            if streaming:
+                self.relay_generation(session, identifier, inbox, upload_acks, body)
+            else:
+                for chunk in body:
+                    session.send("body", id=identifier, data=base64.b64encode(chunk).decode("ascii"))
+                session.send("end", id=identifier)
+                self.relay_reply(session, identifier, inbox)
             finished = True
         except InvalidRequest as error:
             self.send_error(error.status)

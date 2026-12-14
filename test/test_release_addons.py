@@ -19,7 +19,7 @@ class AddonCheckoutTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         powertools_files = {name: 'fixture runtime' for name in POWERTOOLS_REQUIRED}
-        powertools_files['package.json'] = '{"name":"agy-powertools","version":"2.20.0"}'
+        powertools_files['package.json'] = '{"name":"agy-powertools","version":"2.20.5"}'
         self.powertools = self.repository('powertools', powertools_files)
         self.context = self.repository('context', {
             'plugin.json': '{"name":"agy-context-speed"}', 'README.md': 'plugin readme',
@@ -33,13 +33,13 @@ class AddonCheckoutTest(unittest.TestCase):
             'powertools_url': str(self.powertools), 'context_speed_url': str(self.context),
             'powertools_commit': self.git(self.powertools, 'rev-parse', 'HEAD'),
             'context_speed_commit': self.git(self.context, 'rev-parse', 'HEAD'),
-            'powertools_version': '2.20.0',
+            'powertools_version': '2.20.5',
         }}
         pin = (powertools_inventory_sha256(powertools_files),
                powertools_payload_sha256({name: data.encode() for name, data in powertools_files.items()}))
         for mock in (patch('release_inputs.load_manifest', return_value=self.manifest),
                      patch('release_inputs.ADDON_PATCH', self.patch_file),
-                     patch.dict('bundled_resources.POWERTOOLS_GIT_RELEASE_SHA256', {'2.20.0': pin})):
+                     patch.dict('bundled_resources.POWERTOOLS_GIT_RELEASE_SHA256', {'2.20.5': pin})):
             mock.start()
             self.addCleanup(mock.stop)
 
@@ -67,7 +67,7 @@ class AddonCheckoutTest(unittest.TestCase):
         self.assertEqual(resolve_addon_revisions(), revisions)
         prepared = prepare_addons(self.root / 'prepared', revisions)
         self.assertEqual(prepared['commits'], revisions)
-        self.assertEqual(prepared['powertools_version'], '2.20.0')
+        self.assertEqual(prepared['powertools_version'], '2.20.5')
         context = Path(prepared['context_speed_project'])
         self.assertEqual((context / 'sidecars/monitor/main.mjs').read_text(), 'lab-patched\n')
         self.assertEqual(self.git(context, 'rev-parse', 'HEAD'), revisions['agy-context-speed'])
@@ -89,7 +89,7 @@ class AddonCheckoutTest(unittest.TestCase):
 
     def test_manifest_pin_with_unreviewed_payload_fails(self):
         package = self.powertools / 'package.json'
-        package.write_text('{"name":"agy-powertools","version":"2.20.0","modified":true}')
+        package.write_text('{"name":"agy-powertools","version":"2.20.5","modified":true}')
         self.git(self.powertools, 'commit', '-am', 'modified upstream payload')
         self.manifest['addons']['powertools_commit'] = self.git(self.powertools, 'rev-parse', 'HEAD')
         with self.assertRaisesRegex(RuntimeError, 'SHA-256'):

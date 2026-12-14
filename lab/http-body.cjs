@@ -2,6 +2,7 @@
 
 const MAX_BODY = 64 * 1024 * 1024;
 const MAX_REQUEST_BODY = 256 * 1024 * 1024;
+const WSL_GENERATION_CONNECTION = 'keep-alive, agy-wsl-upload';
 
 function bodyTooLargeError() {
   return Object.assign(new Error('Request body exceeds the proxy limit'), { code: 'BODY_TOO_LARGE' });
@@ -23,4 +24,4 @@ async function readBody(request, limit = MAX_BODY) {
   return Buffer.concat(chunks, size);
 }
 
-module.exports = { readBody, MAX_BODY, MAX_REQUEST_BODY };
+module.exports = { bodyTooLargeError, readBody, MAX_BODY, MAX_REQUEST_BODY, WSL_GENERATION_CONNECTION };

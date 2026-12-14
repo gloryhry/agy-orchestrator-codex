@@ -158,6 +158,7 @@ test('standalone Context & Speed patch embeds the exact shared core and keeps ba
   assert.ok(patch.endsWith('\n'));
   const source = inspectPatch(patch);
   assert.deepEqual(Buffer.from(source('lab-speed-core.mjs')), fs.readFileSync(path.join(root, 'scripts', 'lab_speed_core.mjs')));
+  assert.match(source('metrics.mjs'), /turn.maxContext = call.maxContextTokens/);
   assert.doesNotThrow(() => new vm.Script(source('panel-controls.js')));
   assert.match(source('models.mjs'), /import \{ [^\n]*SPEED_SAMPLE[^\n]* from '\.\/lab-speed-core\.mjs'/);
   const display = source('app.js');
@@ -322,8 +323,8 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   await t.test('dashboard speed excludes a stored spike in model, device and variant summaries', async () => {
     const { summarizeRequests, summarizeDevices, summarizeModelVariants, modelIdentity } = await importLib('dashboard.mjs');
     const requests = [
-      [328, 5000, 500, 65.6, 'gemini-4-neon'],
-      [222, 6000, 500, 37, 'gemini-4-neon'],
+      [328, 5000, 500, 20, 'gemini-4-neon'], // Archived speed used a different duration.
+      [222, 6000, 500, 20, 'gemini-4-neon'],
       [550, 9000, 500, 61.1, 'gemini-4-neon-v2'],
       [800, 1600, 10000, 500, 'gemini-4-neon'],
     ].map(([outputTokens, streamingMs, ttftMs, tps, responseModel], timestampMs) =>
@@ -351,6 +352,8 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     const { models: [model] } = summarizeRequests(varied, { start: 0, end: 10 });
     assert.equal(Number(model.avgTps.toFixed(1)), 55.4);
     assert.equal(model.peakTps, 60);
+    const [single] = summarizeDevices([row(planner, 301, 3000, 1)]);
+    assert.equal(single.avgTps, single.peakTps, 'a single sample uses the same precision for mean and peak');
 
     const mixed = [...Array.from({ length: 4 }, (_, index) => row(planner, 120, 3000, index)),
       row(executor, 450, 3000, 4), row(planner, 800, 1600, 5, 10000)];
@@ -374,7 +377,8 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     assert.equal(activeModelKey, models[2].key);
     assert.equal(overall.speed.tps, 70);
     assert.equal(overall.speed.peakTps, 150);
-    assert.equal(parsed.telemetry.peakTps, 150);
+    const { tps, peakTps, timedOutputTokens, generationTimeMs } = parsed.telemetry;
+    assert.deepEqual([tps, peakTps, timedOutputTokens, generationTimeMs], [70, 150, 1400, 20000]);
     assert.equal(recentCalls.length, 50);
     assert.ok(recentCalls.every(call => call.modelKey === models[2].key));
     assert.deepEqual(models.slice(0, 2).map(model => model.recentCalls.map(call => [call.idx, call.modelKey, call.cacheHitPercent])), [

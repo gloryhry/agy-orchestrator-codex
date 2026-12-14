@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { createZipWithPython } = require('./helpers/installer-zip.cjs');
 const test = require('node:test');
 
 const core = require('../lab/update-core.cjs');
@@ -37,18 +37,6 @@ function createMinimalAsar(pkgJson) {
   prefix.writeUInt32LE(paddedHeader.length + 4, 8);
   prefix.writeUInt32LE(header.length, 12);
   return Buffer.concat([prefix, paddedHeader, payload]);
-}
-
-function createZipWithPython(zipPath, files) {
-  execFileSync('python3', ['-c', `
-import json, sys, zipfile
-from pathlib import Path
-out = Path(sys.argv[1])
-entries = json.loads(sys.argv[2])
-with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-    for name, content in entries:
-        zf.writestr(name, content)
-`, zipPath, JSON.stringify(Object.entries(files))]);
 }
 
 async function writeStagedBuild(stagedPath, platform, info) {
@@ -140,6 +128,24 @@ test('evaluateDesktopUpdate classifies official Antigravity upgrade scenarios an
   assert.equal(sameLab.latestAgPowertoolsIncompatible, true);
 });
 
+test('desktop updates never select an official source older than the installed Lab kernel', () => {
+  const buildInfo = { labVersion: '1.3.0', antigravityVersion: '2.40.0', platform: 'darwin', arch: 'arm64' };
+  const localSource = { path: '/Applications/Antigravity.app', version: '2.38.0', arch: 'arm64' };
+  const assets = { [core.DESKTOP_ASSETS.lite]: { sha256: 'a'.repeat(64) } };
+  const evaluate = (labVersion, versions) => core.evaluateDesktopUpdate({
+    buildInfo, localSource, release: { labVersion, assets, supportedAntigravity: { 'darwin-arm64': versions } },
+  });
+
+  const stillSupported = evaluate('1.3.1', ['2.38.0', '2.40.0']);
+  assert.equal(stillSupported.status, 'update-available');
+  assert.equal(stillSupported.targetAg, '2.40.0');
+  assert.equal(stillSupported.canUpdateLabOnly, false);
+  assert.equal(stillSupported.sourceDowngrade, true);
+  assert.equal(evaluate('1.3.1', ['2.38.0', '2.39.0']).status, 'source-downgrade');
+  assert.equal(evaluate('1.3.0', ['2.38.0', '2.39.0']).officialUpdateAvailable, false);
+  assert.equal(evaluate('1.3.0', ['2.38.0', '2.40.0']).officialUpdateAvailable, true);
+});
+
 test('fingerprinting rejects half-copied bundles; launch requires a verified publisher', async t => {
   const dir = makeTempDir(t);
   const macApp = path.join(dir, 'Antigravity.app');
@@ -159,7 +165,8 @@ test('fingerprinting rejects half-copied bundles; launch requires a verified pub
   assert.equal(sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0'), null);
 
   fs.mkdirSync(path.join(macApp, 'Contents', 'Resources', 'bin'), { recursive: true });
-  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server'), 'ls-bin');
+  const server = Buffer.from('cffaedfe0c000001', 'hex');
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server'), server);
   const fp = sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0');
   assert.ok(fp && fp.startsWith('2.38.0|'));
 
@@ -370,6 +377,7 @@ async function createTestHarness(t, {
     labVersion: releaseLab,
     supportedAntigravity: { [`${platform}-${process.arch}`]: supportedAg },
     sshServerVersion: supportedAg.at(-1),
+    sshServerArm64Version: supportedAg.at(-1),
     assets: Object.fromEntries([core.DESKTOP_ASSETS.lite, core.DESKTOP_ASSETS.full].map(name => [name, {
       name, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/${name}`,
     }])),
@@ -479,6 +487,20 @@ test('desktop updater passes a uniform HTTP proxy to the build process', async t
   await updater.applyUpdate();
   assert.equal(h.states.at(-1).type, UpdateState.Ready);
   assert.equal(h.buildCalls.length, 1);
+});
+
+test('desktop updater cannot build from an older source even if a Lab-only choice is returned', async t => {
+  const h = await createTestHarness(t, { currentAg: '2.38.0' });
+  const updater = h.makeUpdater({
+    promptOfficialUpgrade: async evaluation => {
+      assert.equal(evaluation.canUpdateLabOnly, false);
+      return 'lab-only';
+    },
+  });
+  await updater.checkForUpdates(false);
+  await updater.applyUpdate();
+  assert.equal(h.buildCalls.length, 0);
+  assert.equal(h.fetchCalls.length, 1);
 });
 
 test('desktop updater launches official app, watches version upgrade, and auto-relays build to Ready', async t => {
@@ -832,4 +854,19 @@ test('manual source-missing pick re-checks without self-deadlocking', async t =>
   assert.equal(sourceMod.readUpdaterPrefs(userData).sourcePath, '/Custom/Antigravity.app');
   assert.equal(result.status, 'update-available');
   assert.equal(lastState.type, UpdateState.Downloaded);
+});
+
+test('update guidance distinguishes a kernel downgrade from an interrupted swap', async () => {
+  const calls = [];
+  const dialogs = uiMod.createNativeDialogs({
+    dialog: { showMessageBox: async options => { calls.push(options); return { response: 1 }; } },
+  });
+  const evaluation = { currentAg: '2.40.0', localAntigravityVersion: '2.39.0', sourceDowngrade: true };
+  await dialogs.showSourceDowngrade(evaluation);
+  assert.match(calls.at(-1).message, /2\.39\.0.*2\.40\.0/);
+  await dialogs.promptOfficialUpgrade({ ...evaluation, latestSupportedAg: '2.41.0' });
+  assert.match(calls.at(-1).detail, /避免内核降级/);
+  assert.doesNotMatch(calls.at(-1).buttons.join(), /仅更新 Lab/);
+  await dialogs.showPreviousSwapFailure({ recoveryPath: '/fixture/recover-update.sh', error: 'fixture failure' });
+  assert.match(calls.at(-1).detail, /fixture failure[\s\S]*recover-update\.sh/);
 });

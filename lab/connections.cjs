@@ -3,17 +3,18 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey } = require('./provider-wire.cjs');
-const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
+const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts, providerContextTokensOf } = require('./model-discovery.cjs');
 const { effortsFor, wireApiChoosable, isOfficialOpenAI } = require('./reasoning.cjs');
 const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
 const credentials = require('./credential-storage.cjs').credentialStorage(safeStorage);
 const accounts = require('./siwc-desktop.cjs');
-const { DEFAULT_CONTEXT_TOKENS, contextTokensOf } = require('./native-models.cjs');
+const { DEFAULT_CONTEXT_TOKENS, connectionLabel, contextTokensOf } = require('./native-models.cjs');
 
 function filename() {
   return path.join(app.getPath('userData'), 'model-connections.json');
@@ -32,10 +33,16 @@ function write(rows) {
 }
 
 function publicRow(row) {
-  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, cacheProfile, orchestratorOnly, reviewOnly, supportsImages } = row;
+  const {
+    id, model, baseUrl, reasoningEfforts, effortOverride, authType,
+    contextTokens, orchestratorContextTokens, wireApi, cacheProfile, orchestratorOnly, reviewOnly, supportsImages,
+  } = row;
+  const providerContextTokens = providerContextTokensOf(row.providerContextTokens);
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
+    ...(orchestratorContextTokens != null && { orchestratorContextTokens }),
+    ...(providerContextTokens !== undefined && { providerContextTokens }),
     ...(wireApi ? { wireApi } : {}),
     ...(cacheProfile && cacheProfile !== 'auto' && CACHE_PROFILES.includes(cacheProfile) ? { cacheProfile } : {}),
     ...(reviewOnly ? { reviewOnly: true } : orchestratorOnly ? { orchestratorOnly } : {}),
@@ -51,27 +58,61 @@ function publicRow(row) {
 }
 
 function listConnections() {
-  return records().map(publicRow);
+  const rows = records().map(publicRow);
+  // Both pickers index by label. Gateways can expose the same model on different
+  // paths, which may contain private information, so use the saved connection ID.
+  for (const [label, group] of Map.groupBy(rows, connectionLabel)) {
+    if (group.length < 2) continue;
+    const short = new Set(group.map(row => row.id.slice(0, 6))).size === group.length;
+    for (const row of group) row.label = `${label} #${short ? row.id.slice(0, 6) : row.id}`;
+  }
+  return rows;
+}
+
+function decryptKey(key) {
+  return key ? credentials.decrypt(Buffer.from(key, 'base64')) : '';
+}
+
+function sameStoredKey(saved, candidate, canReplace) {
+  if (saved === candidate) return true;
+  const next = decryptKey(candidate);
+  try {
+    return decryptKey(saved) === next;
+  } catch (error) {
+    if (!canReplace) throw error;
+    // A newly supplied key can repair unreadable storage, with the same explicit approval as a rotation.
+    return false;
+  }
 }
 
 function getConnection(id) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType === 'siwc') throw new Error('ChatGPT 订阅连接需要异步获取令牌。');
-  const apiKey = row.key ? credentials.decrypt(Buffer.from(row.key, 'base64')) : '';
+  const apiKey = decryptKey(row.key);
   return { ...publicRow(row), apiKey };
 }
 
 // The language server reads the catalogue at startup, so a new size applies after a restart.
-function setContextTokens(id, value) {
-  const contextTokens = contextTokensOf(value);
-  if (!contextTokens) throw new Error('上下文大小需在 8K 到 10M 之间。');
+function updateContextField(id, field, value) {
+  const follow = field === 'orchestratorContextTokens' && value === null;
+  const tokens = contextTokensOf(value);
+  if (!follow && !tokens) throw new Error('上下文大小需在 8K 到 10M 之间。');
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
-  row.contextTokens = contextTokens;
+  if (follow) delete row[field];
+  else row[field] = tokens;
   write(rows);
   return publicRow(row);
+}
+
+function setContextTokens(id, value) {
+  return updateContextField(id, 'contextTokens', value);
+}
+
+function setOrchestratorContextTokens(id, value) {
+  return updateContextField(id, 'orchestratorContextTokens', value);
 }
 
 // What the connections window shows: the levels in effect and whether the user chose them.
@@ -185,18 +226,19 @@ function removeConnection(id) {
   write(records().filter(item => item.id !== id));
 }
 
+async function subscriptionCredentials(signal) {
+  const { accountId, email, accessToken } = await accounts.getActiveCredentials(signal);
+  return {
+    apiKey: accessToken, siwcAccountId: accountId,
+    ...(email ? { siwcAccountEmail: email } : {}),
+  };
+}
+
 async function resolveConnection(id, signal) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType !== 'siwc') return getConnection(id);
-  let active = null;
-  try { active = accounts.getActiveAccount?.() || null; } catch { /* Test mocks may stub only getAccessToken. */ }
-  return {
-    ...publicRow(row),
-    apiKey: await accounts.getAccessToken(signal),
-    ...(active?.id ? { siwcAccountId: active.id } : {}),
-    ...(active?.email ? { siwcAccountEmail: active.email } : {}),
-  };
+  return { ...publicRow(row), ...await subscriptionCredentials(signal) };
 }
 
 function activeSiwcId() {
@@ -210,15 +252,20 @@ function discoveryBucket(input) {
 }
 
 async function discoverModels(input, signal) {
-  const isSiwc = discoveryBucket(input) === 'siwc';
-  const expectedSiwcId = isSiwc ? activeSiwcId() : undefined;
-  const connection = input.connectionId ? await resolveConnection(input.connectionId, signal)
-    : isSiwc ? { authType: 'siwc', baseUrl: siwc.SIWC_RESOURCE_URL, apiKey: await accounts.getAccessToken(signal) } : input;
+  let connection = input;
+  if (input.connectionId) connection = await resolveConnection(input.connectionId, signal);
+  else if (input.authType === 'siwc') {
+    connection = { authType: 'siwc', baseUrl: siwc.SIWC_RESOURCE_URL, ...await subscriptionCredentials(signal) };
+  }
   const models = await fetchModels(connection, signal);
-  if (isSiwc && activeSiwcId() !== expectedSiwcId) {
+  if (connection.authType !== 'siwc') return models;
+  const { siwcAccountId } = connection;
+  if (activeSiwcId() !== siwcAccountId) {
     throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
   }
-  return models;
+  // Keep the supplying account with each selection across windows. This local
+  // identifier is only for the save check, never part of a saved connection.
+  return models.map(model => ({ ...model, siwcAccountId }));
 }
 
 function createDiscoveryCoordinator(discover = discoverModels, { timeoutMs = 30000 } = {}) {
@@ -247,12 +294,25 @@ function createDiscoveryCoordinator(discover = discoverModels, { timeoutMs = 300
   };
 }
 
-function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType, siwcAccountId }) {
+async function confirmAndSave({ previous, rows, saved, replacements, baseUrl }, confirmReplacement) {
+  const approved = await confirmReplacement({ host: new URL(baseUrl).host, models: replacements });
+  if (approved !== true) return null;
+  // Another window may have edited credentials or model settings while the dialog was open.
+  if (!isDeepStrictEqual(records(), previous)) {
+    throw new Error('确认期间模型连接已变更。本次未保存，请重新核对后再保存。');
+  }
+  write(rows);
+  return saved;
+}
+
+function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType, siwcAccountId }, confirmReplacement) {
   if (!Array.isArray(models) || !models.length ||
       models.some(model => typeof model?.id !== 'string' || !model.id.trim())) {
     throw new Error('请选择要添加的模型。');
   }
-  const rows = records();
+  const previous = records();
+  const rows = previous.map(row => ({ ...row }));
+  const replacements = [];
   let key;
   let isSiwc = authType === 'siwc';
   if (connectionId) {
@@ -263,41 +323,57 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     key = source.key;
   } else if (!isSiwc) {
     baseUrl = normalizeBaseUrl(baseUrl.trim());
-    if (apiKey) {
+    if (apiKey?.trim()) {
       key = credentials.encrypt(apiKey).toString('base64');
     }
   }
 
-  if (isSiwc && siwcAccountId !== undefined && activeSiwcId() !== siwcAccountId) {
-    throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
+  if (isSiwc) {
+    const active = activeSiwcId();
+    const stale = id => id !== undefined && id !== active;
+    if (stale(siwcAccountId) || models.some(model => stale(model.siwcAccountId))) {
+      throw new Error('当前 ChatGPT 账号已变更，请重新获取订阅模型。');
+    }
+    baseUrl = siwc.SIWC_RESOURCE_URL;
+    key = undefined;
   }
-  if (isSiwc) { baseUrl = siwc.SIWC_RESOURCE_URL; key = undefined; }
+  const canReplace = !connectionId && Boolean(key) && typeof confirmReplacement === 'function';
   const saved = [];
   const uniqueModels = new Map(models.map(model => [model.id.trim(), model]));
   for (const [model, details] of uniqueModels) {
     let row = rows.find(item => item.baseUrl === baseUrl && item.model === model && (item.authType === 'siwc') === isSiwc);
     if (!row) {
-      row = { id: randomUUID(), baseUrl, model };
+      // Only initialize a new model. A refetch must also preserve auto-detect and an empty selection.
+      row = { id: randomUUID(), baseUrl, model, effortOverride: [...REASONING_EFFORTS] };
+      if (key) row.key = key;
       rows.push(row);
+    } else if (!isSiwc && !sameStoredKey(row.key, key, canReplace)) {
+      if (!canReplace) {
+        throw new Error(`模型 ${model} 已使用此地址的另一套 API 凭据。本次未保存。请复用该模型的连接，或在新连接中输入要替换的 API Key。`);
+      }
+      replacements.push(model);
+      row.key = key;
     }
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.
     const reported = contextTokensOf(details.contextTokens);
     if (reported && !row.contextTokens) row.contextTokens = reported;
+    const providerContextTokens = providerContextTokensOf(details.providerContextTokens);
+    if (providerContextTokens !== undefined) row.providerContextTokens = providerContextTokens;
     if (row.supportsImages === undefined && typeof details.supportsImages === 'boolean') row.supportsImages = details.supportsImages;
     if (isSiwc) row.authType = 'siwc';
-    if (key) row.key = key;
-    else delete row.key;
     const reasoningEfforts = normalizeReasoningEfforts(details.reasoningEfforts);
     if (reasoningEfforts.length) row.reasoningEfforts = reasoningEfforts;
     else delete row.reasoningEfforts;
     saved.push(publicRow(row));
   }
+  if (replacements.length) return confirmAndSave({ previous, rows, saved, replacements, baseUrl }, confirmReplacement);
   write(rows);
   return saved;
 }
 
 module.exports = {
-  listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
+  listConnections, describeConnections, getConnection, resolveConnection, removeConnection,
+  setContextTokens, setOrchestratorContextTokens,
   setReasoningEfforts, setWireApi, setCacheProfile, setPlacement, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels, createDiscoveryCoordinator,
 };

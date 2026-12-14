@@ -3,15 +3,31 @@
 
 set -eu
 
-if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
-  printf '%s\n' '自动准备 Python 仅支持 Linux x64。' >&2
+if [ "$(uname -s)" != "Linux" ]; then
+  printf '%s\n' '自动准备 Python 仅支持 Linux。' >&2
   exit 1
 fi
+case $(uname -m) in
+  x86_64)
+    arch=x64
+    asset='cpython-3.11.18%2B20261026-x86_64-unknown-linux-gnu-install_only.tar.gz'
+    digest='a87ee63646c8f8438b7af3954b2135ed2af91d033c631f12a8f20af903046d06'
+    ;;
+  aarch64)
+    arch=arm64
+    asset='cpython-3.11.18%2B20261026-aarch64-unknown-linux-gnu-install_only.tar.gz'
+    digest='a344c887b04a309f292cac1ef7c7a85e39e11932ec301d635258c569d830861b'
+    ;;
+  *)
+    printf '%s\n' '自动准备 Python 仅支持 Linux x64 和 ARM64。' >&2
+    exit 1
+    ;;
+esac
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 project_dir=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
 build_dir="$project_dir/build"
-runtime_dir="$build_dir/python-3.11.18-20261026-linux-x64"
+runtime_dir="$build_dir/python-3.11.18-20261026-linux-$arch"
 python_bin="$runtime_dir/bin/python3"
 
 valid_python() {
@@ -47,9 +63,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-asset='cpython-3.11.18%2B20261026-x86_64-unknown-linux-gnu-install_only.tar.gz'
 url="https://github.com/astral-sh/python-build-standalone/releases/download/20261026/$asset"
-digest='a87ee63646c8f8438b7af3954b2135ed2af91d033c631f12a8f20af903046d06'
 archive="$work_dir/python.tar.gz"
 printf '%s\n' '正在下载项目专用 Python，首次安装可能需要几分钟…' >&2
 if command -v curl >/dev/null 2>&1; then

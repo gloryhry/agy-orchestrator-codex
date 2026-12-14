@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
-const { MAX_REQUEST_BODY } = require('./http-body.cjs');
+const { MAX_REQUEST_BODY, WSL_GENERATION_CONNECTION } = require('./http-body.cjs');
 
 const CHUNK = 32 * 1024;
+const GENERATION_PATH = '/v1internal:streamGenerateContent';
 const HOST_METHODS = new Set([
   '/exa.host_bridge_pb.HostBridgeService/GetUpdateStatus',
   '/exa.host_bridge_pb.HostBridgeService/ApplyUpdate',
@@ -85,7 +86,10 @@ function requestExchange(endpoints, send, maxRequestBody) {
           call.ack = undefined;
         }
       }
-      if (requests.delete(id)) await send({ op: 'end', id });
+      if (requests.delete(id)) {
+        await send({ op: 'end', id });
+        if (!call.request.writableEnded) call.request.destroy();
+      }
     } catch (error) {
       await fail(id, error);
     }
@@ -95,35 +99,61 @@ function requestExchange(endpoints, send, maxRequestBody) {
     const { service, method, path, headers } = call.frame;
     const target = endpoints[service];
     const request = http.request({
-      hostname: target.hostname, port: target.port, agent, method, path, headers,
-    }, response => { void reply(id, call, response); });
+      hostname: target.hostname, port: target.port, agent, method, path,
+      headers: call.stream ? { ...headers, connection: WSL_GENERATION_CONNECTION } : headers,
+    }, response => {
+      call.responseStarted = true;
+      call.stopUpload = response.statusCode >= 300;
+      void reply(id, call, response);
+    });
     call.request = request;
-    request.on('error', error => { void fail(id, error); });
-    for (const chunk of call.body) request.write(chunk);
-    call.body = undefined;
-    request.end();
+    request.on('error', error => {
+      // A rejected upload can close the write side while the response is still draining.
+      if (!call.responseStarted) void fail(id, error);
+    });
+    if (call.body) {
+      for (const chunk of call.body) request.write(chunk);
+      call.body = undefined;
+      request.end();
+    }
   }
 
   async function receive(frame) {
     const { id, op } = frame;
     if (op === 'request') {
       if (!allowedRequest(frame, endpoints)) return send({ op: 'error', id });
-      requests.set(id, { frame, body: [], size: 0 });
+      const stream = frame.service === 'cloud' && frame.method === 'POST' && frame.path.split('?', 1)[0] === GENERATION_PATH;
+      const call = { frame, stream, body: stream ? undefined : [], size: 0 };
+      requests.set(id, call);
+      if (stream) {
+        try { dispatch(id, call); } catch (error) { await fail(id, error); }
+      }
       return;
     }
     const call = requests.get(id);
     if (!call) return;
     if (op === 'cancel') return discard(id);
     if (op === 'ack') return call.ack?.resolve();
+    if (call.stopUpload) return;
     if (op === 'body') {
       const chunk = Buffer.from(frame.data, 'base64');
+      if (call.stream) {
+        // The peer waits for this write before reading another upload chunk.
+        call.request.write(chunk, error => {
+          if (!error && !call.stopUpload && requests.has(id)) void send({ op: 'upload-ack', id });
+        });
+        return;
+      }
       call.size += chunk.length;
       if (call.size > maxRequestBody) return fail(id, { code: 'BODY_TOO_LARGE' });
       call.body.push(chunk);
     } else if (op === 'end') {
-      // Both native services use unary request bodies. Wait for a complete upload before
-      // dispatch so cancellation or a truncated body never starts a model generation.
-      try { dispatch(id, call); } catch (error) { await fail(id, error); }
+      // Generation routing waits for a complete JSON request in the Cloud Code proxy.
+      // All other requests retain the shorter buffered path and its size limit.
+      try {
+        if (call.stream) call.request.end();
+        else dispatch(id, call);
+      } catch (error) { await fail(id, error); }
     }
   }
 

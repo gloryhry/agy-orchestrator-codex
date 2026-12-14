@@ -175,7 +175,7 @@ function writeFixture(file, value = '') {
   fs.writeFileSync(file, value);
 }
 
-test('composite slot reads fallback files for missing or signed-out native keyrings', async t => {
+test('composite slot reads fallback files for missing, signed-out, or unreadable native keyrings', async t => {
   for (const mac of [true, false]) {
     await t.test(mac ? 'macOS encoding' : 'Windows JSON', async t => {
       const { slot, keyring, filePath } = compositeFixture(t, { mac });
@@ -184,7 +184,15 @@ test('composite slot reads fallback files for missing or signed-out native keyri
       assert.equal(await slot.read(), keyring.valueFromPayload(profile));
       keyring.value = keyring.valueFromPayload(JSON.stringify({ token: null }));
       assert.equal(await slot.read(), keyring.valueFromPayload(profile));
-      keyring.value = keyring.valueFromPayload('invalid-json');
+      const activeKeyring = keyring.valueFromPayload(JSON.stringify(accountPayload('keyring@example.test', 'fixture-keyring')));
+      keyring.value = activeKeyring;
+      assert.equal(await slot.read(), activeKeyring);
+      const missingIdentity = JSON.stringify({ token: { refresh_token: 'fixture-no-identity' } });
+      for (const unreadable of ['invalid-json', '{}', '{"token":"invalid"}', '{"token":{}}', missingIdentity]) {
+        keyring.value = keyring.valueFromPayload(unreadable);
+        assert.equal(await slot.read(), keyring.valueFromPayload(profile));
+      }
+      fs.unlinkSync(filePath);
       assert.equal(await slot.read(), keyring.value);
     });
   }
@@ -208,6 +216,44 @@ test('keyring timeout marker selects file until expiry and successful writes cle
   assert.equal(await slot.read(), next);
   assert.equal(fs.existsSync(filePath), false);
   assert.equal(fs.existsSync(marker), false);
+});
+
+test('same-slot switch preserves fallback when removing the login file or its marker fails', async t => {
+  for (const file of ['fallback without marker', 'fallback with active marker', 'active marker']) {
+    await t.test(file, async t => {
+      const { slot, keyring, filePath, marker } = compositeFixture(t);
+      const active = JSON.stringify(accountPayload('active@example.test', 'fixture-active'));
+      const next = JSON.stringify(accountPayload('next@example.test', 'fixture-next'));
+      writeFixture(filePath, active);
+      const marked = file !== 'fallback without marker';
+      if (marked) {
+        writeFixture(marker);
+        const timestamp = new Date(Date.now() - 1000);
+        fs.utimesSync(marker, timestamp, timestamp);
+      }
+      const markerTime = marked ? fs.statSync(marker).mtimeMs : undefined;
+      const blockedPath = file === 'active marker' ? marker : filePath;
+      const locked = Object.assign(new Error('fixture login file is locked'), { code: 'EPERM' });
+      const unlink = fs.unlinkSync;
+      const blocked = t.mock.method(fs, 'unlinkSync', (path, ...args) => {
+        if (path === blockedPath) throw locked;
+        return unlink(path, ...args);
+      });
+      try {
+        await assert.rejects(slot.write(next), locked);
+        assert.equal(await slot.read(), active);
+        assert.equal(keyring.value, undefined, 'the next account must not activate when the marker expires');
+        assert.equal(fs.readFileSync(filePath, 'utf8'), active);
+        if (marked) assert.equal(fs.statSync(marker).mtimeMs, markerTime);
+      } finally {
+        blocked.mock.restore();
+      }
+      await slot.write(next);
+      assert.equal(await slot.read(), next);
+      assert.equal(fs.existsSync(filePath), false);
+      assert.equal(fs.existsSync(marker), false);
+    });
+  }
 });
 
 test('failed keyring writes use an owner-only fallback file and clear the old keyring entry', async t => {
@@ -325,11 +371,42 @@ test('failed cross-slot cleanup keeps the timeout marker and previous active fil
   writeFixture(marker);
   const timestamp = new Date(Date.now() - 1000);
   fs.utimesSync(marker, timestamp, timestamp);
+  const markerTime = fs.statSync(marker).mtimeMs;
   assert.equal(await slot.read(), active);
   await assert.rejects(slot.write(target), /fixture inactive cleanup error/);
-  assert.equal(fs.existsSync(marker), true);
+  assert.equal(fs.statSync(marker).mtimeMs, markerTime);
   assert.equal(fs.existsSync(flag), false);
+  assert.equal(fs.readFileSync(filePath, 'utf8'), active);
   assert.equal(await slot.read(), active);
+});
+
+test('a locked fallback file keeps the active login when switching storage modes', async t => {
+  for (const fileOnly of [false, true]) {
+    await t.test(fileOnly ? 'file-only login' : 'system credential fallback', async t => {
+      const { slot, keyring, filePath, flag, env } = compositeFixture(t);
+      if (fileOnly) env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+      const active = JSON.stringify(accountPayload('active@example.test', 'fixture-active'));
+      const target = JSON.stringify({ ...accountPayload('target@example.test', 'fixture-target'), unified: true });
+      writeFixture(filePath, active);
+      const unlink = fs.unlinkSync;
+      const locked = Object.assign(new Error('fixture login file is locked'), { code: 'EPERM' });
+      const blocked = t.mock.method(fs, 'unlinkSync', (file, ...args) => {
+        if (file === filePath) throw locked;
+        return unlink(file, ...args);
+      });
+      try {
+        await assert.rejects(slot.write(target), locked);
+        assert.equal(fs.existsSync(flag), false);
+        assert.equal(await slot.read(), active);
+        assert.equal(keyring.removals, 0);
+      } finally {
+        blocked.mock.restore();
+      }
+      await slot.write(target);
+      assert.equal(await slot.read(), target);
+      assert.equal(fs.existsSync(filePath), false);
+    });
+  }
 });
 
 test('switching between unified accounts does not touch the inactive regular keyring', async t => {
@@ -353,6 +430,49 @@ test('failed keyring removal leaves the active unified session files intact', as
   await assert.rejects(slot.remove(), /fixture removal error/);
   assert.equal(fs.existsSync(flag), true);
   assert.equal(fs.readFileSync(unifiedFile, 'utf8'), unified);
+});
+
+test('adding an account keeps the current login when a stale fallback cannot be removed', async t => {
+  const composite = compositeFixture(t);
+  const { accounts, slot } = fixture(t);
+  Object.assign(slot, composite.slot);
+  const active = accountPayload('active@example.test', 'fixture-active');
+  const stale = accountPayload('stale@example.test', 'fixture-stale');
+  composite.keyring.value = JSON.stringify(active);
+  writeFixture(composite.filePath, JSON.stringify(stale));
+  const locked = Object.assign(new Error('fixture login file is locked'), { code: 'EPERM' });
+  const unlink = fs.unlinkSync;
+  const blocked = t.mock.method(fs, 'unlinkSync', (file, ...args) => {
+    if (file === composite.filePath) throw locked;
+    return unlink(file, ...args);
+  });
+  try {
+    await assert.rejects(accounts.prepareAdd(), locked);
+    assert.deepEqual((await accounts.list()).accounts, [{ email: active.id_token_email, current: true }]);
+  } finally {
+    blocked.mock.restore();
+  }
+  assert.deepEqual((await accounts.prepareAdd()).accounts, [{ email: active.id_token_email, current: false }]);
+  assert.equal(await slot.read(), undefined);
+});
+
+test('recovers the account list and switching when the native slot falls back from unreadable JSON', async t => {
+  const composite = compositeFixture(t);
+  const { accounts, slot } = fixture(t);
+  Object.assign(slot, composite.slot);
+  const first = accountPayload('first@example.test', 'fixture-first');
+  const second = accountPayload('second@example.test', 'fixture-second');
+  composite.keyring.value = JSON.stringify(first);
+  await accounts.prepareAdd();
+  composite.keyring.value = '{"token":';
+  writeFixture(composite.filePath, JSON.stringify(second));
+  assert.deepEqual((await accounts.list()).accounts, [
+    { email: first.id_token_email, current: false },
+    { email: second.id_token_email, current: true },
+  ]);
+  const switched = await accounts.switchTo(first.id_token_email);
+  assert.equal(switched.accounts.find(account => account.current).email, first.id_token_email);
+  assert.equal((await accounts.switchTo(second.id_token_email)).accounts.find(account => account.current).email, second.id_token_email);
 });
 
 test('account manager adds and switches accounts when the second login exists only in fallback storage', async t => {

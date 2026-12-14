@@ -1,6 +1,9 @@
 import hashlib
 import json
+import posixpath
+import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -8,6 +11,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -16,7 +20,8 @@ from bundle_base import extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux import VERSIONS  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from package_installer import package_installer  # noqa: E402
-from platform_linux import LINUX_APP_SHA256, LINUX_UNPACKED_TREE_SHA256, identify_source_version, identify_verified_source, patch_linux_runtime  # noqa: E402
+import platform_linux  # noqa: E402
+from platform_linux import LINUX_APP_SHA256, LINUX_ARM64_APP_SHA256, LINUX_UNPACKED_TREE_SHA256, identify_source_version, identify_verified_source, patch_linux_runtime  # noqa: E402
 from test_linux import elf_fixture  # noqa: E402
 from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT  # noqa: E402
 
@@ -43,8 +48,31 @@ class BuildDispatchTest(unittest.TestCase):
                         build_app.main()
                     main.assert_called_once_with()
 
+    def test_macos_dispatches_linux_source_to_linux_builder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            (source / "antigravity").touch()
+            with patch("sys.platform", "darwin"), patch("sys.argv", ["build_app.py", "--source", str(source)]), \
+                 patch("platform_linux.main") as main:
+                build_app.main()
+            main.assert_called_once_with()
+
 
 class InstallerPackageTest(unittest.TestCase):
+    def assert_document_links_resolve(self, archive, prefix):
+        names = set(archive.namelist())
+        readmes = ("README.md", "README.en.md")
+        for name in (*readmes, "SECURITY.md"):
+            self.assertIn(prefix + name, names)
+        pages = {prefix + name for name in readmes}
+        pages.update(name for name in names if name.startswith(prefix + "docs/") and name.endswith(".md"))
+        for name in pages:
+            for target in re.findall(r"\[[^\]\n]+\]\(([^)\s]+)\)", archive.read(name).decode("utf-8")):
+                url = urlsplit(target)
+                if url.path and not url.scheme and not url.netloc:
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), url.path))
+                    self.assertIn(resolved, names, f"{name} links to missing file {target}")
+
     def test_packages_the_installer(self):
         client = {"client_id": "fixture-client", "client_secret": "fixture-secret"}
         prefix = "Antigravity-Lab-Installer/"
@@ -54,6 +82,7 @@ class InstallerPackageTest(unittest.TestCase):
             package_installer(default)
             with zipfile.ZipFile(default) as archive:
                 names = set(archive.namelist())
+                self.assert_document_links_resolve(archive, prefix)
             self.assertIn(prefix + "Install.command", names)
             self.assertIn(prefix + "scripts/install.py", names)
             self.assertNotIn(config_name, names)
@@ -65,6 +94,7 @@ class InstallerPackageTest(unittest.TestCase):
             with zipfile.ZipFile(optional) as archive:
                 names = set(archive.namelist())
                 config = json.loads(archive.read(config_name))
+                self.assert_document_links_resolve(archive, prefix)
             self.assertEqual(config, {"installed": client})
             self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
 
@@ -97,6 +127,23 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertEqual(manifest, {"ssh_server_version": "2.36.0", "zh_compatible": ["2.36.0"]})
 
 
+    def test_packages_arm64_server_with_its_own_version(self):
+        prefix = "Antigravity-Lab-Installer/"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            x64 = root / "x64"
+            arm64 = root / "arm64"
+            x64.write_bytes(b"x64 server")
+            arm64.write_bytes(b"arm64 server")
+            output = root / "installer.zip"
+            with patch("package_installer.ssh_server_version", return_value="2.39.0"):
+                package_installer(output, ssh_server=x64, ssh_server_arm64=arm64)
+            with zipfile.ZipFile(output) as archive:
+                manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+                self.assertEqual(manifest["ssh_server_version"], "2.39.0")
+                self.assertEqual(manifest["ssh_server_arm64_version"], "2.39.0")
+                self.assertEqual(archive.read(prefix + "bundled/linux-server/language_server-linux-arm64"), b"arm64 server")
+
     def test_slim_package_omits_ssh_but_keeps_chinese(self):
         prefix = "Antigravity-Lab-Installer/"
         with tempfile.TemporaryDirectory() as temporary:
@@ -112,6 +159,7 @@ class InstallerPackageTest(unittest.TestCase):
             with zipfile.ZipFile(output) as archive:
                 names = set(archive.namelist())
                 manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+                self.assert_document_links_resolve(archive, prefix)
             self.assertNotIn(prefix + SSH_SERVER.as_posix(), names)
             self.assertNotIn(prefix + "lab/wsl-nat.cjs", names)
             self.assertNotIn(prefix + "lab/wsl-http-peer.py", names)
@@ -385,7 +433,7 @@ class EnhancedAddonSelectionTest(unittest.TestCase):
                     (absent, None, absent, FileNotFoundError),
                 ):
                     with self.subTest(build=build.__module__, zh=zh, power=power, context=context):
-                        with patch("platform_linux.platform.machine", return_value="x86_64"), self.assertRaises(error):
+                        with self.assertRaises(error):
                             build(absent, absent, absent, absent, edition="enhanced",
                                   zh_project=zh, powertools_project=power, context_speed_project=context)
 
@@ -397,8 +445,11 @@ class LinuxSourceTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.source = Path(directory.name)
+        (self.source / "antigravity").touch()
         self.archive = self.write("app.asar", b"official archive")
-        self.server = self.write("bin/language_server", elf_fixture())
+        from test_linux import elf_fixture
+        self.server_header = elf_fixture()
+        self.server = self.write("bin/language_server", self.server_header + b"official server")
         self.unpacked = self.write("app.asar.unpacked/assets/data.bin", b"official asset")
         tree_stream = b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()
         registry = patch.dict(VERSIONS, {"2.36.0": {
@@ -421,14 +472,19 @@ class LinuxSourceTest(unittest.TestCase):
         self.assertEqual(identify_verified_source(self.source), "2.36.0")
 
     def test_installer_can_identify_each_supported_source_version(self):
-        entry = VERSIONS['2.36.0']
-        for version in ('2.35.2', '2.36.0'):
+        entry = VERSIONS["2.36.0"]
+        for version in ("2.35.2", "2.36.0"):
             with self.subTest(version=version), patch.dict(VERSIONS, {version: entry}, clear=True):
                 self.assertEqual(identify_source_version(self.source), version)
 
     def test_accepts_new_shared_elf_source_without_legacy_patch_registry(self):
-        expected_tree = hashlib.sha256(b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()).hexdigest()
-        for version in ('2.38.0', '2.39.0'):
+        # Uppercase names must not sort ahead of lowercase paths in shared registries.
+        self.write("app.asar.unpacked/Z.txt", b"last")
+        expected_tree = hashlib.sha256(
+            b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()
+            + b"Z.txt\0" + hashlib.sha256(b"last").digest()
+        ).hexdigest()
+        for version in ("2.38.0", "2.39.0", "2.40.0"):
             with (
                 self.subTest(version=version),
                 patch.dict(VERSIONS, {}, clear=True),
@@ -441,14 +497,25 @@ class LinuxSourceTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, r'app\.asar\.unpacked SHA-256 tree mismatch'):
                         identify_verified_source(self.source)
 
+    def test_accepts_verified_arm64_inputs(self):
+        arm_header = b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183)
+        self.server.write_bytes(arm_header + b"arm64 server")
+        expected_tree = hashlib.sha256(
+            b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()
+        ).hexdigest()
+        with patch("platform_linux.LINUX_ARM64_APP_SHA256", {"2.39.0": hashlib.sha256(self.archive.read_bytes()).hexdigest()}), \
+             patch("platform_linux.LINUX_ARM64_SERVER_SHA256", {"2.39.0": hashlib.sha256(self.server.read_bytes()).hexdigest()}), \
+             patch("platform_linux.LINUX_UNPACKED_TREE_SHA256", {"2.39.0": expected_tree}):
+            self.assertEqual(identify_verified_source(self.source), "2.39.0")
+
     def test_rejects_changed_asar(self):
         self.archive.write_bytes(b"tampered")
         with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
             identify_verified_source(self.source)
 
     def test_rejects_changed_language_server(self):
-        self.server.write_bytes(b"tampered")
-        with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch: bin/language_server") as failed:
+        self.server.write_bytes(self.server_header + b"tampered")
+        with self.assertRaisesRegex(RuntimeError, "resources/bin/language_server SHA-256 mismatch") as failed:
             identify_verified_source(self.source)
         self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
         self.assertIn("不要删除用户数据", str(failed.exception))
@@ -466,9 +533,10 @@ class LinuxVersionAndArchiveTest(unittest.TestCase):
         for version, digest in LINUX_X64_SERVER_SHA256.items():
             if version in VERSIONS:
                 self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0"})
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
-        self.assertLessEqual({"2.36.0", "2.37.0", "2.38.0", "2.39.0"}, set(LINUX_X64_SERVER_SHA256))
+        self.assertEqual({"2.39.0", "2.40.0"}, set(LINUX_ARM64_APP_SHA256))
+        self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256) | {"2.35.1", "2.35.2"})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")
     def test_extracts_electron_executable_modes_without_privileged_bits(self):

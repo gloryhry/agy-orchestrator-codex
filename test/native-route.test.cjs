@@ -10,7 +10,9 @@ const zlib = require('node:zlib');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
-const { SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
+const {
+  ORCHESTRATOR_EXEC_PREFIX, SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, resolveVariant, variantsFor,
+} = require('../lab/native-models.cjs');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
@@ -129,6 +131,83 @@ test('keeps Orchestrator-only models out of the group the conversation picker sh
   ]);
   assert.ok(catalogue.models[hiddenId]);
   assert.ok(variants.has(hiddenId));
+});
+
+test('native checkpoints keep ordinary slots, manual executor limits and hidden planner windows separate', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const gpt = {
+    id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['high'], fastMode: true,
+  };
+  const equal = {
+    id: 'b'.repeat(36), model: 'o3', baseUrl: 'https://api.example.test/v1',
+    effortOverride: ['high'], contextTokens: 400000, orchestratorContextTokens: 400000,
+  };
+  const small = {
+    id: 'c'.repeat(36), model: 'deepseek-r1', baseUrl: 'https://api.example.test/v1',
+    effortOverride: ['high'], contextTokens: 128000,
+  };
+  // Default (CLI) does not allocate hidden execution companions.
+  const withoutExec = injectCatalogue(officialCatalogue(), [gpt, equal, small], new SlotTable(file));
+  assert.equal(Object.keys(withoutExec.catalogue.models).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
+
+  // The base slot also covers older catalogues without a known planner limit.
+  const { catalogue, variants } = injectCatalogue(
+    officialCatalogue(), [gpt, equal, small], new SlotTable(file), { includeOrchestratorExec: true },
+  );
+  const regularId = `${GROUP}-high`;
+  const regularFastId = `${GROUP}-fast-high`;
+  const execId = `${ORCHESTRATOR_EXEC_PREFIX}${GROUP.slice('agy-ext-'.length)}-high`;
+  const execFastId = `${ORCHESTRATOR_EXEC_PREFIX}${GROUP.slice('agy-ext-'.length)}-fast-high`;
+  const equalId = variantsFor(equal)[0].id;
+  const equalExecId = `${ORCHESTRATOR_EXEC_PREFIX}${equalId.slice('agy-ext-'.length)}`;
+  const smallId = variantsFor(small)[0].id;
+  const smallExecId = `${ORCHESTRATOR_EXEC_PREFIX}${smallId.slice('agy-ext-'.length)}`;
+
+  assert.equal(catalogue.models[regularId].maxTokens, 512000 + 128000);
+  for (const [id, limit] of [[execId, 512000], [equalExecId, 400000], [smallExecId, 128000]]) {
+    const entry = catalogue.models[id];
+    const checkpoint = entry.maxTokens - Math.max(40000, entry.maxOutputTokens);
+    assert.equal(checkpoint, limit);
+    assert.equal(variants.get(id).contextTokens, limit);
+  }
+  const custom = { ...gpt, orchestratorContextTokens: 353000 };
+  const overridden = injectCatalogue(officialCatalogue(), [custom], new SlotTable(file), { includeOrchestratorExec: true });
+  assert.equal(overridden.catalogue.models[regularId].maxTokens, 512000 + 128000);
+  assert.equal(overridden.catalogue.models[execId].maxTokens, 353000 + 128000);
+  assert.equal(overridden.catalogue.models[execFastId].maxTokens, 353000 + 128000);
+  assert.equal(overridden.catalogue.models[execId].model, catalogue.models[execId].model);
+  assert.equal(catalogue.models[execId].displayName, catalogue.models[regularId].displayName);
+  assert.notEqual(catalogue.models[execId].model, catalogue.models[regularId].model);
+  assert.ok(catalogue.models[execFastId]);
+  // Hidden companions stay out of groupedModels and the first picker group.
+  assert.equal(Object.keys(catalogue.groupedModels).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
+  assert.deepEqual(catalogue.agentModelSorts[0].groups, [
+    { modelIds: ['gemini-4-neon-low', regularId, regularFastId, equalId, smallId] },
+    { modelIds: [execId, execFastId, equalExecId, smallExecId,
+      execId + '--ctx128000', execId + '--ctx400000', execFastId + '--ctx128000', execFastId + '--ctx400000',
+      smallExecId + '--ctx400000', smallExecId + '--ctx512000'] },
+  ]);
+  assert.ok(variants.has(execId));
+
+  // resolveVariant maps hidden execution ids back to the same connection and effort/speed with orchestratorContextTokens.
+  const resolved = resolveVariant(execFastId, [custom]);
+  assert.equal(resolved.connectionId, gpt.id);
+  assert.equal(resolved.effort, 'high');
+  assert.equal(resolved.serviceTier, 'fast');
+  assert.equal(resolved.contextTokens, 353000);
+  assert.equal(resolved.orchestratorExec, true);
+
+  // Regular visible variants always take slot priority over hidden execution companions when slots run low.
+  const nearlyFull = officialCatalogue();
+  for (let slot = 1200; slot <= 1648; slot++) nearlyFull.models[`g-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
+  const tight = injectCatalogue(
+    nearlyFull, [gpt], new SlotTable(path.join(temporaryDirectory(context), 'tight.json')),
+    { includeOrchestratorExec: true },
+  );
+  assert.ok(tight.catalogue.models[regularId]);
+  assert.ok(tight.catalogue.models[regularFastId]);
+  assert.equal(tight.catalogue.models[execId], undefined);
+  assert.equal(tight.skipped.map(v => v.id).includes(execId), true);
 });
 
 test('never reuses a retired Lab placeholder for a new subscription speed or effort', context => {
@@ -1029,7 +1108,7 @@ test('routes parallel subscription tool calls end to end with omitted secondary 
   assert.equal(row.recentCalls[1].unofferedCalls, 1);
 });
 
-test('remembers stripped tool IDs after a session history is compacted', async context => {
+test('continues an ambiguous older tool batch and restores parallel calls after compaction', async context => {
   const { proxy } = await nativeFixture(context, [], true);
   const sent = [];
   mockUpstream(context, async (url, options) => {
@@ -1048,11 +1127,12 @@ test('remembers stripped tool IDs after a session history is compacted', async c
   };
   await send('stripped', [user('First turn.')]);
   await send('stripped', [user('First turn.'),
-    { role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] },
-    { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { ok: true } } }] }]);
+    { role: 'model', parts: [1, 2].map(number => ({ functionCall: { name: 'read_file', args: { number } } })) },
+    { role: 'model', parts: [1, 2].map(number => ({ functionResponse: { name: 'read_file', response: { number } } })) }]);
   await send('stripped', [user('Compacted history.')]);
   await send('another', [user('Unrelated session.')]);
-  assert.deepEqual(sent.map(payload => payload.parallel_tool_calls), [undefined, false, false, undefined]);
+  assert.deepEqual(sent.map(payload => payload.parallel_tool_calls), [undefined, false, undefined, undefined]);
+  assert.match(sent[1].input.at(-1).content, /Recorded outputs/);
 });
 
 test('keeps third-party prefixes stable and answers calls to tools AGY did not offer', async context => {
@@ -1620,4 +1700,36 @@ test('isolates inconsistent cache counts from cacheUsage and tags pre-send conne
   assert.equal(retryResult.attempts[1].failedBeforeSending, undefined);
   assert.equal(retryResult.attempts[1].usageStatus, 'positive');
   assert.deepEqual(retryResult.cacheUsage, { promptTokens: 200, cachedTokens: 160 });
+});
+
+test('native route parse checks detect active routing without a request body', () => {
+  let reviewActive = false;
+  let compactOverrideActive = false;
+  let autoCompactEnabled = false;
+  const route = createNativeRoute({
+    listConnections: () => [], getConnection: async () => undefined,
+    signatures: new SignatureStore(),
+    autoReview: { isActive: () => reviewActive },
+    compact: {
+      isModelOverrideActive: () => compactOverrideActive,
+      autoCompactSettings: () => ({ enabled: autoCompactEnabled, threshold: 10 }),
+    },
+  });
+
+  assert.equal(route.canSkipParse(), true, 'default settings need no special parsing');
+  reviewActive = true;
+  assert.equal(route.canSkipParse(), false, 'Auto Review can route requests without inspecting a body');
+  assert.equal(route.canSkipParse('{}'), true, 'unrelated requests retain the lightweight path');
+  assert.equal(route.canSkipParse('{"name":"submit_verdict"}'), false);
+  reviewActive = false;
+
+  compactOverrideActive = true;
+  assert.equal(route.canSkipParse(), false, 'an enabled Compact override may route a checkpoint');
+  assert.equal(route.canSkipParse('{}'), true);
+  assert.equal(route.canSkipParse('{"requestType":"checkpoint"}'), false);
+  compactOverrideActive = false;
+
+  autoCompactEnabled = true;
+  assert.equal(route.canSkipParse(), false, 'automatic round tracking requires parsed requests');
+  assert.equal(route.canSkipParse('{}'), false);
 });

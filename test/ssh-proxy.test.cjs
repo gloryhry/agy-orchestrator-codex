@@ -8,7 +8,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { ForwardStore, routeFromConfig } = require('../lab/ssh-forward-store.cjs');
-const { createGate, createSshProxy, FOREIGN_STATUS, UNKNOWN_STATUS } = require('../lab/ssh-proxy.cjs');
+const {
+  createGate,
+  createSshProxy,
+  FOREIGN_STATUS,
+  UNKNOWN_STATUS,
+  UNAVAILABLE_STATUS,
+  FORWARD_RETRY_DELAYS_MS,
+  forwardRetryDelay,
+} = require('../lab/ssh-proxy.cjs');
 const { FORWARD_FUNCTIONS, EXEC_PROXY, bootstrapVars } = require('../lab/ssh.cjs');
 
 const run = promisify(execFile);
@@ -273,7 +281,6 @@ test('the gate passes only authenticated Cloud Code requests as origin-form path
   assert.equal(seen.length, 1);
 });
 
-
 test('a review-only override opens SSH forwarding even without saved conversation connections', async context => {
   const { hasAutoReviewOverride, writeAutoReviewConfig } = require('../lab/auto-review.cjs');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-review-forward-'));
@@ -306,4 +313,187 @@ test('a Compact model or automatic Compact opens SSH forwarding without saved co
   assert.equal((await proxy.prepare('compact-model')).offer, true);
   writeCompactConfig(directory, { mode: 'default' });
   assert.equal(await proxy.prepare('another-host'), null);
+});
+
+test('unavailable forward status triggers retry only for a known live forward record', async () => {
+  const { proxy } = setup();
+  const lab = await proxy.prepare('host-retry', 'route-retry');
+  assert.deepEqual(proxy.statusLine('host-retry', UNAVAILABLE_STATUS, lab, 'route-retry'), { retry: 'forward' });
+  // Unknown or missing forward records are ignored rather than retried.
+  assert.equal(proxy.statusLine('host-retry', UNAVAILABLE_STATUS, null, 'route-retry'), true);
+  assert.equal(proxy.statusLine('host-retry', UNAVAILABLE_STATUS, { port: lab.port, marker: '00000000-0000-0000-0000-000000000000' }, 'route-retry'), true);
+  // Once a foreign process triggers rotation, the old record is revoked and must not retry.
+  assert.equal(proxy.statusLine('host-retry', FOREIGN_STATUS, lab, 'route-retry'), true);
+  assert.equal(proxy.statusLine('host-retry', UNAVAILABLE_STATUS, lab, 'route-retry'), true);
+  assert.deepEqual(FORWARD_RETRY_DELAYS_MS, [1000, 2000, 4000, 8000, 15000]);
+  assert.equal(forwardRetryDelay(0), 1000);
+  assert.equal(forwardRetryDelay(4), 15000);
+  assert.equal(forwardRetryDelay(5), undefined);
+  assert.equal(forwardRetryDelay(1, { labForwardRetryDelaysMs: [15, 30] }), 30);
+  assert.equal(forwardRetryDelay(2, { labForwardRetryDelaysMs: [15, 30] }), undefined);
+});
+
+test('attaching to a proxied server fails with unavailable status until its forward check succeeds', posixOnly, async context => {
+  const { proxy } = setup();
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ssh-unavailable-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const discovery = path.join(directory, 'daemon.json');
+  const lab = await proxy.prepare('host-a', 'route-a');
+
+  const runAttached = async ({ ok = '', foreign = '', nocheck = '', marker = lab.marker, endpoint = 'http://agy-lab-cloud.invalid' } = {}) => {
+    const script = [
+      'set -u',
+      'agy_emit() { printf "%s %s\\n" "$1" "$2"; }',
+      'agy_holder() { agy_h="fixture-host $1 999"; }',
+      bootstrapVars(lab),
+      FORWARD_FUNCTIONS,
+      `agy_disc='${discovery}'`,
+      'agy_lab_ok=1',
+      'agy_lspid=1234',
+      'agy_lab_mark',
+      'agy_dpid=1234',
+      `agy_c='server --cloud_code_endpoint ${endpoint} '`,
+      `agy_lab_ok='${ok}'`,
+      `agy_lab_foreign='${foreign}'`,
+      `agy_lab_nocheck='${nocheck}'`,
+      `agy_lab_marker='${marker}'`,
+      'agy_lab_attached',
+      'agy_emit STATUS attached',
+    ].join('\n');
+    try {
+      const { stdout } = await run('sh', ['-c', script], { env: { PATH: process.env.PATH, HOME: os.tmpdir() } });
+      return { code: 0, stdout: stdout.trim() };
+    } catch (error) {
+      return { code: error.code, stdout: (error.stdout || '').trim() };
+    }
+  };
+
+  // Forward failed (stale session or unbound port): must abort before STATUS attached.
+  assert.deepEqual(await runAttached({ ok: '' }), { code: 1, stdout: `STATUS ${UNAVAILABLE_STATUS}` });
+  // Forward verified: attaches normally.
+  assert.deepEqual(await runAttached({ ok: '1' }), { code: 0, stdout: 'STATUS attached' });
+  // Foreign user already reported: keeps existing warn-and-attach path so the user can stop the server.
+  assert.deepEqual(await runAttached({ ok: '', foreign: '1' }), { code: 0, stdout: 'STATUS attached' });
+  // No curl/wget available: does not enter a futile retry loop.
+  assert.deepEqual(await runAttached({ ok: '', nocheck: '1' }), { code: 0, stdout: 'STATUS attached' });
+  // Google-only running server does not depend on the reverse forward.
+  assert.deepEqual(await runAttached({ ok: '', endpoint: 'https://example.test' }), { code: 0, stdout: 'STATUS attached' });
+  // Same port but rotated/different marker triggers alias verification instead of unavailable retry.
+  assert.deepEqual(
+    await runAttached({ ok: '', marker: '11111111-1111-1111-1111-111111111111' }),
+    { code: 0, stdout: `STATUS agy-lab-forward-port:${lab.port}:${lab.marker}\nSTATUS attached` },
+  );
+});
+
+test('a temporarily occupied port fails forward check, then recovers once released to the gate', posixOnly, async context => {
+  const http = require('node:http');
+  const { gate, proxy } = setup();
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ssh-recover-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const discovery = path.join(directory, 'daemon.json');
+
+  // Simulate a stale sshd holding a loopback port (returns 502 / non-matching body, owned by same user).
+  const stale = http.createServer((_req, res) => {
+    res.writeHead(502);
+    res.end('stale');
+  });
+  await new Promise(resolve => stale.listen(0, '127.0.0.1', resolve));
+  const stalePort = stale.address().port;
+  context.after(async () => {
+    if (stale.listening) await new Promise(resolve => stale.close(() => resolve()));
+  });
+
+  const runAttempt = async (lab, port) => {
+    const script = [
+      'set -u',
+      'agy_emit() { printf "%s %s\\n" "$1" "$2"; }',
+      'agy_holder() { agy_h="fixture-host $1 999"; }',
+      bootstrapVars({ ...lab, port }),
+      FORWARD_FUNCTIONS,
+      `agy_disc='${discovery}'`,
+      'agy_lab_ok=1',
+      'agy_lspid=1234',
+      'agy_lab_mark',
+      'agy_dpid=1234',
+      "agy_c='server --cloud_code_endpoint http://agy-lab-cloud.invalid '",
+      'agy_lab_forward',
+      'agy_lab_attached',
+      'agy_emit STATUS attached',
+    ].join('\n');
+    try {
+      const { stdout } = await run('sh', ['-c', script], { env: { PATH: process.env.PATH, HOME: os.tmpdir() } });
+      return { code: 0, stdout: stdout.trim() };
+    } catch (error) {
+      return { code: error.code, stdout: (error.stdout || '').trim() };
+    }
+  };
+
+  const first = await proxy.prepare('host-recover', 'route-recover');
+  const failed = await runAttempt(first, stalePort);
+  assert.deepEqual(failed, { code: 1, stdout: `STATUS ${UNAVAILABLE_STATUS}` });
+
+  // Stale listener closes; next connection forwards to the real gate and succeeds.
+  await new Promise(resolve => stale.close(() => resolve()));
+  const second = await proxy.prepare('host-recover', 'route-recover');
+  const recovered = await runAttempt(second, await gate.port());
+  assert.deepEqual(recovered, { code: 0, stdout: 'STATUS attached' });
+});
+
+test('wget fallback caps retries with -t 1 and skips check on BusyBox wget without --no-proxy', posixOnly, async context => {
+  const { proxy } = setup();
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ssh-wget-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const binDir = path.join(directory, 'bin');
+  fs.mkdirSync(binDir);
+  const discovery = path.join(directory, 'daemon.json');
+  const lab = await proxy.prepare('host-wget', 'route-wget');
+
+  // Provide only sh basics (printf, awk, id, sleep, mv, rm) plus a controlled fake wget and NO curl.
+  for (const tool of ['awk', 'id', 'sleep', 'mv', 'rm']) {
+    const resolved = (await run('sh', ['-c', `command -v ${tool}`])).stdout.trim();
+    if (resolved) fs.symlinkSync(resolved, path.join(binDir, tool));
+  }
+  const wgetPath = path.join(binDir, 'wget');
+  const argsLog = path.join(directory, 'wget.args');
+
+  const runWithWget = async (wgetBody) => {
+    fs.writeFileSync(wgetPath, `#!/bin/sh\n${wgetBody}\n`, { mode: 0o755 });
+    const script = [
+      'set -u',
+      'agy_emit() { printf "%s %s\\n" "$1" "$2"; }',
+      'agy_holder() { agy_h="fixture-host $1 999"; }',
+      bootstrapVars(lab),
+      FORWARD_FUNCTIONS,
+      `agy_disc='${discovery}'`,
+      'agy_lab_ok=1',
+      'agy_lspid=1234',
+      'agy_lab_mark',
+      'agy_dpid=1234',
+      "agy_c='server --cloud_code_endpoint http://agy-lab-cloud.invalid '",
+      'agy_lab_forward',
+      'agy_lab_attached',
+      'printf "ok=%s nocheck=%s\\n" "$agy_lab_ok" "$agy_lab_nocheck"',
+    ].join('\n');
+    const { stdout } = await run('/bin/sh', ['-c', script], { env: { PATH: binDir, HOME: os.tmpdir() } });
+    return stdout.trim();
+  };
+
+  // GNU wget: advertises --no-proxy in --help, receives -t 1 and --no-proxy, verifies check value.
+  const gnuOut = await runWithWget(
+    `if [ "$1" = --help ]; then echo "GNU Wget --no-proxy --tries=NUMBER"; exit 0; fi\n` +
+    `printf '%s\\n' "$*" > '${argsLog}'\n` +
+    `printf '%s' '${lab.check.value}'`,
+  );
+  assert.equal(gnuOut, 'ok=1 nocheck=');
+  const passedArgs = fs.readFileSync(argsLog, 'utf8').trim();
+  assert.match(passedArgs, /-T 2/);
+  assert.match(passedArgs, /-t 1/);
+  assert.match(passedArgs, /--no-proxy/);
+
+  // BusyBox wget: no --no-proxy in --help -> marks nocheck=1 and does not trigger unavailable retry loop.
+  const busyboxOut = await runWithWget(
+    `if [ "$1" = --help ]; then echo "BusyBox wget [-q] [-O FILE] URL"; exit 0; fi\n` +
+    `exit 1`,
+  );
+  assert.equal(busyboxOut, 'ok= nocheck=1');
 });

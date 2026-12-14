@@ -169,6 +169,17 @@ class ReleaseInputsTest(unittest.TestCase):
                 self.assertIn(version, item['source_filename'])
                 self.assertIn(f'/{version}-', item['source_url'])
 
+    def test_release_uses_reviewed_powertools_sources_and_only_native_targets(self):
+        from bundled_resources import POWERTOOLS_GIT_RELEASE_SHA256, POWERTOOLS_RELEASE_SHA256
+        from release_common import PACKAGES, EDITIONS
+        manifest = load_manifest()
+        version = manifest['addons']['powertools_version']
+        self.assertEqual(POWERTOOLS_GIT_RELEASE_SHA256[version][0], POWERTOOLS_RELEASE_SHA256[version][0])
+        self.assertEqual(set(manifest['platforms']), set(PACKAGES))
+        self.assertEqual({target: arch for target, (arch, _) in PACKAGES.items()},
+                         {'windows': 'x64', 'linux': 'amd64', 'macos': 'arm64'})
+        self.assertEqual(set(EDITIONS), {'basic', 'enhanced'})
+
     def test_rejects_an_old_pin_when_every_platform_supports_a_newer_version(self):
         with patch('release_inputs.latest_supported_antigravity_version', return_value='99.0.0'):
             with self.assertRaisesRegex(RuntimeError, 'latest supported Antigravity 99.0.0'):

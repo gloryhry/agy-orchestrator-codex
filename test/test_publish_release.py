@@ -32,6 +32,7 @@ class FakeGitHub:
         return self.state
 
     def create_draft(self, tag, notes, prerelease):
+        self.notes = Path(notes).read_text(encoding="utf-8")
         self.actions.append("create")
         self.state = {"draft": True, "prerelease": prerelease, "assets": []}
 
@@ -303,6 +304,8 @@ class ReleasePublicationTest(unittest.TestCase):
     def test_independent_platforms_publish_incrementally_to_the_same_release(self):
         github = FakeGitHub()
         publish(self.directory, VERSION, TAG, COMMIT, github, platform="linux", draft_wait_seconds=0)
+        version = load_manifest()['addons']['powertools_version']
+        self.assertIn(f'Agy Powertools {version}', github.notes)
         self.assertFalse(github.state["draft"])
         self.assertTrue(github.state["prerelease"])
         self.assertEqual(len(github.state["assets"]), 4)

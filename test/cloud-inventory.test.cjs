@@ -35,7 +35,7 @@ test('keeps generation structure, enums and tool names but not text', () => {
   assert.deepEqual(request.tools.items.fields.functionDeclarations.items.fields.name.values.string, ['run_command']);
   const call = request.contents.items.fields.parts.items.fields.functionCall.fields;
   assert.deepEqual(call.name.values.string, ['read_file']);
-  assert.equal(call.args.fields.Path, 'string');
+  assert.equal(call.args, 'object');
   assert.deepEqual(request.toolConfig.fields.functionCallingConfig.fields.mode.values.string, ['AUTO']);
   assert.equal(row.requestShape.fields.model, 'string');
   assert.deepEqual(row.modelNamesInBody, { 'gemini-4-neon-medium': 1 });
@@ -191,10 +191,22 @@ test('persists a subscription transport failure followed by a successful retry',
   const [call] = row.recentCalls;
   assert.deepEqual(row.statuses, { 200: 1 });
   assert.deepEqual([call.generations, call.postAttempts, call.usageReports, call.promptTokens], [1, 2, 1, 100]);
+  assert.equal(call.contentsCount, 1);
+  assert.equal(call.matchedPrefixCount, undefined);
+  assert.equal(call.stabilityResetReason, undefined);
   assert.deepEqual(call.transportFailures, [{ attempt: 1, ...failure }]);
   assert.ok(Number.isInteger(call.durationMs) && call.durationMs >= 0);
   assert.deepEqual(JSON.parse(log.trim().split('\n').at(-1)), { path: row.path, ...call });
   assert.doesNotMatch(summary + log, /private-/);
+
+  const diagInventory = new Inventory();
+  diagInventory.externalCall(url, {
+    model, shape: { system: 's1', tools: 't1', systemSections: [], toolList: [] },
+    contentsCount: 12, matchedPrefixCount: 9, stabilityResetReason: 'checkpoint_partial',
+  });
+  const [diagCall] = diagInventory.snapshot()[0].recentCalls;
+  assert.deepEqual([diagCall.contentsCount, diagCall.matchedPrefixCount, diagCall.stabilityResetReason],
+    [12, 9, 'checkpoint_partial']);
 });
 
 test('experiment responses keep Orchestrator and routing diagnostics without extra fields', () => {
@@ -310,4 +322,22 @@ test('excludes invalid or inconsistent cache counts from aggregate hitRate', () 
   });
   assert.equal(mixedEntry.cacheDiagnostics.invalidUsageCalls, 2);
   assert.equal(mixedEntry.cacheDiagnostics.cachePositiveCalls, 1);
+});
+
+test('keeps tool names but stops sampling before user-defined keys on either side', () => {
+  const inventory = new Inventory();
+  const url = '/v1internal:streamGenerateContent';
+  const map = { 'private@example.test': { '/private/path': 'private value' } };
+  const content = { role: 'model', parts: [{ functionCall: { name: 'update_files', args: map } }] };
+  inventory.sampleRequest('POST', url, { request: {
+    contents: [content],
+    tools: [{ functionDeclarations: [{ name: 'update_files', parametersJsonSchema: { properties: map } }] }],
+    generationConfig: { responseSchema: { properties: map } },
+  } });
+  inventory.sampleResponse('POST', url, Buffer.from(JSON.stringify({ response: { candidates: [{ content }] } })), json);
+  const [row] = inventory.snapshot();
+  for (const shape of [row.requestShape, row.responseShape]) {
+    assert.match(JSON.stringify(shape), /update_files/);
+    assert.doesNotMatch(JSON.stringify(shape), /private/);
+  }
 });

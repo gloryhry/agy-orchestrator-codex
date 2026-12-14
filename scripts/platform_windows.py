@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Windows x64 AGY Lab directory from verified local inputs."""
+"""Build the Windows AGY Lab directory from verified local inputs."""
 
 import argparse
 import json
@@ -13,16 +13,19 @@ from pathlib import Path
 
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
-    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256, WSL_HELPER_FILES, assert_ui_exclusive, bundle_powertools,
-    patch_preload_powertools, write_build_info,
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, bundle_context_speed, extract_zip_safely,
-    find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive,
+    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256,
+    ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES,
+    assert_ui_exclusive, bundle_chinese, bundle_context_speed, bundle_powertools, extract_zip_safely,
+    find_asar, install_lab, patch_preload_powertools, run, sha256_file, tree_sha256,
+    verified_electron_archive, write_build_info,
 )
+from bundle_binary import elf_arch
 from bundle_context import patch_context_cap
-from bundle_linux_server import bundle_linux_server
-from bundle_login import patch_login, strip_pe_signature
+from bundle_linux_server import bundle_linux_servers
+from bundle_login import patch_login, pe_arch, strip_pe_signature
 from bundle_source_check import source_asar_hash_hint, source_component_hash_hint
-from renderer_patch import patch_renderer
+from renderer_patch import patch_desktop_renderer
 
 
 LOCAL_APP_DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
@@ -58,6 +61,21 @@ WINDOWS_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2390_ASAR_SHA256,
         "bin/language_server.exe": "967e455eb334c50c37c213663dd805c78ddbf530f46c47c3ab16931541927f7c",
     },
+    "2.40.0": {
+        "app.asar": ANTIGRAVITY_2400_ASAR_SHA256,
+        "bin/language_server.exe": "9120f81fc34ad378eabe75d378384c25397c9d8c1a58cc0de1538afad9e49489",
+        "bin/agy-desktop-helper.exe": "125fd887bcfa15de22b4c909b4c64f2b05f912f593b2e7e98b41354b94c07a4e",
+    },
+}
+WINDOWS_ARM64_INPUT_SHA256 = {
+    "2.39.0": {
+        "app.asar": ANTIGRAVITY_2390_ASAR_SHA256,
+        "bin/language_server.exe": "c1f5199b0c2c0260ad9ea231be51f20d6f050344c60c07a6331ba892abb251b3",
+    },
+    "2.40.0": {
+        "app.asar": ANTIGRAVITY_2400_ASAR_SHA256,
+        "bin/language_server.exe": "e085df637f406fe0c30182abda092be5bd073d4b3ccaf766f8882d449cdd1935",
+    },
 }
 WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.35.1": ANTIGRAVITY_UNPACKED_TREE_SHA256,
@@ -66,6 +84,7 @@ WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.37.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.38.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.39.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.40.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -112,17 +131,21 @@ def validate_installer(installer, version):
         raise RuntimeError(f"Installer version {product_version!r} does not match installed Antigravity {version!r}")
 
 
+def detect_source_arch(source):
+    server = source / "resources" / "bin" / "language_server.exe"
+    return pe_arch(server) if server.is_file() else "x64"
+
+
 def identify_source_version(source):
+    arch = detect_source_arch(source)
+    inputs = WINDOWS_INPUT_SHA256 if arch == "x64" else WINDOWS_ARM64_INPUT_SHA256
     archive = source / "resources" / "app.asar"
     archive_digest = sha256_file(archive)
-    versions = [
-        version for version, hashes in WINDOWS_INPUT_SHA256.items()
-        if hashes["app.asar"] == archive_digest
-    ]
+    versions = [version for version, hashes in inputs.items() if hashes["app.asar"] == archive_digest]
     if len(versions) != 1:
         raise RuntimeError(
-            "resources\\app.asar does not match a supported official Windows x64 SHA-256\n"
-            + source_asar_hash_hint(archive, WINDOWS_INPUT_SHA256, archive_digest)
+            f"resources\\app.asar does not match a supported official Windows {arch} SHA-256\n"
+            + source_asar_hash_hint(archive, inputs, archive_digest)
         )
     return versions[0]
 
@@ -130,7 +153,9 @@ def identify_source_version(source):
 def identify_verified_source(source):
     resources = source / "resources"
     version = identify_source_version(source)
-    expected = WINDOWS_INPUT_SHA256[version]
+    arch = detect_source_arch(source)
+    inputs = WINDOWS_INPUT_SHA256 if arch == "x64" else WINDOWS_ARM64_INPUT_SHA256
+    expected = inputs[version]
     for relative, expected_hash in expected.items():
         if relative == "app.asar":
             continue
@@ -188,15 +213,17 @@ def read_app_version(app_root):
     return package.get("version")
 
 
-def build(source, archive, checksums, output, installer=None, zh_project=None, wsl_server=None,
-          context_speed_project=None, edition='basic', *, ssh=True, powertools_project=None, wsl_helpers=True):
+def build(
+    source, archive, checksums, output, installer=None, zh_project=None, linux_server=None,
+    context_speed_project=None, edition="basic", *, ssh=True, powertools_project=None,
+    wsl_helpers=True, linux_server_arm64=None, wsl_server=None,
+):
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     if edition not in ('basic', 'enhanced'):
         raise ValueError('edition must be basic or enhanced')
     if edition == 'enhanced' and (context_speed_project is None or (zh_project is None and powertools_project is None)):
         raise ValueError('enhanced Windows builds require context-speed and either Chinese UI or Powertools sources')
     source = source.resolve(strict=True)
-    archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
     if installer is not None:
@@ -206,9 +233,20 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
     if zh_project is not None:
         zh_project = zh_project.resolve(strict=True)
     if wsl_server is not None:
-        wsl_server = wsl_server.resolve(strict=True)
+        if linux_server is not None:
+            raise ValueError("Specify only one of linux_server and its wsl_server alias")
+        linux_server = wsl_server
     if powertools_project is not None:
         powertools_project = powertools_project.resolve(strict=True)
+    servers = {}
+    for source_server in (linux_server, linux_server_arm64):
+        if source_server is None:
+            continue
+        source_server = Path(source_server).resolve(strict=True)
+        server_arch = elf_arch(source_server)
+        if server_arch in servers:
+            raise ValueError(f"duplicate Linux server architecture: {server_arch}")
+        servers[server_arch] = source_server
     dist = (PROJECT_ROOT / "dist").resolve()
     if not output.is_relative_to(dist):
         raise RuntimeError("The preview directory must be built inside the project's dist directory")
@@ -220,6 +258,10 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
     original_server = original_resources / "bin" / "language_server.exe"
     if not original_server.is_file():
         raise RuntimeError("The source is missing resources\\bin\\language_server.exe")
+    arch = detect_source_arch(source)
+    if archive is None:
+        archive = PROJECT_ROOT / "build" / "source" / f"electron-v{EXPECTED_ELECTRON_VERSION}-win32-{arch}.zip"
+    archive = archive.resolve(strict=True)
 
     verified_electron_archive(archive, checksums)
     asar = find_asar()
@@ -247,6 +289,9 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
         electron_exe = staged / "electron.exe"
         if not electron_exe.is_file():
             raise RuntimeError("Electron archive does not contain electron.exe")
+        host_arch = pe_arch(electron_exe)
+        if host_arch != arch:
+            raise RuntimeError(f"Electron architecture {host_arch} does not match Antigravity architecture {arch}")
         electron_exe.rename(staged / f"{DISPLAY_NAME}.exe")
 
         resources = staged / "resources"
@@ -256,23 +301,30 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
             default_app.unlink()
         (resources / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
+        inputs = WINDOWS_INPUT_SHA256 if arch == "x64" else WINDOWS_ARM64_INPUT_SHA256
+        helper = "bin/agy-desktop-helper.exe"
+        if helper in inputs[version]:
+            shutil.copy2(original_resources / helper, resources / helper)
 
-        wsl_nat = wsl_helpers and wsl_server is not None
+        # A portable x64 build can run under emulation on Windows ARM64. The
+        # runtime selects the server that matches the chosen WSL distro.
+        wsl_nat = wsl_helpers and bool(servers)
         install_lab(app_root, PROJECT_ROOT / "lab", chinese=zh_project is not None,
-                    context_speed=context_speed_project is not None, ssh=ssh,
-                    wsl_nat=wsl_nat)
-        if wsl_server is not None:
-            bundle_linux_server(wsl_server, version, resources, app_root,
-                                powertools_scope_bridge=powertools_project is not None)
+                    context_speed=context_speed_project is not None, ssh=ssh, wsl_nat=wsl_nat)
+        if servers:
+            bundle_linux_servers(servers, version, resources, app_root,
+                                 powertools_scope_bridge=powertools_project is not None)
         package_file = app_root / "package.json"
         package = json.loads(package_file.read_text(encoding="utf-8"))
         package["productName"] = "AGY Lab"
         package_file.write_text(json.dumps(package, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         server = resources / "bin" / "language_server.exe"
-        patch_login(server, platform="windows", arch="x64", version=version)
-        patch_context_cap(server, platform="windows", arch="x64", version=version)
-        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
+        patch_login(server, platform="windows", arch=arch, version=version)
+        patch_context_cap(server, platform="windows", arch=arch, version=version)
+        renderer_source = patch_desktop_renderer(
+            server, "win32", arch, version, powertools_scope_bridge=powertools_project is not None,
+        )
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         if context_speed_project is not None:
@@ -285,7 +337,7 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
             app_root,
             antigravity_version=version,
             platform_name="win32",
-            arch="x64",
+            arch=arch,
             electron_version=EXPECTED_ELECTRON_VERSION,
             zh=zh_project is not None,
             powertools=powertools_project is not None,
@@ -303,7 +355,7 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, w
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
-    parser.add_argument("--electron-archive", type=Path, default=DEFAULT_ARCHIVE)
+    parser.add_argument("--electron-archive", type=Path)
     parser.add_argument("--electron-checksums", type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument(
@@ -319,6 +371,8 @@ def main():
         "--linux-server", "--wsl-server", dest="linux_server", type=Path,
         help="official Linux x64 language server of the same version; enables WSL workspaces and SSH hosts",
     )
+    parser.add_argument("--linux-server-arm64", type=Path,
+                        help="official Linux ARM64 language server of the same version")
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
     parser.add_argument("--no-wsl-helpers", dest="wsl_helpers", action="store_false",
                         help="do not include WSL integration helpers when bundling a server for SSH")
@@ -330,10 +384,9 @@ def main():
         arguments.output,
         arguments.installer,
         arguments.zh,
-        arguments.linux_server,
-        arguments.context_speed,
-        arguments.edition,
-        ssh=arguments.ssh, powertools_project=arguments.powertools, wsl_helpers=arguments.wsl_helpers,
+        linux_server=arguments.linux_server, ssh=arguments.ssh, powertools_project=arguments.powertools,
+        context_speed_project=arguments.context_speed, edition=arguments.edition,
+        wsl_helpers=arguments.wsl_helpers, linux_server_arm64=arguments.linux_server_arm64,
     )
 
 

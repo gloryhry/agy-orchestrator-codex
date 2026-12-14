@@ -1,4 +1,5 @@
 function agyLabParsePick(value) {
+    if (value === -1) return {isDefault: false, planner: -1, executor: -1};
     if (value === 'default') return {isDefault: true, planner: 0, executor: 0};
     if (typeof value === 'number') {
         return {isDefault: false, planner: Number.isInteger(value) && value > 0 ? value : 0, executor: 0};
@@ -38,6 +39,40 @@ function agyLabFormatOption(options, value, fallback, format, index, hideEffort)
     if (value < 0) return 'Unavailable';
     const option = options.find(item => item.value === value) ?? fallback;
     return option ? format(option, index, hideEffort) : '';
+}
+
+function agyLabIsExecutorCompanion(option) {
+    return option.modelId?.startsWith('agy-ext--exec-');
+}
+
+// Map only a real handoff. The native resolver first collapses identical model choices.
+function agyLabExecutionPair(pair, catalog) {
+    const value = pair?.executionModel;
+    if (!value) return pair;
+    const regular = catalog.find(item => item?.value === value);
+    if (!regular?.modelId?.startsWith('agy-ext-') || agyLabIsExecutorCompanion(regular)) return pair;
+    const execId = 'agy-ext--exec-' + regular.modelId.slice('agy-ext-'.length);
+    const find = id => catalog.find(item => !item?.disabled && item?.modelId === id && item?.value);
+    let exec = find(execId);
+    // AGY carries the mapping on the hidden entry, local to this catalogue.
+    const prefix = 'agy-lab:planner:';
+    if (exec?.tagDescription?.startsWith(prefix)) {
+        const planner = catalog.find(item => item?.value === pair.planModel);
+        if (!planner?.modelId) return null;
+        try {
+            const limits = JSON.parse(exec.tagDescription.slice(prefix.length));
+            if (Object.hasOwn(limits, planner.modelId)) {
+                const tokens = limits[planner.modelId];
+                if (!Number.isSafeInteger(tokens) || tokens <= 0) return null;
+                exec = find(execId + '--ctx' + tokens);
+            }
+        } catch (error) {
+            console.error('[AGY Lab] Invalid executor context mapping', error);
+            return null;
+        }
+    }
+    // A missing companion must not silently ignore the execution model's configured limit.
+    return exec ? {...pair, executionModel: exec.value} : null;
 }
 
 function agyLabRenderRoleMenu(props) {
@@ -98,7 +133,6 @@ function agyLabRenderRoleMenu(props) {
 async function agyLabRestorePicks(store, pick, storage) {
     const legacyKey = 'agy-lab.orchestratorPicks';
     const prefix = 'agy-lab.orchestratorPick.';
-    const limit = 500;
     const picks = () => store.getState().modelSelection.orchestratorByConversation;
     const report = error => console.error('[AGY Lab] Could not save Orchestrator selections', error);
     const pending = new Map();
@@ -120,14 +154,33 @@ async function agyLabRestorePicks(store, pick, storage) {
         }
     }
 
+    // Keep the unavailable marker local to the affected conversation. The user
+    // can replace it by choosing either role or the explicit server default.
+    function storedModel(model) {
+        const parsed = agyLabParsePick(model);
+        if (model === 0 || parsed.isDefault || parsed.planner > 0 || parsed.executor > 0) return model;
+        console.error('[AGY Lab] Invalid Orchestrator selection, please reselect the model');
+        return -1;
+    }
+
+    function decode(raw) {
+        try {
+            return JSON.parse(raw);
+        } catch {
+            console.error('[AGY Lab] Unreadable Orchestrator selection');
+            return undefined;
+        }
+    }
+
     function receive(changes, sync) {
         for (const [key, raw] of Object.entries(changes)) {
             if (!key.startsWith(prefix) || key === prefix) continue;
             const id = key.slice(prefix.length);
-            const record = raw === null ? legacy.get(id) : JSON.parse(raw);
-            saved.delete(id);
-            if (record?.[0] != null) saved.set(id, record);
-            if (sync && !pending.has(id)) restore(id, saved.get(id)?.[0]);
+            const record = raw === null ? null : decode(raw);
+            if (raw === null && legacy.has(id)) saved.set(id, legacy.get(id));
+            else if (record === null) saved.delete(id);
+            else saved.set(id, storedModel(Array.isArray(record) ? record[0] : undefined));
+            if (sync && !pending.has(id)) restore(id, saved.get(id));
         }
     }
 
@@ -140,12 +193,18 @@ async function agyLabRestorePicks(store, pick, storage) {
     });
     try {
         const items = await storage.getItems();
-        legacy = new Map(JSON.parse(items[legacyKey] ?? '[]')
-            .filter(([id]) => id).map(([id, model]) => [id, [model, 0]]));
+        legacy = new Map();
+        const rows = decode(items[legacyKey] ?? '[]');
+        if (Array.isArray(rows)) {
+            for (const row of rows) {
+                if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[0]) continue;
+                legacy.set(row[0], storedModel(row[1]));
+            }
+        }
         for (const entry of legacy) saved.set(...entry);
         receive({...items, ...earlyChanges}, false);
         earlyChanges = undefined;
-        for (const [id, [model]] of saved) {
+        for (const [id, model] of saved) {
             if (!(id in picks())) restore(id, model);
         }
         previous = picks();
@@ -162,13 +221,7 @@ async function agyLabRestorePicks(store, pick, storage) {
             for (const [id, update] of updates) {
                 if (pending.get(id) !== update) continue;
                 pending.delete(id);
-                restore(id, saved.get(id)?.[0]);
-            }
-            if (saved.size <= limit) return;
-            const oldest = [...saved].filter(([id]) => !pending.has(id))
-                .sort((left, right) => left[1][1] - right[1][1]).slice(0, saved.size - limit);
-            if (oldest.length) {
-                await storage.updateItems(Object.fromEntries(oldest.map(([id]) => [prefix + id, deleteValue(id)])));
+                restore(id, saved.get(id));
             }
         } catch (error) {
             for (const [id, update] of updates) {

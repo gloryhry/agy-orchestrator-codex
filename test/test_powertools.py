@@ -25,10 +25,10 @@ import update_build  # noqa: E402
 POWERTOOLS_FIXTURE_VERSION = "2.20.0"
 
 
-def make_powertools_fixture(root: Path):
+def make_powertools_fixture(root: Path, *, version=POWERTOOLS_FIXTURE_VERSION):
     (root / "lib").mkdir(parents=True, exist_ok=True)
     (root / "docs").mkdir(parents=True, exist_ok=True)
-    package = {"name": "agy-powertools", "version": POWERTOOLS_FIXTURE_VERSION}
+    package = {"name": "agy-powertools", "version": version}
     (root / "package.json").write_text(json.dumps(package), encoding="utf-8")
     (root / "LICENSE").write_text("MIT License\n", encoding="utf-8")
     for rel in bundled_resources.POWERTOOLS_REQUIRED - {"package.json", "LICENSE"}:
@@ -45,13 +45,15 @@ def fixture_powertools_payload(project):
             for item in project.rglob("*") if item.is_file()}
 
 
-def fixture_release_pin(project):
-    payload = fixture_powertools_payload(project)
-    names = b"".join(f"{name}\0".encode() for name in sorted(payload))
-    files = b"".join(f"{name}\0".encode() + hashlib.sha256(payload[name]).digest() for name in sorted(payload))
-    return patch.dict(bundled_resources.POWERTOOLS_RELEASE_SHA256, {
-        POWERTOOLS_FIXTURE_VERSION: (hashlib.sha256(names).hexdigest(), hashlib.sha256(files).hexdigest()),
-    }, clear=True)
+def fixture_release_pin(*projects):
+    pins = {}
+    for project in projects:
+        payload = fixture_powertools_payload(project)
+        version = json.loads(payload["package.json"])["version"]
+        names = b"".join(f"{name}\0".encode() for name in sorted(payload))
+        files = b"".join(f"{name}\0".encode() + hashlib.sha256(payload[name]).digest() for name in sorted(payload))
+        pins[version] = (hashlib.sha256(names).hexdigest(), hashlib.sha256(files).hexdigest())
+    return patch.dict(bundled_resources.POWERTOOLS_RELEASE_SHA256, pins, clear=True)
 
 
 def write_release_zip(path, version="0.10.0-test.1", *, powertools=None, installed_version=POWERTOOLS_FIXTURE_VERSION):
@@ -292,6 +294,21 @@ class PowertoolsIntegrationTest(unittest.TestCase):
             write_release_zip(zip_path, powertools=pt)
             with self.assertRaisesRegex(RuntimeError, "SHA-256"):
                 release_manifest.build_manifest([zip_path], lab_version="0.10.0-test.1")
+
+    def test_release_rejects_mixed_powertools_versions(self):
+        old = make_powertools_fixture(self.root / "old")
+        new_version = "2.20.3"
+        new = make_powertools_fixture(self.root / "new", version=new_version)
+        full = self.root / "Antigravity-Lab-Installer.zip"
+        lite = self.root / "Antigravity-Lab-Installer-Lite.zip"
+        write_release_zip(full, powertools=old)
+        write_release_zip(lite, powertools=new, installed_version=new_version)
+        with fixture_release_pin(old, new):
+            for package, version in ((full, POWERTOOLS_FIXTURE_VERSION), (lite, new_version)):
+                manifest = release_manifest.build_manifest([package], lab_version="0.10.0-test.1")
+                self.assertEqual(manifest["powertoolsVersion"], version)
+            with self.assertRaisesRegex(RuntimeError, "使用相同的 Powertools 资源版本"):
+                release_manifest.build_manifest([full, lite], lab_version="0.10.0-test.1")
 
     def test_release_rejects_wrong_tag_or_zip_versions(self):
         lite = self.root / "Antigravity-Lab-Installer-Lite.zip"

@@ -5,7 +5,7 @@ import plistlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from bundle_login import PE64Image
+from bundle_login import PE64Image, PE_MACHINE_ARM64
 
 
 # utils.GetCheckpointConfig, Google-provider branch:
@@ -19,6 +19,7 @@ MACOS_CAP_OFFSETS = {
     "2.37.0": 0x157C714,
     "2.38.0": 0x15B3544,
     "2.39.0": 0x1517F04,
+    "2.40.0": 0x157FA04,
 }
 MACOS_CAP_CODE = bytes.fromhex("04009dd26400a0f27f00046b04009dd26400a0f26330849a")
 ARM64_NOP = bytes.fromhex("1f2003d5")
@@ -27,6 +28,7 @@ ARM64_NOP = bytes.fromhex("1f2003d5")
 # plus padding is therefore the equal-length removal of the x64 selection step.
 X64_CAP_REPLACEMENT = bytes.fromhex("8bf290")
 WINDOWS_TARGET_FUNCTION = "google3/third_party/jetski/cortex/utils/utils.GetCheckpointConfig"
+WINDOWS_ARM64_CAP_RVAS = {"2.39.0": 0x177A504, "2.40.0": 0x17EFD74}
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,12 @@ WINDOWS_X64_CAP_PATCHES = {
         cap_rva=0x19529AD,
         original_hex=WINDOWS_CAP_ORIGINAL,
     ),
+    "2.40.0": X64ContextCapPatch(
+        sequence_rva=0x19F02DE,
+        sequence_hex=WINDOWS_CAP_SEQUENCE,
+        cap_rva=0x19F02ED,
+        original_hex=WINDOWS_CAP_ORIGINAL,
+    ),
 }
 
 
@@ -108,6 +116,12 @@ def patch_macos_cap(stream, cap_offset):
         raise ValueError(f"unsupported checkpoint cap code at {cap_offset:#x}")
     stream.seek(cap_offset + 20)
     stream.write(ARM64_NOP)
+
+
+def patch_arm64_cap(image, cap_rva, function_name=WINDOWS_TARGET_FUNCTION):
+    if image.read_rva(cap_rva, len(MACOS_CAP_CODE)) != MACOS_CAP_CODE:
+        raise ValueError(f"unsupported checkpoint cap code at {cap_rva:#x} in {function_name}")
+    image.write_rva(cap_rva + 20, ARM64_NOP)
 
 
 def patch_x64_cap(image, patch, function_name):
@@ -134,6 +148,13 @@ def _patch_windows_x64(binary, version, patch=None):
         patch_x64_cap(PE64Image(stream), patch, WINDOWS_TARGET_FUNCTION)
 
 
+def _patch_windows_arm64(binary, version):
+    if version not in WINDOWS_ARM64_CAP_RVAS:
+        raise ValueError(f"unsupported language server version for Windows ARM64 context cap patch: {version!r}")
+    with binary.open("r+b") as stream:
+        patch_arm64_cap(PE64Image(stream, expected_machine=PE_MACHINE_ARM64), WINDOWS_ARM64_CAP_RVAS[version])
+
+
 def patch_context_cap(binary_path, platform=None, arch=None, version=None):
     """Patch a dist/ copy of the language server, refusing unknown versions and layouts."""
     binary = Path(binary_path).resolve()
@@ -151,6 +172,9 @@ def patch_context_cap(binary_path, platform=None, arch=None, version=None):
     if (platform, arch) == ("macos", "arm64"):
         _patch_macos(binary)
         return
-    if (platform, arch) != ("windows", "x64"):
+    if (platform, arch) == ("windows", "x64"):
+        _patch_windows_x64(binary, version)
+    elif (platform, arch) == ("windows", "arm64"):
+        _patch_windows_arm64(binary, version)
+    else:
         raise ValueError(f"unsupported context cap target: {(platform, arch)!r}")
-    _patch_windows_x64(binary, version)

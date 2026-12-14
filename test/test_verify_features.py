@@ -37,14 +37,14 @@ class InstalledPayloadTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         identity = {'edition': edition}
         if edition == 'enhanced':
-            identity['powertools_version'] = '2.20.0'
+            identity['powertools_version'] = '2.20.5'
         (app / '.agy-lab-release.json').write_text(json.dumps(identity))
         files = {'dist/lab/' + name: (root / 'lab' / name).read_bytes() for name in CORE_MODULES}
         if edition == 'enhanced':
             files['dist/lab/main.cjs'] += b"\nrequire('./context-speed.cjs').install();\n"
             files['dist/preload.js'] = b'// AGY Lab Powertools IPC bridge (no CDP port).'
-            files['dist/lab/powertools/package.json'] = b'{"version":"2.20.0"}'
-            files['dist/lab/powertools/declared-names.json'] = b'{"powertoolsVersion":"2.20.0","names":["Hub"]}'
+            files['dist/lab/powertools/package.json'] = b'{"version":"2.20.5"}'
+            files['dist/lab/powertools/declared-names.json'] = b'{"powertoolsVersion":"2.20.5","names":["Hub"]}'
             for name in ('powertools/LICENSE', 'powertools/lib/native-host.mjs',
                          'powertools/lib/session-parser.mjs', 'powertools/lib/native-cache.mjs', 'context-speed.cjs',
                          'context-speed-payload/plugin.json', 'context-speed-payload/sidecars/monitor/main.mjs',

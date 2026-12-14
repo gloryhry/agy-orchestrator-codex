@@ -6,6 +6,7 @@ const { RESPONSE_SERVICE_TIERS } = require('./subscription-speed.cjs');
 const { responseFrames, responseChunk, responseMetadataTracker } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
 const { responseOutputDiagnostics } = require('./responses-diagnostics.cjs');
+const { recoverTerminalFrame: canRecoverTerminal, subscriptionToolRecovery } = require('./responses-recovery.cjs');
 
 const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
 const MESSAGE_TEXT_FIELDS = new Map([['output_text', 'text'], ['refusal', 'refusal']]);
@@ -262,7 +263,12 @@ async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank) 
 }
 
 async function readResponses(response, onChunk, options) {
-  const { openai, formatError, apiKey, signal, fallbackModel } = options;
+  const { openai, formatError, apiKey, signal, fallbackModel, subscription } = options;
+  const tools = subscription ? subscriptionToolRecovery(options.callableTools) : undefined;
+  const frameOptions = {
+    signal,
+    recoverTerminalFrame: subscription ? (frame, error) => canRecoverTerminal(frame, error, options.callableTools) : undefined,
+  };
   const streamed = new Set();
   const streamedBlank = new Map();
   const done = new Map();
@@ -278,7 +284,7 @@ async function readResponses(response, onChunk, options) {
   let completedOutput;
   let hasText = false;
   try {
-    for await (const frame of responseFrames(response)) {
+    for await (const frame of responseFrames(response, frameOptions)) {
       format = frame.format;
       if (format === 'SSE' && frame.data === '[DONE]') {
         end = '[DONE]';
@@ -305,9 +311,15 @@ async function readResponses(response, onChunk, options) {
           throw new Error('The model provider returned a response without a valid output list');
         }
         // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
-        completedOutput = snapshot.output;
-        return await emitCompleted(snapshot, emit, options, { streamed, streamedBlank, done, hasText, usage });
+        const recovered = type === 'response.completed' && tools?.recover(snapshot, event);
+        const terminal = recovered ? { ...snapshot, output: recovered } : snapshot;
+        completedOutput = terminal.output;
+        const outcome = await emitCompleted(terminal, emit, options, { streamed, streamedBlank, done, hasText, usage });
+        if (recovered) outcome.recoveredToolCalls = recovered.filter(item => item.type === 'function_call').length;
+        if (frame.recoveredTerminal) outcome.recoveredTerminal = true;
+        return outcome;
       }
+      tools?.observe(type, event);
       outputDiagnostics.observe(type, event);
       emitPhase(type, event, options.onPhase);
       if (!hasText && MESSAGE_DONE_EVENTS.has(type)) recordDoneText(type, event, done);

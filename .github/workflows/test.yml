@@ -44,3 +44,58 @@ jobs:
           node-version: '22'
       - run: python -m unittest test_install_cli.WindowsEntryTest
         working-directory: test
+
+  arm64:
+    name: ARM64 on ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: Linux
+            runner: ubuntu-24.04-arm
+            python: python3
+          - os: Windows
+            runner: windows-11-arm
+            python: python
+          - os: macOS
+            runner: macos-15
+            python: python3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          architecture: arm64
+      - name: Verify native Node.js
+        run: node -e "require('node:assert/strict').equal(process.arch, 'arm64')"
+      - name: Verify native Python
+        run: >-
+          ${{ matrix.python }} -c "import platform, sys, sysconfig;
+          target = sysconfig.get_platform() if sys.platform == 'win32' else platform.machine().lower();
+          assert target in ('arm64', 'aarch64', 'win-arm64'), target"
+      - name: Test temporary files and remote server selection
+        run: >-
+          node --test test/generation-body.test.cjs test/cloud-proxy.test.cjs
+          test/ssh.test.cjs test/wsl.test.cjs
+      - name: Test architecture-aware desktop updates
+        run: >-
+          node --test --test-name-pattern="ARM64|architecture|companion"
+          test/updater.test.cjs
+      - name: Test installation and binary patching
+        working-directory: test
+        env:
+          # Match the installer and updater when Windows redirects progress output.
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8
+        run: >-
+          ${{ matrix.python }} -m unittest
+          test_bundle_arm64 test_cli_arm64 test_installer test_installer_dependencies test_installer_node
+          test_platform_linux.LinuxSourceTest test_platform_windows.WindowsSourceTest
+          test_updater.ReleaseManifestAndUpdateBuildTest test_install_cli.CliInstallTest
+      - name: Test Windows CLI entry point
+        if: runner.os == 'Windows'
+        working-directory: test
+        run: python -m unittest test_install_cli.WindowsEntryTest

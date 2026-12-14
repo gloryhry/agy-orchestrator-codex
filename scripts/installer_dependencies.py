@@ -7,7 +7,9 @@ import tempfile
 from pathlib import Path
 
 from bundle_base import DEFAULT_CHECKSUMS, PROJECT_ROOT, find_asar, sha256_file, verified_electron_archive
-from bundle_linux_server import BUNDLED_SERVER_NAME, LINUX_X64_SERVER_SHA256
+from bundle_binary import elf_arch
+from bundle_linux_server import BUNDLED_SERVER_NAMES, LINUX_ARM64_SERVER_SHA256, LINUX_X64_SERVER_SHA256
+from bundle_login import pe_arch
 from installer_node import download, npm_command, npm_path, prepare_node_environment
 
 
@@ -24,13 +26,13 @@ def archive_for_source(source):
 
         return f"electron-v44.9.1-darwin-{macho_arch(server)}.zip"
     if (source / "Antigravity.exe").is_file():
-        from platform_windows import DEFAULT_ARCHIVE
-
-        return DEFAULT_ARCHIVE.name
+        server = source / "resources" / "bin" / "language_server.exe"
+        arch = pe_arch(server) if server.is_file() else "x64"
+        return f"electron-v44.9.1-win32-{arch}.zip"
     if (source / "antigravity").is_file():
-        from platform_linux import DEFAULT_ARCHIVE
-
-        return DEFAULT_ARCHIVE.name
+        server = source / "resources" / "bin" / "language_server"
+        arch = elf_arch(server) if server.is_file() else "x64"
+        return f"electron-v44.9.1-linux-{arch}.zip"
     raise RuntimeError("找不到 Antigravity 安装目录，请选择已安装或已解压的官方应用。")
 
 
@@ -49,11 +51,19 @@ def cached_asar_path(cache_dir):
     return Path(cache_dir) / "asar" / lock_hash / "node_modules" / "@electron" / "asar" / "bin" / "asar.mjs"
 
 
-def cached_linux_server(version, cache_dir):
-    expected = LINUX_X64_SERVER_SHA256.get(version)
+def _linux_hashes(arch):
+    if arch == "x64":
+        return LINUX_X64_SERVER_SHA256
+    if arch == "arm64":
+        return LINUX_ARM64_SERVER_SHA256
+    raise ValueError(f"unsupported Linux server architecture: {arch!r}")
+
+
+def cached_linux_server(version, cache_dir, arch="x64"):
+    expected = _linux_hashes(arch).get(version)
     if not expected:
         return None
-    candidate = Path(cache_dir) / "linux-server" / version / BUNDLED_SERVER_NAME
+    candidate = Path(cache_dir) / "linux-server" / version / BUNDLED_SERVER_NAMES[arch]
     if not candidate.is_file():
         return None
     if sha256_file(candidate) == expected:
@@ -65,18 +75,30 @@ def cached_linux_server(version, cache_dir):
     return None
 
 
-def cache_linux_server(server_path, version, cache_dir):
-    expected = LINUX_X64_SERVER_SHA256.get(version)
+def cache_linux_server(server_path, version, cache_dir, arch=None):
     source = Path(server_path)
-    if not expected or not source.is_file() or sha256_file(source) != expected:
+    if not source.is_file():
+        return None
+    actual = sha256_file(source)
+    if arch is None:
+        try:
+            arch = elf_arch(source)
+        except ValueError:
+            matches = [candidate for candidate in ("x64", "arm64")
+                       if _linux_hashes(candidate).get(version) == actual]
+            if len(matches) != 1:
+                return None
+            arch = matches[0]
+    expected = _linux_hashes(arch).get(version)
+    if not expected or actual != expected:
         return None
     target_dir = Path(cache_dir) / "linux-server" / version
     target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / BUNDLED_SERVER_NAME
+    target = target_dir / BUNDLED_SERVER_NAMES[arch]
     if target.is_file() and sha256_file(target) == expected:
         return target
     with tempfile.TemporaryDirectory(prefix=".linux-server-", dir=target_dir) as temporary:
-        staged = Path(temporary) / BUNDLED_SERVER_NAME
+        staged = Path(temporary) / BUNDLED_SERVER_NAMES[arch]
         shutil.copy2(source, staged)
         if sha256_file(staged) != expected:
             return None

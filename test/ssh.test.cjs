@@ -6,6 +6,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const Module = require('node:module');
 const ssh = require('../lab/ssh.cjs');
 
 // The repository's lab/ has no linux-server.json: like a build without --linux-server.
@@ -15,6 +16,43 @@ test('a build without the Linux server refuses the upload instead of fetching on
   assert.match(ssh.uploadSource(arm64.url).error, /arm64/);
   assert.match(ssh.uploadSource('https://edgedl.me.gvt1.com/server').error, /Unexpected server URL/);
   assert.equal(ssh.serverTag(), 'missing');
+  assert.equal(ssh.serverTag('arm64'), 'missing');
+});
+
+test('SSH selects the bundled server and tag for each remote architecture', async context => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ssh-servers-'));
+  const resources = path.join(root, 'resources');
+  fs.mkdirSync(path.join(resources, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(resources, 'bin', 'server-x64'), 'x64 server');
+  fs.writeFileSync(path.join(resources, 'bin', 'server-arm64'), 'arm64 server');
+  let metadata = { servers: {
+    x64: { file: 'server-x64', sha256: 'a'.repeat(64) },
+    arm64: { file: 'server-arm64', sha256: 'b'.repeat(64) },
+  } };
+  const originalLoad = Module._load;
+  const serverModule = require.resolve('../lab/linux-server.cjs');
+  Module._load = function(request, parent, ...args) {
+    if (parent?.filename === serverModule && request === './linux-server.json') return metadata;
+    if (parent?.filename === serverModule && request === 'electron') {
+      return { app: { getAppPath: () => path.join(resources, 'app.asar') } };
+    }
+    return originalLoad.call(this, request, parent, ...args);
+  };
+  context.after(() => {
+    Module._load = originalLoad;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const artifacts = ssh.artifacts('2.39.0');
+  for (const [arch, expected, tag] of [['x64', 'x64 server', 'a'.repeat(12)], ['arm64', 'arm64 server', 'b'.repeat(12)]]) {
+    const chunks = [];
+    for await (const chunk of ssh.uploadSource(artifacts[arch].url).stream()) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).toString(), expected);
+    assert.equal(ssh.serverTag(arch), tag);
+  }
+  metadata = { file: 'server-x64', sha256: 'c'.repeat(64) };
+  assert.equal(ssh.serverTag('x64'), 'c'.repeat(12));
+  assert.equal(ssh.serverTag('arm64'), 'missing');
+  assert.match(ssh.uploadSource(artifacts.arm64.url).error, /--linux-server-arm64/);
 });
 
 test('SHARE_SCRIPT links rules and Skills under set -u and never fails the bootstrap', { skip: process.platform === 'win32' }, () => {

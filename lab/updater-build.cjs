@@ -33,6 +33,9 @@ function validateBuildInfo(info, expected, subject, { allowMissingWsl = false } 
   if (!sameLabVersion(info?.labVersion, expected.labVersion) || info.antigravityVersion !== expected.antigravityVersion) {
     throw new Error(`${subject}的版本与已确认的更新目标不一致（预期 Lab v${expected.labVersion} / Antigravity ${expected.antigravityVersion}）。`);
   }
+  if (expected.arch && typeof info?.arch === 'string' && info.arch !== expected.arch) {
+    throw new Error(`${subject}的架构（${info.arch}）与当前安装（${expected.arch}）不一致。`);
+  }
   for (const capability of ['zh', 'powertools', 'ssh', 'wsl']) {
     if (capability === 'wsl' && allowMissingWsl && info.wsl === undefined) continue;
     if (info[capability] !== expected[capability]) {
@@ -54,7 +57,7 @@ async function buildFromZip({
 
   signal.throwIfAborted();
   onBuilding();
-  const pythonCmd = await pythonEnsurer({ cacheDir, platform, fetchImpl, signal, allowLoopback });
+  const pythonCmd = await pythonEnsurer({ cacheDir, platform, arch: expected.arch, fetchImpl, signal, allowLoopback });
   signal.throwIfAborted();
   const extracted = await zipExtractor(pythonCmd, zipPath, path.join(workDir, 'src'));
   verifyExtractedLabVersion(extracted, expected.labVersion);
@@ -69,6 +72,9 @@ async function buildFromZip({
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
     ...proxyEnv,
+    // Older build scripts ignore this variable, unlike a new command-line flag.
+    AGY_LAB_UPDATE_CURRENT_ARCH: expected.arch,
+    AGY_LAB_UPDATE_WSL_ARCH: evaluation.wslArch || '',
     ...(oauthTempFile ? { AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE: oauthTempFile } : {}),
   };
   const buildArgs = [
@@ -123,6 +129,7 @@ function createDesktopBuildRunner(deps) {
       const expected = {
         labVersion: evaluation.targetLab,
         antigravityVersion: evaluation.targetAg,
+        arch: evaluation.buildInfo.arch || process.arch,
         zh: useZh,
         powertools: usePowertools,
         ssh: evaluation.buildInfo.ssh,

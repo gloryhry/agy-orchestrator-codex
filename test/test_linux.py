@@ -139,6 +139,7 @@ class LinuxTest(unittest.TestCase):
             with self.assertRaises(RuntimeError): extract_zip_safely(p,self.root/'unsafe')
 
     def test_input_hashes_and_extra_bin(self):
+        (self.root/'antigravity').touch()
         resources = self.root/'resources'; (resources/'bin').mkdir(parents=True)
         (resources/'app.asar.unpacked').mkdir(); (resources/'app.asar.unpacked/a').write_bytes(b'a')
         (resources/'app.asar').write_bytes(b'asar'); (resources/'bin/language_server').write_bytes(elf_fixture())

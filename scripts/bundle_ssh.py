@@ -136,10 +136,19 @@ def patch_connection(remote):
         )
         source = replace_once(
             source,
+            "                if (open) {\n                    firstLineTimer?.pause();\n                }\n",
+            "                if (open) {\n                    this.labPrompted = true;\n                    firstLineTimer?.pause();\n                }\n",
+            "SSH askpass prompt tracking",
+        )
+        source = replace_once(
+            source,
             "                        const text = describeStatus(ev.text, this.label);\n",
             f"                        const labStatus = {SSH_PROXY}.statusLine(this.opts.labHostId, ev.text, labRemote, labRoute);\n"
             "                        if (labStatus) {\n"
-            "                            if (typeof labStatus === 'object') {\n"
+            "                            if (!readySeen && labStatus.retry === 'forward') {\n"
+            "                                this.labForwardRetry = true;\n"
+            "                                signalChild(child, 'SIGTERM');\n"
+            "                            } else if (!readySeen && labStatus.port && labStatus.marker) {\n"
             "                                if (this.labAliasRetried) {\n"
             "                                    fail(new types_1.RemoteError('CONNECTION_FAILED', 'SSH 转发多次变化，请重新连接。', { explainsItself: true }));\n"
             "                                } else {\n"
@@ -155,23 +164,75 @@ def patch_connection(remote):
         source = replace_once(
             source,
             "                const ev = (0, bootstrapProtocol_1.parseBootstrapLine)(line, marker);\n",
-            "                if (this.labAliasRetry) return;\n"
+            "                if (this.labAliasRetry || this.labForwardRetry) return;\n"
             "                const ev = (0, bootstrapProtocol_1.parseBootstrapLine)(line, marker);\n",
             "SSH retry event guard",
         )
         return replace_once(
             source,
-            "            if (!this.retryForwardFailure()) {\n",
-            "            if (this.labAliasRetry && !this.labAliasRetried) {\n"
-            "                this.labExistingForward = this.labAliasRetry;\n"
-            "                this.labAliasRetry = false;\n"
-            "                this.labAliasRetried = true;\n"
-            "                this.sessionStarted = false;\n"
-            "                this.stderrTail = '';\n"
-            "                return this.attempt();\n"
+            "    async attemptWithForwardRetry() {\n"
+            "        try {\n"
+            "            return await this.attempt();\n"
+            "        }\n"
+            "        catch (err) {\n"
+            "            if (!this.retryForwardFailure()) {\n"
+            "                throw err;\n"
             "            }\n"
-            "            if (!this.retryForwardFailure()) {\n",
-            "SSH alias reconnect",
+            "            return this.attempt();\n"
+            "        }\n"
+            "    }\n",
+            "    async attemptWithForwardRetry() {\n"
+            f"        const sshProxy = {SSH_PROXY};\n"
+            "        let labForwardRetries = 0;\n"
+            "        const resetForRetry = () => {\n"
+            "            this.stopReading?.();\n"
+            "            this.stopReading = undefined;\n"
+            "            this.sessionStarted = false;\n"
+            "            this.stderrTail = '';\n"
+            "            this.stderrPartial = '';\n"
+            "            this.stderrLinesLogged = 0;\n"
+            "            this.stderrLinesNotLogged = 0;\n"
+            "            this.serverFeatures = [];\n"
+            "        };\n"
+            "        for (;;) {\n"
+            "            try {\n"
+            "                return await this.attempt();\n"
+            "            }\n"
+            "            catch (err) {\n"
+            "                if (this.fatal || this.finished) {\n"
+            "                    throw err;\n"
+            "                }\n"
+            "                if (this.labAliasRetry && !this.labAliasRetried) {\n"
+            "                    this.labExistingForward = this.labAliasRetry;\n"
+            "                    this.labAliasRetry = false;\n"
+            "                    this.labAliasRetried = true;\n"
+            "                    this.labForwardRetry = false;\n"
+            "                    resetForRetry();\n"
+            "                    continue;\n"
+            "                }\n"
+            "                if (!this.labForwardRetry && !this.retryForwardFailure()) {\n"
+            "                    throw err;\n"
+            "                }\n"
+            "                if (!this.labForwardRetry) {\n"
+            "                    resetForRetry();\n"
+            "                    continue;\n"
+            "                }\n"
+            "                this.labForwardRetry = false;\n"
+            "                const delay = !this.opts.attachOnly && !this.labPrompted\n"
+            "                    ? sshProxy.forwardRetryDelay(labForwardRetries, this.opts.testOverrides)\n"
+            "                    : undefined;\n"
+            "                if (delay === undefined || this.deadline - Date.now() <= delay) {\n"
+            "                    throw new types_1.RemoteError('CONNECTION_FAILED', sshProxy.FORWARD_UNAVAILABLE_MESSAGE, { retryable: true, explainsItself: true });\n"
+            "                }\n"
+            "                labForwardRetries++;\n"
+            "                this.status(`Waiting for the model forward on ${this.label}…`);\n"
+            "                await this.untilClosed(delay);\n"
+            "                this.throwIfCancelled();\n"
+            "                resetForRetry();\n"
+            "            }\n"
+            "        }\n"
+            "    }\n",
+            "SSH forward and alias reconnect",
         )
 
     update_file(remote / "sshConnection.js", transform)
@@ -207,7 +268,9 @@ def patch_upload(remote):
 BOOTSTRAP_EDITS = (
     (
         "  agy_bindir=$agy_root/bin/$agy_version-$agy_arch",
-        f"  agy_iver=$agy_version-${{{SSH}.serverTag()}}\n"
+        f"  case $agy_arch in arm64) agy_tag=${{{SSH}.serverTag('arm64')}} ;; "
+        f"*) agy_tag=${{{SSH}.serverTag('x64')}} ;; esac\n"
+        "  agy_iver=$agy_version-$agy_tag\n"
         "  agy_bindir=$agy_root/bin/$agy_iver-$agy_arch",
         "SSH install directory",
     ),

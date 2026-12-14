@@ -107,6 +107,14 @@ function createGate({ store, handle }) {
 const FOREIGN_STATUS = 'agy-lab-forward-foreign';
 const ALIAS_STATUS = 'agy-lab-forward-port:';
 const UNKNOWN_STATUS = 'agy-lab-forward-unknown';
+const UNAVAILABLE_STATUS = 'agy-lab-forward-unavailable';
+const FORWARD_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+const FORWARD_UNAVAILABLE_MESSAGE = '远端服务的模型转发未能恢复（转发端口仍被占用或未就绪），请稍后重试，或在远端结束残留 SSH 会话后重新连接。';
+
+function forwardRetryDelay(attempt, overrides) {
+  const delays = overrides?.labForwardRetryDelaysMs ?? FORWARD_RETRY_DELAYS_MS;
+  return attempt < delays.length ? delays[attempt] : undefined;
+}
 
 function createSshProxy({ store, gate, hasConnections, warn = () => {}, warnAlias = () => {}, log = console.error }) {
   return {
@@ -141,6 +149,11 @@ function createSshProxy({ store, gate, hasConnections, warn = () => {}, warnAlia
       if (text === UNKNOWN_STATUS) {
         warnAlias();
         return true;
+      }
+      if (text === UNAVAILABLE_STATUS) {
+        if (!lab || !store.knowsMarker(lab.marker, lab.port)) return true;
+        log('[agy-lab] SSH 远端服务的模型转发暂未就绪。');
+        return { retry: 'forward' };
       }
       if (text.startsWith(ALIAS_STATUS)) {
         const match = /^agy-lab-forward-port:([0-9]{1,5}):([0-9a-f-]{36})$/.exec(text);
@@ -220,6 +233,10 @@ module.exports = {
   FOREIGN_STATUS,
   ALIAS_STATUS,
   UNKNOWN_STATUS,
+  UNAVAILABLE_STATUS,
+  FORWARD_RETRY_DELAYS_MS,
+  FORWARD_UNAVAILABLE_MESSAGE,
+  forwardRetryDelay,
   createGate,
   createSshProxy,
   prepare: (hostId, route, existing) => sshProxy().prepare(hostId, route, existing),

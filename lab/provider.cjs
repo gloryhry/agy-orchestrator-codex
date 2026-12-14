@@ -7,8 +7,10 @@ const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-s
 const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
+  latestToolBatchUnpaired,
 } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
+const { isTransientStreamError } = require('./provider-transport.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 const { wirePayloadDescriptor } = require('./cache-diagnostics.cjs');
@@ -70,6 +72,9 @@ function requestFor(connection, request, reasoningEffort, cache = {}, serviceTie
   if (reasoningEffort !== undefined) payload.reasoning_effort = reasoningEffort;
   if (tools.length) {
     payload.tools = tools;
+    if (calling?.mode !== 'NONE' && connection.baseUrl && isOfficialOpenAI(connection) && latestToolBatchUnpaired(messages)) {
+      payload.parallel_tool_calls = false;
+    }
     // Luna's Chat Completions API accepts function tools only with reasoning disabled.
     if (connection.model === 'gpt-6-luna' && reasoningEffort === undefined) {
       payload.reasoning_effort = 'none';
@@ -131,10 +136,20 @@ async function generate(options) {
     onPost: onPost ? () => onPost(wireDescriptor) : undefined,
     onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay,
   },
-  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model, onUsageDiagnostic));
+  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model, signal, onUsageDiagnostic));
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel, onUsageDiagnostic) {
+function completeTrailer({ data }) {
+  if (data === '[DONE]') return true;
+  try {
+    const event = JSON.parse(data);
+    return Boolean(event?.error || (event?.usage && !event.choices?.length));
+  } catch {
+    return false;
+  }
+}
+
+async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel, signal, onUsageDiagnostic) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage, { onDiagnostic: onUsageDiagnostic });
   const meta = responseMetadataTracker(fallbackModel);
@@ -145,7 +160,12 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   let emptyStop = false;
   let serviceTier;
   let writeTokens;
-  for await (const data of sseData(response.body)) {
+  // After delivery of a valid finish, only usage and the optional [DONE] remain.
+  const awaitingTrailer = () => finished;
+  const acceptReadFailure = error => finished && !emptyStop &&
+    (isTransientStreamError(error) || error?.code === 'MODEL_STREAM_IDLE_TIMEOUT');
+  const recoverTerminalFrame = (frame, error) => acceptReadFailure(error) && completeTrailer(frame);
+  for await (const data of sseData(response.body, { signal, acceptReadFailure, recoverTerminalFrame, awaitingTrailer })) {
     if (data === '[DONE]') {
       sawDone = true;
       break;
@@ -206,6 +226,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
     if (usage) writeTokens = usage.cacheWriteTokens ?? writeTokens;
     if (usage && !emptyStop) await emit({ usageMetadata: usage.metadata });
   }
+  signal?.throwIfAborted();
   if (!finished) {
     const error = new Error('The model stream ended before a finish event');
     if (!sawDone) error.transientStream = true;

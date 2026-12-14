@@ -6,7 +6,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
-from bundle_base import LAB_PRELOAD_SNIPPET, copy_lab  # noqa: E402
+from bundle_base import LAB_PRELOAD_SNIPPET, copy_lab, patch_lab_pick_retention  # noqa: E402
 
 
 class CopyLabTest(unittest.TestCase):
@@ -23,6 +23,19 @@ class CopyLabTest(unittest.TestCase):
         commands = set(re.findall(r"ipcRenderer\.invoke\('agy-lab:([^']+)'", settings))
         allowed = set(re.findall(r"'([^']+)'", LAB_PRELOAD_SNIPPET.split('const COMMANDS = new Set([')[1].split(']);')[0]))
         self.assertLessEqual(commands, allowed)
+
+    def test_lab_pick_retention_uses_the_snapshot_before_applying_the_patch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dist').mkdir()
+            storage = root / 'dist' / 'storage.js'
+            loop = "            for (const [key, value] of Object.entries(changes)) {"
+            storage.write_text("const currentItems = await read();\n" + loop + "}", encoding="utf-8")
+            patch_lab_pick_retention(root)
+            source = storage.read_text(encoding="utf-8")
+            self.assertLess(source.index(".retainPicks(currentItems, changes)"), source.index(loop))
+            with self.assertRaises(RuntimeError):
+                patch_lab_pick_retention(root)
 
     def test_module_requiring_an_excluded_cli_module_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,7 +1,9 @@
 'use strict';
 
+const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
-  cacheProfileFor, sendsPromptCacheKey, orderedToolJson } = require('./provider-wire.cjs');
+  cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
+  latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory } = require('./provider-wire.cjs');
 const { isOfficialOpenAI } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
@@ -14,19 +16,15 @@ function isCompatible(connection) {
     (!connection.baseUrl || !isOfficialOpenAI(connection));
 }
 
-function callSignatures(request) {
-  const signatures = new Map();
-  let generatedId = 0;
-  for (const content of request.contents || []) {
-    if (content.role !== 'model') continue;
-    for (const part of content.parts || []) {
-      if (!part.functionCall) continue;
-      const id = part.functionCall.id || `call_history_${++generatedId}`;
-      const metadata = signatureFrom(part.thoughtSignature);
-      if (metadata) signatures.set(id, metadata);
-    }
+function signatureForCall(call) {
+  try {
+    const metadata = signatureFrom(toolCallSignature(call));
+    if (metadata?.call.name !== call.function.name) return;
+    if (isDeepStrictEqual(JSON.parse(metadata.call.arguments || '{}'), JSON.parse(call.function.arguments))) return metadata;
+  } catch {
+    // Archived provider metadata may no longer describe the call as recorded by AGY.
+    // Keep the visible pair and omit private reasoning we cannot verify.
   }
-  return signatures;
 }
 
 function inputContent(content) {
@@ -81,21 +79,22 @@ function matchPrefixSuffix(actual, expected, candidates) {
   return -1;
 }
 
-function replayPrefix(input, content, prefix) {
-  const messages = prefix.filter(item => item.type === 'message');
-  function fallback() {
-    if (content) input.push({ role: 'assistant', content: inputContent(content) });
-    input.push(...prefix.filter(item => item.type !== 'message'));
+function originalTextOffset(input, start, offset) {
+  // The match was measured with one extra newline at each host message boundary.
+  let originalOffset = offset;
+  for (let index = start; index < input.length && offset > input[index].content.length; index++) {
+    offset -= input[index].content.length + 1;
+    originalOffset--;
   }
-  if (!messages.length || (content && typeof content !== 'string')) return fallback();
+  return originalOffset;
+}
+
+function consumePrefixText(input, content, messages) {
+  if (!messages.length || (content && typeof content !== 'string')) return false;
   const parts = prefixMessageParts(messages);
-  if (!parts) return fallback();
+  if (!parts) return false;
   const expected = parts.join('');
-  if (!expected.trim()) {
-    if (content?.trim()) return fallback();
-    input.push(...prefix);
-    return;
-  }
+  if (!expected.trim()) return !content?.trim();
 
   const candidates = [...new Set([expected, parts.join(' ')].map(text => collapseWhitespace(text).normalized))];
   let start = input.length;
@@ -103,42 +102,70 @@ function replayPrefix(input, content, prefix) {
   let spaced = actual;
   let match = matchPrefixSuffix(actual, expected, candidates);
   // A continued reply can contain earlier commentary, and the host may split its text across turns.
-  while (match < 0 && input[start - 1]?.role === 'assistant' && typeof input[start - 1].content === 'string') {
+  while (match < 0 && input[start - 1]?.role === 'assistant' && typeof input[start - 1].content === 'string' &&
+      !isUnpairedToolHistory(input[start - 1])) {
     const previous = input[--start].content;
     actual = previous + actual;
     spaced = spaced ? `${previous}\n${spaced}` : previous;
     match = matchPrefixSuffix(actual, expected, candidates);
-    if (match < 0 && matchPrefixSuffix(spaced, expected, candidates) === 0) match = 0;
+    if (match < 0) {
+      const spacedMatch = matchPrefixSuffix(spaced, expected, candidates);
+      if (spacedMatch >= 0) match = originalTextOffset(input, start, spacedMatch);
+    }
   }
-  if (match < 0) return fallback();
+  if (match < 0) return false;
   input.length = start;
   const earlier = actual.slice(0, match);
   if (earlier) input.push({ role: 'assistant', content: earlier });
-  input.push(...prefix);
+  return true;
 }
 
-function inputFor(request, historyUpdates, updateRole, stringifyToolValue = orderedToolJson) {
-  const signatures = callSignatures(request);
+function replayPrefix(input, content, prefix) {
+  if (consumePrefixText(input, content, prefix.filter(item => item.type === 'message'))) {
+    input.push(...prefix);
+    return;
+  }
+  if (content) input.push({ role: 'assistant', content: inputContent(content) });
+  input.push(...prefix.filter(item => item.type !== 'message'));
+}
+
+function consumeMergedPrefix(input, content, signatures) {
+  // The host presents the visible text for a generation before its batch of tool calls.
+  // Match the entire signed text before replaying commentary at each original call boundary.
+  if (signatures.length < 2 || signatures.some(metadata => !metadata)) return false;
+  if (!signatures.slice(1).some(({ prefix }) => prefix.some(item => item.type === 'message'))) return false;
+  const messages = signatures.flatMap(({ prefix }) => prefix.filter(item => item.type === 'message'));
+  return consumePrefixText(input, content, messages);
+}
+
+function inputFor(messages) {
   const originalCallIds = new Map();
   const input = [];
-  for (const message of messagesFor(request, historyUpdates, updateRole, stringifyToolValue)) {
+  for (const message of messages) {
     if (message.role === 'tool') {
       input.push({
         type: 'function_call_output',
         call_id: originalCallIds.get(message.tool_call_id) || message.tool_call_id,
         output: message.content,
       });
+      originalCallIds.delete(message.tool_call_id);
       continue;
     }
-    if (message.role !== 'assistant') {
-      input.push({ role: message.role, content: inputContent(message.content) });
+    if (message.role !== 'assistant' || isUnpairedToolHistory(message)) {
+      // Preserve the identity of tool history notes so replay cannot consume them as commentary.
+      message.content = inputContent(message.content);
+      input.push(message);
       continue;
     }
     let content = message.content;
-    for (const call of message.tool_calls || []) {
-      const metadata = signatures.get(call.id);
+    const calls = message.tool_calls || [];
+    const metadataByCall = calls.map(signatureForCall);
+    const merged = consumeMergedPrefix(input, content, metadataByCall);
+    for (const [index, call] of calls.entries()) {
+      const metadata = metadataByCall[index];
       if (metadata) {
-        replayPrefix(input, content, metadata.prefix);
+        if (merged) input.push(...metadata.prefix);
+        else replayPrefix(input, content, metadata.prefix);
         input.push(metadata.call);
         originalCallIds.set(call.id, metadata.call.call_id);
       } else {
@@ -187,16 +214,6 @@ function toolFields(request, allowedTools, preserveTools = false) {
   };
 }
 
-function hasStrippedToolIds(request) {
-  for (const content of request.contents || []) {
-    for (const part of content.parts || []) {
-      if (part.functionCall && !part.functionCall.id) return true;
-      if (part.functionResponse && !part.functionResponse.id) return true;
-    }
-  }
-  return false;
-}
-
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,
 // and checkpointed instruction updates to insert at history boundaries.
 function requestFor(connection, request, effort, cache = {}, serviceTier) {
@@ -210,10 +227,10 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   // Other providers may not accept developer messages after the history.
   const updateRole = openaiStyle ? 'developer' : 'user';
   const isSiwc = connection.authType === 'siwc';
-  const input = inputFor(request, cache.historyUpdates, updateRole, orderedToolJson);
+  const messages = messagesFor(request, cache.historyUpdates, updateRole, orderedToolJson, { mergeAssistant: false });
+  const input = inputFor(messages);
   const tools = toolFields(request, cache.allowedTools, Boolean(cache.preserveTools) || isSiwc);
-  // Fall back to single tool calls if the host omitted call IDs from this session's history.
-  const singleToolCall = Boolean(tools.tools) && (Boolean(cache.singleToolCall) || hasStrippedToolIds(request));
+  const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
   if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
   const payload = {
     model: connection.model,
@@ -221,7 +238,7 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
     store: false,
     stream: true,
   };
-  if (singleToolCall) payload.parallel_tool_calls = false;
+  if (singleToolCall && !isCompatible(connection)) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
   // Compatible gateways may reject OpenAI's optional reasoning include field or developer updates,
@@ -275,7 +292,7 @@ async function generateResponses({
   const body = JSON.stringify(payload);
   const wireDescriptor = wirePayloadDescriptor({ wireApi: 'responses', connection, payload, headers, body });
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
-  return requestProviderStream(url, {
+  const outcome = await requestProviderStream(url, {
     method: 'POST', headers, body, signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, formatError, avoidReplay: isSiwc,
@@ -284,7 +301,10 @@ async function generateResponses({
     onChunk, canRetryStream, streamRetries, streamRetryDelay,
   }, (response, emitChunk) => readResponses(response, emitChunk, {
     openai, formatError, apiKey: connection.apiKey, signal, onUsage, onUsageDiagnostic, onPhase, fallbackModel: connection.model,
+    subscription: isSiwc,
+    callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
   }));
+  return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
 }
 
-module.exports = { generateResponses, hasStrippedToolIds, requestFor };
+module.exports = { generateResponses, requestFor };

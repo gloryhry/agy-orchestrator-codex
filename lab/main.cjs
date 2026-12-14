@@ -48,11 +48,12 @@ const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath, skippedModelLabels, autoReviewController, compactController } = require('./cloud-desktop.cjs');
+const { inventoryPath, skippedModelLabels, autoReviewController, compactController, closeProxyOnQuit } = require('./cloud-desktop.cjs');
 const { probeAutoReview } = require('./auto-review-probe.cjs');
 const { defaultCompactConfig } = require('./compact-config.cjs');
 const { probeCompactModel } = require('./compact-probe.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
+closeProxyOnQuit(app);
 const showErrorExport = require('./error-export.cjs').installErrorExport();
 
 const settingsFile = path.join(__dirname, 'connections.html');
@@ -107,11 +108,13 @@ function isAuthorizedSettingsWindow(event) {
     event.senderFrame === event.sender.mainFrame &&
     event.senderFrame.url === pathToFileURL(settingsFile).href);
 }
-function register(command, fn) {
+
+function register(command, fn, { withWindow = false } = {}) {
   ipcMain.handle('agy-lab:' + command, async (event, ...args) => {
     if (!isAuthorizedSettingsWindow(event) && !labShell.isEligibleHubSender(event)) {
       throw new Error('此操作仅限 AGY Lab 本地主窗口或设置窗口。');
     }
+    if (withWindow) return fn(BrowserWindow.fromWebContents(event.sender), ...args);
     return fn(...args);
   });
 }
@@ -132,6 +135,7 @@ function accountId(id) {
   if (typeof id !== 'string') throw new Error('该 ChatGPT 账号已移除。');
   return id;
 }
+register('gemini-external-models', planners => require('./cloud-desktop.cjs').geminiModels(planners));
 register('siwc-accounts', accounts.list);
 register('siwc-add', async () => {
   discovery.abort('siwc');
@@ -190,7 +194,7 @@ register('google-switch', async email => {
 register('google-add', google.prepareAdd);
 register('google-backup-preview', text => {
   if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
-  return googleBackup.preview(text);
+  return googleBackup.preview(text, { selectionIds: true });
 });
 register('google-backup-import', async (text, indexes) => {
   if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
@@ -231,9 +235,25 @@ register('list', () => connections.describeConnections().map(row => ({
 })));
 register('discover', input => discovery.run(input));
 // The language server reads the model catalogue at startup, so changes apply after a restart.
-register('save-discovered', connections.saveDiscoveredModels);
+register('save-discovered', (parent, input) => connections.saveDiscoveredModels(input, async ({ host, models }) => {
+  if (!parent || parent.isDestroyed()) return false;
+  const zh = parent === settingsWindow || app.getLocale().startsWith('zh');
+  const names = models.slice(0, 6).map(name => name.replace(/[\p{Cc}\p{Cf}]/gu, ' ')).join('\n');
+  const list = models.length > 6 ? names + '\n…' : names;
+  const effect = zh
+    ? '这些模型的现有会话和编排从下次请求起使用新 Key，保留原设置。取消将放弃本批更改。'
+    : 'Existing chats and Orchestrator tasks will use the new key on their next request. Settings stay the same. Cancel to discard this batch.';
+  const { response } = await dialog.showMessageBox(parent, {
+    type: 'question', buttons: zh ? ['取消', '替换并保存'] : ['Cancel', 'Replace and save'],
+    cancelId: 0, defaultId: 0, noLink: true,
+    message: zh ? `替换 ${host} 上 ${models.length} 个模型的 API Key？` : `Replace the API key for ${models.length} model(s) on ${host}?`,
+    detail: effect + '\n\n' + list,
+  });
+  return response === 1 && !parent.isDestroyed();
+}), { withWindow: true });
 register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
+register('set-orchestrator-context', connections.setOrchestratorContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
 register('set-cache-profile', connections.setCacheProfile);

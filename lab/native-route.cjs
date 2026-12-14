@@ -3,13 +3,13 @@
 // Serves language-server generation requests for external models. The request is rebuilt
 // from the inner Gemini-format body only: the Cloud Code wrapper (project, labels, user agent)
 // and every incoming header are dropped, and the provider is called with its own credential.
+const { createHash } = require('node:crypto');
 const { once } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
-const { hasStrippedToolIds } = require('./responses.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -18,12 +18,12 @@ const { isAutoReviewRequest } = require('./auto-review.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 const { isCompactRequest, isCountableConversationRequest } = require('./compact-config.cjs');
 const { conversationKeyOf } = require('./compact-tracker.cjs');
+const { normalizeBaseUrl } = require('./provider-wire.cjs');
 
 const MAX_HOST_STREAM_RETRIES = 2;
 const HOST_RETRY_WINDOW_MS = 120_000;
 const MAX_TRACKED_RETRY_KEYS = 256;
 const MAX_ATTEMPT_DIAGNOSTICS = 16;
-const TOOL_ID_SESSION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 function errorBody(status, message, grpcStatus = 'FAILED_PRECONDITION') {
   return JSON.stringify({ error: { code: status, message, status: grpcStatus } });
@@ -34,16 +34,26 @@ function writeError(response, status, message) {
   response.end(errorBody(status, message));
 }
 
-// Scope routing keys to a conversation where possible, rather than concentrating every
-// concurrent conversation on the same provider cache route. Never send raw session IDs.
-function cacheKeyFor(connection, sessionId) {
-  return sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}`
-    : `agy-lab-${digest(connection.id, connection.model)}`;
+// Public slots can outlive an account or endpoint change. Scope private state to
+// the resolved provider while keeping subscription state stable across token refreshes.
+function connectionScope(connection) {
+  if (connection.authType === 'siwc') {
+    return connection.siwcAccountId ? `siwc:${connection.id}:${connection.siwcAccountId}` : connection.id;
+  }
+  const identity = [connection.id, normalizeBaseUrl(connection.baseUrl), connection.model, connection.apiKey || ''];
+  return `api:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
 }
 
 function addReportedUsage(result, usage, attemptUsageStatus) {
   if (!usage) return;
   result.usageReports++;
+  if (result.subscription) {
+    (result.attemptUsage ??= []).push({
+      attempt: result.postAttempts, generation: result.generations,
+      promptTokens: usage.promptTokenCount, cachedTokens: usage.cachedContentTokenCount,
+      outputTokens: usage.outputTokenCount, reasoningTokens: usage.thoughtsTokenCount,
+    });
+  }
   const totals = result.usage ??= {};
   for (const [field, value] of Object.entries(usage)) {
     if (Number.isFinite(value)) totals[field] = (totals[field] ?? 0) + value;
@@ -137,6 +147,11 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
         },
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
+      if (outcome?.singleToolCall) result.sessionSingleTool = true;
+      if (outcome?.recoveredTerminal) result.recoveredTerminal = true;
+      if (outcome?.recoveredToolCalls) {
+        result.recoveredToolCalls = (result.recoveredToolCalls ?? 0) + outcome.recoveredToolCalls;
+      }
     } finally {
       // Stream usage is cumulative within a POST; count its last report once.
       flushAttemptUsage();
@@ -153,21 +168,19 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
 // The subscription isolates tool definitions per session and uses local tool checks.
-async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
-  const key = cacheKeyFor(connection, sessionId);
-  const session = sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}` : undefined;
+async function cacheFor(connection, request, effort, stability, scope, requestType) {
+  const { connectionId, stabilityId, sessionId } = scope;
+  // Providers may route on either the header or prompt cache key. Keep both conversation-scoped.
+  const session = sessionId ? `agy-lab-${digest(connectionId, connection.model, sessionId)}` : undefined;
+  const key = session || `agy-lab-${digest(connectionId, connection.model)}`;
   const plain = { request, cache: { key, session } };
   if (!stability) return plain;
   const subscription = connection.authType === 'siwc';
   const serverLimitsTools = !subscription && isOfficialOpenAI(connection) && usesResponses(connection, request, effort);
-  // Even tool-less turns stabilize instructions without inventing callable tools.
+  // Tool-less turns have their own lane. Only checkpoints can reuse the warm tools with mode NONE.
   const stable = await stability.apply(stabilityId, request, {
-    sessionId,
-    describeUnavailable: !serverLimitsTools,
-    sessionOnly: subscription,
-    keepToolsWhenEmpty: serverLimitsTools,
-    normalizeToolJson: true,
-    isolateTools: subscription,
+    sessionId, requestType, describeUnavailable: !serverLimitsTools, sessionOnly: subscription,
+    keepToolsWhenEmpty: serverLimitsTools, normalizeToolJson: true, isolateTools: subscription,
   });
   if (stable.request === request && !stable.allowedTools && !stable.historyUpdates?.length) {
     return plain;
@@ -181,24 +194,16 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
       preserveTools: Boolean(stable.preserveTools),
     },
     offered: stable.offered,
+    diagnostics: stable.diagnostics,
   };
 }
 
 function createNativeRoute({
-  listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity, onSiwcGeneration,
+  listConnections, getConnection, generate, slotTable, signatures, stability,
+  onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
   autoReview, compact, compactTracker,
 }) {
   const hostStreamRetries = new Map();
-  const strippedToolIdSessions = new Map();
-  function tracksStrippedToolIds(scope, request) {
-    const now = performance.now();
-    for (const [key, expiresAt] of strippedToolIdSessions) if (expiresAt <= now) strippedToolIdSessions.delete(key);
-    if (!scope || (!hasStrippedToolIds(request) && !strippedToolIdSessions.has(scope))) return false;
-    strippedToolIdSessions.delete(scope);
-    strippedToolIdSessions.set(scope, now + TOOL_ID_SESSION_WINDOW_MS);
-    if (strippedToolIdSessions.size > MAX_TRACKED_RETRY_KEYS) strippedToolIdSessions.delete(strippedToolIdSessions.keys().next().value);
-    return true;
-  }
 
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
@@ -220,11 +225,14 @@ function createNativeRoute({
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return (typeof model === 'string' && model.startsWith(MODEL_PREFIX)) ||
       Boolean(autoReview && isAutoReviewRequest(envelope?.request) && autoReview.isActive()) ||
-      Boolean(compact?.isModelOverrideActive() && isCompactRequest(envelope));
+      Boolean(isCompactRequest(envelope) && compact?.isModelOverrideActive());
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
-  async function handle(envelope, response, { geminiRest = false, cacheSessionId, skipCompactOverride = false } = {}) {
+  async function handle(envelope, response, {
+    geminiRest = false, cacheSessionId, cliReferences = geminiRest, skipCompactOverride = false,
+  } = {}) {
+    if (response.destroyed || response.writableEnded || response.socket?.destroyed) return;
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
@@ -256,7 +264,7 @@ function createNativeRoute({
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 }, ...extra,
     });
-    let variant, connection, reviewTarget, compactTarget;
+    let variant, connection, connectionId, reviewTarget, compactTarget;
     try {
       if (isReview) {
         reviewTarget = await autoReview.resolve(controller.signal);
@@ -288,8 +296,12 @@ function createNativeRoute({
         if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
         connection = await getConnection(variant.connectionId, controller.signal);
       }
+      connectionId = connectionScope(connection);
+      if (isReview) connectionId = `auto-review:${reviewTarget.targetKey}:${connectionId}`;
+      else if (compactOverride) connectionId = `compact:${compactTarget.targetKey}:${connectionId}`;
     } catch (error) {
-      const reason = modelFailureMessage(error);
+      if (controller.signal.aborted) return;
+      const reason = modelFailureMessage(error, connection?.apiKey);
       if (isReview) {
         writeError(response, 400, `Auto 审查模型不可用：${reason}`);
         return reviewFailure();
@@ -297,53 +309,49 @@ function createNativeRoute({
       writeError(response, 400, variant ? `外部模型 ${variant.label} 无法连接：${reason}` : reason);
       return;
     }
+    if (controller.signal.aborted) return;
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
     // CLI and desktop expose different tool sets even when they use the same connection.
-    const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
-    // Recovery hints are scoped separately from provider cache keys: auxiliary calls and
-    // account/model switches must never share retry budgets or single-tool-call fallbacks.
-    const purpose = isReview ? `auto-review:${reviewTarget.targetKey}`
-      : isCompact ? `compact:${compactTarget?.targetKey || 'default'}` : envelope.requestType || 'agent';
-    const recoveryScope = digest(stabilityId, connection.model, connection.baseUrl || '',
-      connection.authType || '', connection.siwcAccountId || '', purpose, sessionId || '');
-    const retryKey = digest(recoveryScope, variant.effort || '', variant.serviceTier || '', original);
-    const retryFingerprint = () => retryKey;
+    const cacheScope = variant.orchestratorExec && includeOrchestratorExec ? `executor:${connectionId}` : connectionId;
+    const stabilityId = cliReferences ? `cli:${cacheScope}` : cacheScope;
+    const requestType = isCompact ? 'checkpoint' : envelope.requestType;
+    const retryFingerprint = () => digest(stabilityId, connection.model, variant.effort || '',
+      variant.serviceTier || '', sessionId || '', requestType || 'agent', envelope.request);
     let signatureContext, prepared;
     try {
       signatureContext = await signatures.track({
-        connectionId: isReview ? `auto-review:${reviewTarget.targetKey}`
-          : compactOverride ? `compact:${compactTarget.targetKey}` : connection.id,
-        sessionId: original.sessionId, cliReferences: geminiRest,
+        connectionId, sessionId: cliReferences ? original.sessionId : sessionId, cliReferences,
       }, original.contents);
-      if (isReview) {
-        // Auto-review turns share one static system prompt and tool set across conversations.
-        const key = `agy-lab-review-${digest(reviewTarget.targetKey, connection.model)}`;
-        const offeredNames = (original.tools || []).flatMap(group => group.functionDeclarations || []).map(tool => tool.name);
+      if (isReview || compactOverride) {
+        // Only Auto Review shares a static prompt and tool set across conversations.
+        const key = isReview ? `agy-lab-review-${digest(connectionId, connection.model)}`
+          : `agy-lab-compact-${digest(connectionId, connection.model, sessionId || '')}`;
+        const offered = declaredToolNames(original);
         prepared = {
-          request: original, cache: { key, session: key },
-          offered: offeredNames.length ? new Set(offeredNames) : undefined,
+          request: original, cache: { key, session: isReview || sessionId ? key : undefined },
+          offered: offered.size ? offered : undefined,
         };
-      } else if (compactOverride) {
-        const key = `agy-lab-compact-${digest(compactTarget.targetKey, connection.model, sessionId || '')}`;
-        const offeredNames = (original.tools || []).flatMap(group => group.functionDeclarations || []).map(tool => tool.name);
-        prepared = {
-          request: original, cache: { key, session: sessionId ? key : undefined },
-          offered: offeredNames.length ? new Set(offeredNames) : undefined,
-        };
-      } else prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
+      } else {
+        prepared = await cacheFor(connection, original, variant.effort, stability,
+          { connectionId: cacheScope, stabilityId, sessionId }, requestType);
+      }
     } catch (error) {
+      if (controller.signal.aborted) return;
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
       writeError(response, isReview ? 400 : 500, `无法读取本机模型状态：${reason}`);
       return isReview ? reviewFailure() : undefined;
     }
-    const { request, offered } = prepared;
-    const singleToolCall = tracksStrippedToolIds(sessionId ? recoveryScope : undefined, original);
-    const cache = { ...prepared.cache, ...(singleToolCall ? { singleToolCall: true } : {}) };
+    if (controller.signal.aborted) return;
+    const { request, offered, diagnostics, cache } = prepared;
+    const lastUpdate = cache.historyUpdates?.at(-1);
+    const systemUpdate = lastUpdate?.after === (request.contents?.length ?? 0);
     const result = {
-      ...(isReview ? { autoReview: true, originalModel: envelope.model } : {}),
-      ...(compactOverride ? { originalModel: envelope.model } : {}),
-      ...(compactOverride || isCompact ? { compact: true } : {}),
+      ...(isReview ? { autoReview: true } : {}),
+      ...(isReview || compactOverride ? { originalModel: envelope.model } : {}),
+      ...(isCompact ? { compact: true } : {}),
       ...(compactFallback ? { compactFallback: true } : {}),
+      subscription: connection.authType === 'siwc',
+      sessionSingleTool: false,
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
       providerModel: connection.model,
@@ -352,8 +360,12 @@ function createNativeRoute({
       // User messages that carry text, which maps each call to the user turn it serves.
       userTurns: (request.contents || []).filter(content => content.role === 'user' &&
         (content.parts || []).some(part => typeof part.text === 'string')).length,
+      contentsCount: diagnostics?.contentsCount ?? (original.contents?.length ?? 0),
+      ...(diagnostics?.matchedPrefixCount !== undefined ? { matchedPrefixCount: diagnostics.matchedPrefixCount } : {}),
+      ...(diagnostics?.stabilityResetReason ? { stabilityResetReason: diagnostics.stabilityResetReason } : {}),
       shape: prefixShape(request),
-      systemUpdate: Boolean(cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
+      systemUpdate,
+      ...(systemUpdate ? { systemUpdateBytes: Buffer.byteLength(lastUpdate.text) } : {}),
       requestedServiceTier: requestServiceTier(connection, variant.serviceTier),
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
@@ -371,6 +383,7 @@ function createNativeRoute({
           }
         }
       }
+      controller.signal.throwIfAborted();
       if (!response.headersSent) {
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       }
@@ -429,7 +442,7 @@ function createNativeRoute({
           result.failed = true;
           return result;
         }
-        const fallback = await handle(envelope, response, { geminiRest, cacheSessionId, skipCompactOverride: true });
+        const fallback = await handle(envelope, response, { geminiRest, cacheSessionId, cliReferences, skipCompactOverride: true });
         if (fallback) {
           fallback.compact = true;
           fallback.compactFallback = true;
@@ -442,6 +455,7 @@ function createNativeRoute({
       else {
         // HTTP 200 is already committed. Send a bounded retry hint, never reset the socket.
         const retryable = !isReview && !terminalForwarded && error?.transientStreamFailure === true && allowHostStreamRetry(retryFingerprint());
+        if (retryable) result.hostRetryHint = true;
         const status = retryable ? 503 : 400;
         const grpcStatus = retryable ? 'UNAVAILABLE' : 'FAILED_PRECONDITION';
         // Cloud Code reads its JSON error block outside the SSE data field.
@@ -450,7 +464,10 @@ function createNativeRoute({
       }
     } finally {
       liveActivity?.end();
-      if (connection.authType === 'siwc' && onSiwcGeneration && (result.postAttempts > 0 || result.generations > 0 || limitHit)) {
+      const connectFailures = result.transportFailures?.filter(failure => failure.stage === 'connect').length ?? 0;
+      const mightHaveSent = result.postAttempts > connectFailures;
+      if (connection.authType === 'siwc' && onSiwcGeneration &&
+          (mightHaveSent || result.usage || responseHeaders || limitHit || forwardedChunks > 0)) {
         try {
           await onSiwcGeneration({
             accountId: connection.siwcAccountId || reviewTarget?.config?.accountId || compactTarget?.config?.accountId,
@@ -468,7 +485,7 @@ function createNativeRoute({
   }
 
   function rewriteCatalogue(catalogue) {
-    const result = injectCatalogue(catalogue, listConnections(), slotTable);
+    const result = injectCatalogue(catalogue, listConnections(), slotTable, { includeOrchestratorExec });
     onCatalogueSkipped?.(result.skipped);
     compactTracker?.recordCatalogue(result.catalogue);
     return result.catalogue;
@@ -483,15 +500,26 @@ function createNativeRoute({
     const model = envelope?.model ?? envelope?.request?.model;
     if (!convKey || !model) return null;
     if (isCompactRequest(envelope)) {
-      return { isCompact: true, willTrigger: false, onSuccess: () => compactTracker?.recordCompactSuccess(convKey, model) };
+      let recorded = false;
+      return {
+        isCompact: true, willTrigger: false,
+        onSuccess: () => {
+          if (recorded) return null;
+          recorded = true;
+          return compactTracker?.recordCompactSuccess(convKey, model);
+        },
+      };
     }
     if (!compact || !compactTracker || !isCountableConversationRequest(envelope)) return null;
     const settings = compact.autoCompactSettings();
     if (!settings.enabled) return null;
     const willTrigger = compactTracker.willTriggerOnSuccess(convKey, model, settings.threshold);
+    let recorded = false;
     return {
       isCompact: false, willTrigger,
       onSuccess: () => {
+        if (recorded) return null;
+        recorded = true;
         const outcome = compactTracker.recordModelSuccess(convKey, model, settings.threshold);
         return outcome.trigger ? { triggerTokens: compactTracker.triggerTokensFor(model) } : null;
       },
@@ -499,10 +527,13 @@ function createNativeRoute({
   }
 
   function canSkipParse(body) {
-    // Auto-review and Compact requests must be parsed for routing and round tracking.
-    return !(autoReview?.isActive() && body.includes('submit_verdict')) &&
-      !(compact?.isModelOverrideActive() && body.includes('checkpoint')) &&
-      !compact?.autoCompactSettings().enabled;
+    const reviewActive = Boolean(autoReview?.isActive());
+    const compactOverrideActive = Boolean(compact?.isModelOverrideActive());
+    const autoCompactEnabled = Boolean(compact?.autoCompactSettings().enabled);
+    // Callers without a body need to know whether parsing is required at all.
+    if (body === undefined) return !(reviewActive || compactOverrideActive || autoCompactEnabled);
+    return !(reviewActive && body.includes('submit_verdict')) &&
+      !(compactOverrideActive && body.includes('checkpoint')) && !autoCompactEnabled;
   }
 
   return { matches, handle, rewriteCatalogue, observeCatalogue, observeNativeGeneration, modelPrefix: MODEL_PREFIX, canSkipParse };

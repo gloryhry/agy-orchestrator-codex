@@ -6,19 +6,22 @@ const path = require('node:path');
 const {
   evaluateDesktopUpdate,
   fetchLatestRelease,
+  releaseHasLinuxServer,
 } = require('./update-core.cjs');
 const {
   canWriteTarget,
+  createCachedLinuxServerFinder,
   detectTargetPath,
+  detectWindowsHostArch,
   ensurePython,
   extractZipSafely,
-  findCachedLinuxServer,
   findLocalSource,
   fingerprintOfficialSource,
   inspectOfficialSource,
   launchOfficialSource,
   readBuildInfo,
   readUpdaterPrefs,
+  requiredLinuxServerArches,
   writeUpdaterPrefs,
 } = require('./updater-source.cjs');
 const {
@@ -29,7 +32,6 @@ const {
 } = require('./updater-watch.cjs');
 const { resolveProxyForUrl } = require('./proxy-transport.cjs');
 const {
-  cleanupStaleStaging,
   consumeSwapResult,
   createElectronFetch,
   launchSwapHelper,
@@ -79,6 +81,8 @@ function createDesktopUpdater(deps) {
     sourceFinder = findLocalSource,
     sourceInspector = inspectOfficialSource,
     sourceFingerprint = fingerprintOfficialSource,
+    cachedServerFinder = createCachedLinuxServerFinder(),
+    windowsHostArch = detectWindowsHostArch,
     officialLauncher = launchOfficialSource,
     watchIntervalMs = OFFICIAL_WATCH_INTERVAL_MS,
     watchTimeoutMs = OFFICIAL_WATCH_TIMEOUT_MS,
@@ -144,12 +148,29 @@ function createDesktopUpdater(deps) {
     syncMenuState(state);
   };
 
-  function evaluateWithSource(release, localSource) {
+  async function evaluateWithSource(release, localSource) {
     const buildInfo = readBuildInfo(labDir);
-    const hasCachedLinuxServer = Boolean(localSource && findCachedLinuxServer(cacheDirectory(), localSource.version));
+    const wslArch = buildInfo.platform === 'win32' && buildInfo.wsl
+      ? windowsHostArch() || buildInfo.arch : null;
+    const neededArches = requiredLinuxServerArches(buildInfo, labDir, release, localSource?.version || null, wslArch);
+    const needsCompanionLinuxServer = buildInfo.platform === 'linux' && neededArches.length > 0;
+    const targetVersion = localSource?.version;
+    const archesToCheck = buildInfo.platform === 'linux' ? neededArches : ['x64', 'arm64'];
+    const cachedLinuxServerArches = targetVersion && neededArches.length > 0
+      ? (await Promise.all(archesToCheck.map(async arch =>
+        await cachedServerFinder(cacheDirectory(), targetVersion, arch) ? arch : null))).filter(Boolean)
+      : [];
+    const missingArches = neededArches.filter(arch => !cachedLinuxServerArches.includes(arch));
+    const hasManifestServers = Boolean(release?.sshServerVersion || release?.sshServerArm64Version);
+    // Lite suffices when the release cannot supply any uncached desired architecture.
+    const hasCachedLinuxServer = Boolean(
+      localSource && neededArches.length > 0 &&
+      missingArches.every(arch => hasManifestServers && !releaseHasLinuxServer(release, arch, localSource.version)),
+    );
     const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
     const evaluation = evaluateDesktopUpdate({
-      buildInfo, release, localSource, hasCachedLinuxServer, hasLocalGoogleOAuth,
+      buildInfo, release, localSource, hasCachedLinuxServer, cachedLinuxServerArches,
+      hasLocalGoogleOAuth, needsCompanionLinuxServer, wslArch,
     });
     return { ...evaluation, buildInfo, localSource };
   }
@@ -246,13 +267,19 @@ function createDesktopUpdater(deps) {
     emitState({ type: UpdateState.Idle });
     if (evaluation.status === 'source-unsupported') {
       await dialogs.showSourceUnsupported(evaluation);
+    } else if (evaluation.status === 'source-downgrade') {
+      if (dialogs.showSourceDowngrade) await dialogs.showSourceDowngrade(evaluation);
+      else await dialogs.showManualRequired(evaluation.release, `本机原版 Antigravity ${evaluation.localAntigravityVersion} 低于已安装的 ${evaluation.currentAg}。`);
+    } else if (evaluation.status === 'source-arch-mismatch') {
+      if (dialogs.showSourceArchMismatch) await dialogs.showSourceArchMismatch(evaluation);
+      else await dialogs.showManualRequired(evaluation.release, `本机原版 Antigravity 为 ${evaluation.sourceArch}，与当前 Antigravity Lab（${evaluation.currentArch}）架构不一致。`);
     } else if (evaluation.status === 'manual-required' || evaluation.status === 'asset-missing') {
       await dialogs.showManualRequired(evaluation.release);
     }
   }
 
   async function handleOfficialUpgraded(inspected, prevEvaluation) {
-    const refreshed = evaluateWithSource(prevEvaluation.release, inspected);
+    const refreshed = await evaluateWithSource(prevEvaluation.release, inspected);
     latestEvaluation = refreshed;
     if (refreshed.status === 'update-available') {
       emitAvailable(refreshed);
@@ -305,8 +332,15 @@ function createDesktopUpdater(deps) {
       const release = await fetchLatestRelease({
         fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
       });
-      const localSource = await sourceFinder({ savedSourcePath: prefs.sourcePath, platform });
-      const evaluation = evaluateWithSource(release, localSource);
+      const buildInfo = readBuildInfo(labDir);
+      const localSource = await sourceFinder({
+        savedSourcePath: prefs.sourcePath,
+        platform,
+        expectedArch: buildInfo.arch,
+        minimumVersion: buildInfo.antigravityVersion,
+        supportedVersions: release.supportedAntigravity?.[`${buildInfo.platform}-${buildInfo.arch}`],
+      });
+      const evaluation = await evaluateWithSource(release, localSource);
       latestEvaluation = evaluation;
 
       if (evaluation.status === 'update-available') {
@@ -315,9 +349,12 @@ function createDesktopUpdater(deps) {
         return latestEvaluation;
       }
 
-      emitState({ type: UpdateState.Idle });
-      if (!isManual || headlessMode) return latestEvaluation;
+      if (!isManual || headlessMode) {
+        emitState({ type: UpdateState.Idle });
+        return latestEvaluation;
+      }
       if (evaluation.status === 'up-to-date') {
+        emitState({ type: UpdateState.Idle });
         if (evaluation.officialUpdateAvailable && localSource?.path) {
           const choice = await dialogs.promptOfficialUpgrade(evaluation, { canLaunchOfficial });
           if (choice === 'launch-official') await startOfficialUpgradeFlow(evaluation);
@@ -325,6 +362,7 @@ function createDesktopUpdater(deps) {
           await dialogs.showUpToDate(evaluation.buildInfo);
         }
       } else if (evaluation.status === 'source-missing') {
+        emitState({ type: UpdateState.Idle });
         if (await dialogs.promptSourceMissing(release)) {
           const picked = await dialogs.pickOfficialSource(platform);
           if (picked) {
@@ -338,10 +376,8 @@ function createDesktopUpdater(deps) {
             }
           }
         }
-      } else if (evaluation.status === 'source-unsupported') {
-        await dialogs.showSourceUnsupported(evaluation);
-      } else if (evaluation.status === 'manual-required' || evaluation.status === 'asset-missing') {
-        await dialogs.showManualRequired(release);
+      } else {
+        await reportUnavailableEvaluation(evaluation);
       }
       return latestEvaluation;
     } catch (error) {
@@ -368,8 +404,9 @@ function createDesktopUpdater(deps) {
     if (!forceEnglish && !skipConfirm && latestEvaluation.officialUpdateAvailable) {
       const sourcePath = latestEvaluation.localSource.path;
       const freshSource = await sourceInspector(sourcePath, platform);
-      if (freshSource?.path === sourcePath && freshSource.version !== latestEvaluation.localSource.version) {
-        latestEvaluation = evaluateWithSource(latestEvaluation.release, freshSource);
+      if (freshSource?.path === sourcePath &&
+          (freshSource.version !== latestEvaluation.localSource.version || freshSource.arch !== latestEvaluation.localSource.arch)) {
+        latestEvaluation = await evaluateWithSource(latestEvaluation.release, freshSource);
         if (latestEvaluation.status !== 'update-available') {
           await reportUnavailableEvaluation(latestEvaluation);
           return;
@@ -400,10 +437,11 @@ function createDesktopUpdater(deps) {
       return;
     }
     if (evaluation.sshServerMismatch) {
-      await dialogs.showManualRequired(
-        release,
-        `当前发布包内置的 Linux 语言服务为 ${release.sshServerVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`,
-      );
+      const bundledVersion = release.sshServerVersion || release.sshServerArm64Version;
+      const detail = evaluation.wslArch
+        ? `缺少与本机原版 ${evaluation.targetAg} 匹配的 Linux ${evaluation.wslArch} 语言服务，无法保留 WSL。请前往发布页手动安装。`
+        : `当前发布包内置的 Linux 语言服务为 ${bundledVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`;
+      await dialogs.showManualRequired(release, detail);
       return;
     }
 
@@ -496,6 +534,8 @@ function createDesktopUpdater(deps) {
         relaunchPath: planInput.relaunchPath,
         fromVersion: planInput.fromVersion,
         toVersion: planInput.toVersion,
+        pythonCmd: planInput.pythonCmd,
+        helperPath,
         platform,
       });
       try { prepareQuit(); } catch { /* ignore */ }
@@ -537,13 +577,13 @@ function createDesktopUpdater(deps) {
     stopPeriodicChecks();
     officialWatcher.stop();
     pendingOfficialUpgrade = null;
+    if (readyBuild && !installingUpdate) removeIfExists(readyBuild.stagingRoot);
   }
 
   function reportPreviousSwapResult() {
     const userData = getUserData();
     const target = targetDetector({ platform, appPath: getAppPath(), execPath: getExecPath() });
-    if (target && !target.translocated) cleanupStaleStaging(path.dirname(target.path));
-    const previous = consumeSwapResult(userData);
+    const previous = consumeSwapResult(userData, target?.translocated ? null : target?.path, platform);
     if (previous && previous.status !== 'succeeded' && !headlessMode) {
       void dialogs.showPreviousSwapFailure(previous);
     }

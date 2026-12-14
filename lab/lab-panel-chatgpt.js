@@ -48,19 +48,21 @@
     const cancelBtn = btn(txt('取消登录', 'Cancel'), () => { void api.siwcCancelSignIn().catch(e => { statusEl.textContent = cleanError(e); }); }, 'ghost', { hidden: true });
     const addBtn = btn('Sign in with ChatGPT', () => void runSignIn(() => api.siwcAdd()), 'primary');
 
+    const titleEl = el('h2', { className: 'agy-lab-section-title' }, txt('ChatGPT 订阅', 'ChatGPT Subscription'));
     const sectionHead = el('div', { className: 'agy-lab-section-head' },
-      el('h2', { className: 'agy-lab-section-title' }, txt('ChatGPT 订阅', 'ChatGPT Subscription')),
+      titleEl,
       el('div', { className: 'agy-lab-toolbar' }, refreshBtn, usageBtn, modelsBtn, cancelBtn, addBtn));
-    const cardsHost = el('div', { className: 'agy-lab-stack' });
+    const bodyHost = el('div', null);
     const bridgeBox = el('input', { type: 'checkbox' });
     const bridgeNote = el('span', { className: 'agy-lab-muted' });
-    const bridgeBar = el('div', { className: 'agy-lab-row agy-lab-row-between agy-lab-card', style: { minHeight: '40px', padding: '8px 14px' }, hidden: true },
+    const bridgeBar = el('div', { className: 'agy-lab-row agy-lab-row-between agy-lab-divider', style: { minHeight: '40px', padding: '8px 14px' }, hidden: true },
       el('label', { className: 'agy-lab-check' }, bridgeBox, el('span', null, txt('读取本机 Codex 剩余额度', 'Read local Codex remaining quota'))),
       bridgeNote);
+    const card = el('div', { className: 'agy-lab-card' }, bodyHost, bridgeBar);
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
     const modelsSlot = includeModels && !onFetchModels && ui.mountModelsPanel
       ? el('div', { style: { display: 'contents' } }) : null;
-    root.append(sectionHead, cardsHost, bridgeBar);
+    root.append(sectionHead, card);
     if (modelsSlot) root.append(modelsSlot);
     root.append(statusEl);
     container.replaceChildren(root);
@@ -102,14 +104,17 @@
       cancelBtn.disabled = false;
       addBtn.textContent = hasAccounts ? txt('添加账号', 'Add account') : 'Sign in with ChatGPT';
       addBtn.disabled = busy;
-      bridgeBar.hidden = !hasAccounts || allOauthReady;
+      const storageError = quotaSnapshot?.storageError;
+      bridgeBar.hidden = !hasAccounts || (allOauthReady && !storageError);
       if (quotaSnapshot) {
         bridgeBox.checked = quotaSnapshot.bridgeEnabled !== false;
         const notePair = quotaSnapshot.bridgeEnabled ? BRIDGE_NOTES[quotaSnapshot.bridgeStatus] : null;
-        bridgeNote.textContent = notePair ? txt(notePair[0], notePair[1]) : '';
+        bridgeNote.textContent = storageError
+          ? txt(storageError, 'Cannot read quota settings. Local Codex access is paused.')
+          : notePair ? txt(notePair[0], notePair[1]) : '';
       }
-      bridgeBox.disabled = busy || refreshingQuota;
-      cardsHost.querySelectorAll('button').forEach(b => { b.disabled = busy; });
+      bridgeBox.disabled = busy || refreshingQuota || !quotaSnapshot || Boolean(storageError);
+      bodyHost.querySelectorAll('button').forEach(b => { b.disabled = busy; });
     }
 
     async function runBusy(message, fn) {
@@ -144,27 +149,53 @@
       });
     }
 
-    function renderQuotaCell(label, win, localWin, isFiveHour, info) {
-      const hasPct = Number.isFinite(win?.remainingFraction);
-      const frac = hasPct ? win.remainingFraction : null;
-      const pct = frac != null ? Math.max(0, Math.min(100, frac * 100)) : 0;
-      const tone = frac != null ? (frac < 0.1 ? 'critical' : frac < 0.25 ? 'warning' : 'ok') : (isFiveHour && info?.limitHitAt ? 'critical' : 'ok');
-      const resetText = win?.resetsAt ? formatResetDate(win.resetsAt * 1000, lang) : '';
-      const totalTok = (localWin?.inputTokens || 0) + (localWin?.outputTokens || 0);
-      const reqs = localWin?.requests || 0;
-      const rightVal = hasPct ? `${pct.toFixed(1)}%` : (isFiveHour && info?.limitHitAt ? txt('已触达限额', 'Limit hit') : '-');
-      const footRight = resetText || (isFiveHour && info?.codexAccountMismatch
-        ? txt('本机 Codex 为其他账号', 'Local Codex: other account')
-        : txt(isFiveHour ? '本机近 5 小时' : '本机近 7 天', isFiveHour ? 'Local 5h' : 'Local 7d'));
-      return el('div', { className: 'agy-lab-qcell' },
-        el('div', { className: 'agy-lab-qrow' },
-          el('span', null, label),
-          el('span', { style: { fontWeight: '500', color: isFiveHour && info?.limitHitAt && !hasPct ? 'var(--lab-error)' : undefined } }, rightVal)),
-        el('div', { className: 'agy-lab-qbar' },
-          el('div', { className: 'agy-lab-qfill', dataset: { tone }, style: { width: `${pct}%` } })),
-        el('div', { className: 'agy-lab-qrow agy-lab-muted' },
-          el('span', null, reqs > 0 ? `${formatCompact(totalTok)} · ${reqs} ${txt('次', 'req')}` : '-'),
-          el('span', null, footRight)));
+    function renderQuotaPill(label, win, source) {
+      if (!Number.isFinite(win?.remainingFraction)) return null;
+      const frac = win.remainingFraction;
+      const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+      const tone = frac < 0.1 ? 'critical' : frac < 0.25 ? 'warning' : 'ok';
+      const resetText = win.resetsAt ? formatResetDate(win.resetsAt * 1000, lang) : '';
+      const remaining = txt(`${label} 剩余 ${pct}%`, `${label} ${pct}% remaining`);
+      const tip = [remaining, source, resetText && txt(`${resetText} 重置`, `Resets ${resetText}`)].filter(Boolean).join(' · ');
+      return el('span', { className: 'agy-lab-qpill', dataset: { tone }, title: tip },
+        el('span', { className: 'agy-lab-muted', style: { fontSize: '10.5px' } }, label),
+        el('span', null, `${pct}%`),
+        el('span', { className: 'agy-lab-qpill-bar', style: { width: `${pct}%` } }));
+    }
+
+    function renderQuotaColumn(info, isReady) {
+      if (!isReady || !info) return el('span', { className: 'agy-lab-muted' }, '-');
+      const source = {
+        'wham-oauth': txt('ChatGPT 实时额度', 'ChatGPT live quota'),
+        'codex-bridge': txt('本机 Codex', 'Local Codex'),
+        'siwc-header': txt('订阅响应头', 'Subscription response headers'),
+        'local-only': txt('本机统计', 'Local usage'),
+      }[info.source];
+      const pills = [
+        renderQuotaPill(txt('周', '7d'), info.weekly, source),
+        renderQuotaPill('5h', info.fiveHour, source),
+      ].filter(Boolean);
+      // A provider limit error does not specify which window was exhausted.
+      if (info.limitHitAt) {
+        pills.push(el('span', { className: 'agy-lab-qpill', dataset: { tone: 'critical' }, title: source },
+          txt('已达限额', 'Limit reached')));
+      }
+      if (!pills.length) return el('span', { className: 'agy-lab-muted', title: source }, '-');
+      return el('span', { className: 'agy-lab-qpills', style: { flexDirection: 'column', alignItems: 'flex-start' } }, pills);
+    }
+
+    function renderUsageColumn(info, isReady) {
+      if (!isReady) return el('span', { className: 'agy-lab-muted' }, '-');
+      const w7 = info?.localUsage?.window7d;
+      const w5 = info?.localUsage?.window5h;
+      const req7 = w7?.requests || 0;
+      const req5 = w5?.requests || 0;
+      if (!req7 && !req5) return el('span', { className: 'agy-lab-muted' }, '-');
+      const tok7 = (w7?.inputTokens || 0) + (w7?.outputTokens || 0);
+      const tok5 = (w5?.inputTokens || 0) + (w5?.outputTokens || 0);
+      return el('div', null,
+        el('div', null, req7 > 0 ? `${formatCompact(tok7)} · ${req7} ${txt('次', 'req')}` : '-'),
+        req5 > 0 && el('div', { className: 'agy-lab-sub' }, `5h ${formatCompact(tok5)} · ${req5} ${txt('次', 'req')}`));
     }
 
     function authorizeQuota(acct) {
@@ -224,47 +255,55 @@
         await refreshQuota(false);
         accountChanged();
       }), 'ghost danger'));
-      return el('div', { className: 'agy-lab-toolbar' }, items);
+      return el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } }, items);
     }
 
     function render() {
       if (destroyed) return;
+      titleEl.textContent = accounts.length
+        ? txt(`ChatGPT 订阅 (${accounts.length})`, `ChatGPT Subscription (${accounts.length})`)
+        : txt('ChatGPT 订阅', 'ChatGPT Subscription');
       if (!accounts.length) {
-        cardsHost.replaceChildren(el('section', { className: 'agy-lab-card' },
-          el('div', { className: 'agy-lab-empty' }, txt('还没有登录 ChatGPT 账号。', 'No ChatGPT account signed in yet.'))));
+        bodyHost.replaceChildren(el('div', { className: 'agy-lab-empty' }, txt('还没有登录 ChatGPT 账号。', 'No ChatGPT account signed in yet.')));
         syncControls();
         return;
       }
       const quotaSnapshot = quotaState.read();
       const quotaById = new Map((quotaSnapshot?.accounts || []).map(a => [a.accountId, a]));
       const sorted = [...accounts].sort((a, b) => Number(b.active) - Number(a.active));
-      cardsHost.replaceChildren(...sorted.map(acct => {
-        const info = quotaById.get(acct.id);
-        const isReady = acct.status === 'connected' && acct.sharing;
-        const srcBadge = info?.source === 'wham-oauth' ? txt('实时额度', 'Live quota')
-          : info?.source === 'codex-bridge' ? txt('本机 Codex', 'Local Codex')
-            : info?.source === 'siwc-header' ? 'SIWC' : txt('本机统计', 'Local');
-        const headTitle = el('div', { className: 'agy-lab-card-title' },
-          el('span', null, accountLabel(acct)),
-          acct.active && el('span', { className: 'agy-lab-pill', dataset: { tone: 'active' } }, txt('当前', 'Active')),
-          info?.planLabel && el('span', { className: 'agy-lab-pill' }, info.planLabel),
-          isReady && el('span', { className: 'agy-lab-muted', style: { fontWeight: '400', fontSize: '11.5px' } }, srcBadge));
-        if (!isReady) {
-          const reason = acct.status === 'unreadable'
-            ? txt('登录文件无法读取，请移除后重新添加', 'Credentials unreadable; remove and re-add')
-            : acct.status !== 'connected' ? txt('登录已失效', 'Session expired') : txt('已登录，未授权订阅共享', 'Signed in without subscription sharing');
-          return el('section', { className: 'agy-lab-card' },
-            el('div', { className: 'agy-lab-row agy-lab-row-between' },
-              el('div', { className: 'agy-lab-grow' }, headTitle, el('div', { className: 'agy-lab-sub' }, reason)),
-              accountActionButtons(acct, info, false)));
-        }
-        return el('section', { className: 'agy-lab-card' },
-          el('div', { className: 'agy-lab-card-head' }, headTitle, accountActionButtons(acct, info, true)),
-          el('div', { className: 'agy-lab-qgrid' },
-            renderQuotaCell(txt('周限额', 'Weekly limit'), info?.weekly, info?.localUsage?.window7d, false, info),
-            renderQuotaCell(txt('5 小时限额', '5-hour limit'), info?.fiveHour, info?.localUsage?.window5h, true, info)),
-          info?.quotaAuthError && el('div', { className: 'agy-lab-error-text', style: { padding: '0 16px 12px' } }, info.quotaAuthError));
-      }));
+      const table = el('div', { className: 'agy-lab-table-wrap', dataset: { testid: 'agy-lab-chatgpt-accounts-quota' } },
+        el('table', { className: 'agy-lab-table' },
+          el('thead', null, el('tr', null,
+            el('th', null, txt('账号', 'Account')),
+            el('th', null, txt('额度', 'Quota')),
+            el('th', { className: 'numeric' }, txt('近 7 天用量', 'Local 7d')),
+            el('th', { className: 'numeric' }, txt('操作', 'Actions')))),
+          el('tbody', null, ...sorted.map(acct => {
+            const info = quotaById.get(acct.id);
+            const isReady = acct.status === 'connected' && acct.sharing;
+            let subText = null;
+            if (!isReady) {
+              const reason = acct.status === 'unreadable'
+                ? txt('登录文件无法读取，请移除后重新添加', 'Credentials unreadable; remove and re-add')
+                : acct.status !== 'connected' ? txt('登录已失效', 'Session expired') : txt('已登录，未授权订阅共享', 'Signed in without subscription sharing');
+              subText = el('div', { className: 'agy-lab-sub' }, reason);
+            } else if (info?.quotaAuthError) {
+              subText = el('div', { className: 'agy-lab-error-text' }, info.quotaAuthError);
+            } else if (info?.codexAccountMismatch) {
+              subText = el('div', { className: 'agy-lab-sub' }, txt('本机 Codex 为其他账号', 'Local Codex: other account'));
+            }
+            return el('tr', { dataset: { testid: `agy-lab-chatgpt-row-${acct.id}` } },
+              el('td', null,
+                el('div', { className: 'agy-lab-name' },
+                  el('span', null, accountLabel(acct)),
+                  acct.active && el('span', { className: 'agy-lab-pill', dataset: { tone: 'active' } }, txt('当前', 'Active')),
+                  info?.planLabel && el('span', { className: 'agy-lab-pill' }, info.planLabel)),
+                subText),
+              el('td', null, renderQuotaColumn(info, isReady)),
+              el('td', { className: 'numeric' }, renderUsageColumn(info, isReady)),
+              el('td', { className: 'numeric' }, accountActionButtons(acct, info, isReady)));
+          }))));
+      bodyHost.replaceChildren(table);
       syncControls();
     }
 
@@ -284,7 +323,7 @@
       refreshingQuota = true;
       syncControls();
       try { acceptQuota(await api.siwcQuota(force)); }
-      catch { /* preserve previous quota */ }
+      catch (error) { if (force && !destroyed) statusEl.textContent = cleanError(error); }
       finally {
         refreshingQuota = false;
         if (!destroyed) render();
@@ -295,10 +334,11 @@
       if (!api.siwcSetCodexBridge) return;
       const enabled = Boolean(bridgeBox.checked);
       refreshingQuota = true;
+      statusEl.textContent = '';
       syncControls();
       void api.siwcSetCodexBridge(enabled)
         .then(acceptQuota)
-        .catch(() => {})
+        .catch(error => { if (!destroyed) statusEl.textContent = cleanError(error); })
         .finally(() => { refreshingQuota = false; if (!destroyed) render(); });
     });
 

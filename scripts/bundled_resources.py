@@ -6,33 +6,49 @@ import os
 from pathlib import Path
 
 from bundle_base import PROJECT_ROOT, sha256_file
-from bundle_linux_server import BUNDLED_SERVER_NAME, LINUX_X64_SERVER_SHA256
+from bundle_linux_server import (
+    BUNDLED_SERVER_ARM64_NAME, BUNDLED_SERVER_NAME, LINUX_ARM64_SERVER_SHA256, LINUX_X64_SERVER_SHA256,
+)
 
 BUNDLED_ROOT = Path("bundled")
 SSH_SERVER = BUNDLED_ROOT / "linux-server" / BUNDLED_SERVER_NAME
+SSH_SERVER_ARM64 = BUNDLED_ROOT / "linux-server" / BUNDLED_SERVER_ARM64_NAME
 ZH_ROOT = BUNDLED_ROOT / "zh"
 POWERTOOLS_ROOT = BUNDLED_ROOT / "powertools"
 MANIFEST = BUNDLED_ROOT / "manifest.json"
 ZH_SUBDIRS = ("src", "runtime", "locales")
 POWERTOOLS_REQUIREMENTS_PATH = Path(__file__).with_name("powertools-required.json")
 POWERTOOLS_REQUIRED = frozenset(json.loads(POWERTOOLS_REQUIREMENTS_PATH.read_text(encoding="utf-8")))
-# Reviewed WhiteBr1ck/agy-powertools release snapshot. Pin both the file names
+# Reviewed WhiteBr1ck/agy-powertools release snapshots. Pin both the file names
 # (before reading unknown additions) and the exact bytes that go in the ZIP.
 POWERTOOLS_RELEASE_SHA256 = {
     "2.20.0": (
         "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
         "37a660567731c655a15a992bb51e95fefdd9d9b175d30ecd8db032e024b4ce64",
     ),
+    "2.20.3": (
+        "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
+        "5e153493944c70ab1adcce4d5ba877dde56b0fdeda1fb0c7315b8802a11a50cf",
+    ),
+    "2.20.5": (
+        "5ba79b06d1dc7a0ec7df9741fe8d4cf60ac26c86628b298f96ce1fff053d620c",
+        "4c4d4cdf29715c86209e7be0839f72e6b413b499aae8d3d68ecf2fc8d5c19406",
+    ),
 }
-# Exact LF checkout bytes of WhiteBr1ck/agy-powertools v2.20.0 (34128f2).
+# Pin exact LF bytes at each reviewed Git revision, including v2.20.5 (7bad49e).
 # The upstream release ZIP uses CRLF for many of the same reviewed files.
 POWERTOOLS_GIT_RELEASE_SHA256 = {
     "2.20.0": (
         "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
         "0eb2010e6caebdfee25e60290666ea6d4e66a79538fbb80f55dbcf89962b1889",
     ),
+    "2.20.5": (
+        "5ba79b06d1dc7a0ec7df9741fe8d4cf60ac26c86628b298f96ce1fff053d620c",
+        "f11f7d15928c0ed3a54927b15aaf3cd82731e2d26191ca9cdd6f89578792dec8",
+    ),
 }
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"
+LINUX_SERVER_ARM64_ENV = "AGY_LAB_LINUX_SERVER_ARM64"
 ZH_PROJECT_ENV = "AGY_LAB_ZH_PROJECT"
 POWERTOOLS_PROJECT_ENV = "AGY_LAB_POWERTOOLS_PROJECT"
 
@@ -54,9 +70,31 @@ def resolve_ssh_server(path=None):
     return path
 
 
-def ssh_server_version(path):
+def resolve_ssh_server_arm64(path=None, *, default_version):
+    override = os.environ.get(LINUX_SERVER_ARM64_ENV)
+    if path is None and override:
+        path = Path(override)
+    if path is None:
+        if default_version not in LINUX_ARM64_SERVER_SHA256:
+            return None
+        path = PROJECT_ROOT / "build" / "source" / f"linux-server-{default_version}" / BUNDLED_SERVER_ARM64_NAME
+        if not path.is_file():
+            return None
+        accepted = (LINUX_ARM64_SERVER_SHA256[default_version],)
+    else:
+        path = Path(path)
+        accepted = LINUX_ARM64_SERVER_SHA256.values()
+    if not path.is_file():
+        raise RuntimeError(f"找不到 Linux ARM64 语言服务：{path}。请用 --linux-server-arm64 指定官方原件。")
+    if sha256_file(path) not in accepted:
+        raise RuntimeError(f"Linux ARM64 语言服务哈希与登记值不符：{path}。请确认文件版本与来源。")
+    return path
+
+
+def ssh_server_version(path, arch="x64"):
     checksum = sha256_file(path)
-    for version, expected in LINUX_X64_SERVER_SHA256.items():
+    versions = LINUX_X64_SERVER_SHA256 if arch == "x64" else LINUX_ARM64_SERVER_SHA256
+    for version, expected in versions.items():
         if checksum == expected:
             return version
     return None
@@ -168,9 +206,15 @@ def read_manifest():
     return value if isinstance(value, dict) else {}
 
 
-def bundled_server(version):
-    """Return the bundled server when it matches the original app's version."""
-    if read_manifest().get("ssh_server_version") != version:
+def bundled_server(version, arch="x64"):
+    """Return the bundled server when its architecture and version match."""
+    if arch == "x64":
+        key, relative = "ssh_server_version", SSH_SERVER
+    elif arch == "arm64":
+        key, relative = "ssh_server_arm64_version", SSH_SERVER_ARM64
+    else:
+        raise ValueError(f"unsupported Linux server architecture: {arch!r}")
+    if read_manifest().get(key) != version:
         return None
-    path = PROJECT_ROOT / SSH_SERVER
+    path = PROJECT_ROOT / relative
     return path if path.is_file() else None

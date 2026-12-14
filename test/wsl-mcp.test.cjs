@@ -63,6 +63,29 @@ function seedState(f, { saved = local, managed = null, pending = null }) {
   }));
 }
 
+function applyWithPython(f, mode, override) {
+  const helper = path.join(__dirname, '..', 'lab', 'wsl-mcp.py');
+  const program = `
+import errno, fcntl, os, runpy, sys
+main = runpy.run_path(sys.argv[1])["main"]
+runtime = main.__globals__
+${override}
+sys.exit(main(sys.argv[2]))
+`;
+  return new Promise((resolve, reject) => {
+    execFile('python3', ['-I', '-c', program, helper, mode], { env: { ...process.env, HOME: f.home } }, (error, stdout) => {
+      if (error) return reject(error);
+      resolve(JSON.parse(stdout));
+    });
+  });
+}
+
+const noLinks = `
+def unsupported_link(*args, **kwargs):
+    raise OSError(errno.EXDEV, "links unavailable")
+os.link = unsupported_link
+`;
+
 function assertRedacted(...parts) {
   const text = parts.map(part => typeof part === 'string' ? part : JSON.stringify(part)).join('\n');
   assert.doesNotMatch(text, /synthetic-(?:env-value|header-value|invalid-value|lab-edit)/);
@@ -97,6 +120,83 @@ test('syncs a distro global MCP config one-way (including JSONC and empty files)
   assert.equal(read(f.target), local);
   assert.equal(exists(f.backup), false);
   assert.equal(exists(f.state), false);
+});
+
+test('holds the distro lock before reading the prior state during concurrent first syncs', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.target, local, 0o600);
+  write(f.source, originalJsonc, 0o600);
+  const probe = `
+read_state = runtime["read_state"]
+def check_locked():
+    with open(runtime["LOCK_FILE"], "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return read_state()
+    raise AssertionError("MCP helper read state without holding the transaction lock")
+runtime["read_state"] = check_locked
+`;
+  const results = await Promise.all([applyWithPython(f, 'shared', probe), applyWithPython(f, 'shared', probe), f.apply('shared')]);
+  assert.ok(results.every(result => result.active === 'shared' && result.serverCount === 2));
+  assert.equal(read(f.backup), local);
+  await f.apply('separate');
+  assert.equal(read(f.target), local);
+  assert.equal(exists(f.backup), false);
+});
+
+test('WSL can save and restore an independent config without hard links', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.target, local, 0o600);
+  write(f.source, originalJsonc, 0o600);
+  assert.deepEqual(await applyWithPython(f, 'shared', noLinks), { active: 'shared', sourceStatus: 'synced', serverCount: 2 });
+  assert.equal(read(f.backup), local);
+  assert.equal(read(f.target), expectedBytes);
+  assert.equal(read(f.source), originalJsonc);
+  await f.apply('separate');
+  assert.equal(read(f.target), local);
+  assert.equal(exists(f.backup), false);
+});
+
+test('WSL can complete a partial backup of a read-only config before switching modes', posixOnly, async context => {
+  for (const mode of ['shared', 'separate']) {
+    const f = fixture(context);
+    write(f.target, local, 0o444);
+    write(f.source, originalJsonc);
+    const interruption = noLinks + `
+def interrupted(target, fd):
+    with open(target, "rb") as config:
+        os.write(fd, config.read(13))
+    os._exit(13)
+runtime["append_backup"] = interrupted
+`;
+    await assert.rejects(applyWithPython(f, 'shared', interruption), { code: 13 });
+    assert.equal(read(f.target), local);
+    assert.equal(read(f.backup), local.slice(0, 13));
+    assert.equal(fs.statSync(f.backup).mode & 0o777, 0o600);
+    assert.equal((await f.apply(mode)).active, mode);
+    if (mode === 'shared') assert.equal(read(f.target), expectedBytes);
+    await f.apply('separate');
+    assert.equal(read(f.target), local);
+    assert.equal(fs.statSync(f.target).mode & 0o777, 0o444);
+    assert.equal(exists(f.backup), false);
+  }
+});
+
+test('WSL fallback leaves a concurrently created backup and the live file alone', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.target, local);
+  write(f.source, originalJsonc);
+  const compete = `
+def competing_link(target, backup, **kwargs):
+    with open(backup, "xb") as file:
+        file.write(b"another writer")
+    raise OSError(errno.EXDEV, "links unavailable")
+os.link = competing_link
+`;
+  await assert.rejects(applyWithPython(f, 'shared', compete), { code: 3 });
+  assert.equal(read(f.target), local);
+  assert.equal(read(f.backup), 'another writer');
 });
 
 for (const [label, content] of [
@@ -162,6 +262,26 @@ test('recovers WSL MCP sync after interruption in pending state', posixOnly, asy
   assert.equal(read(f.target), local);
   assert.equal(exists(f.backup), false);
   assert.equal(exists(f.state), false);
+});
+
+test('recovers when WSL stopped after linking the backup but before replacing the live file', posixOnly, async context => {
+  for (const mode of ['shared', 'separate']) {
+    const f = fixture(context);
+    write(f.target, local);
+    fs.linkSync(f.target, f.backup);
+    seedState(f, { saved: local, managed: local, pending: pendingSource });
+    write(f.source, originalJsonc);
+
+    assert.equal((await f.apply(mode)).active, mode);
+    if (mode === 'shared') {
+      assert.equal(read(f.target), expectedBytes);
+      assert.equal(read(f.backup), local);
+    }
+    assert.equal((await f.apply('separate')).active, 'separate');
+    assert.equal(read(f.target), local);
+    assert.equal(exists(f.backup), false);
+    assert.equal(exists(f.state), false);
+  }
 });
 
 test('rejects invalid WSL MCP sync state before touching the config or backup', posixOnly, async context => {

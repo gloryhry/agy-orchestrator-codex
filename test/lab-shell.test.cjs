@@ -265,7 +265,7 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   assert.equal(filter.value, '');
   assert.equal(findNode(body, node => node.type === 'url'), endpoint);
   for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
-  assert.match(body.textContent, /Added 1 model/);
+  assert.match(body.textContent, /Saved 1 model/);
   assert.match(body.textContent, /example-model/);
   panel.destroy();
 });
@@ -449,10 +449,72 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   assert.equal(picker.hidden, true);
   assert.match(subscription.textContent, /new-subscription-model/);
   assert.doesNotMatch(modelsRoot.textContent, /ChatGPT 订阅|api\.openai\.com/);
-  assert.match(subscription.textContent, /Added 1 model/);
+  assert.match(subscription.textContent, /Saved 1 model/);
   assert.equal(modelsRoot.hidden, false);
   assert.equal(findButton(subscription, 'Fetch'), undefined, 'only the section header fetches subscription models');
   accounts.destroy();
+});
+
+test('ChatGPT quota shows per-account sources without guessing the exhausted window', async t => {
+  const { sandbox, run, document } = rendererFixture();
+  const now = Math.floor(Date.now() / 1000);
+  const api = {
+    siwcAccounts: async () => [
+      { id: 'acct-a', active: true, sharing: true, status: 'connected', account: { email: 'a@example.test' } },
+      { id: 'acct-b', active: false, sharing: true, status: 'connected', account: { email: 'b@example.test' } },
+    ],
+    siwcQuota: async () => ({
+      bridgeEnabled: false,
+      accounts: [
+        {
+          accountId: 'acct-a', planLabel: 'Plus', quotaAuthStatus: 'connected', source: 'wham-oauth',
+          weekly: { remainingFraction: 0.84, resetsAt: now + 604800 },
+          fiveHour: { remainingFraction: 0.14, resetsAt: now + 18000 },
+          localUsage: { window7d: { inputTokens: 31_000_000, outputTokens: 0, requests: 106 }, window5h: { inputTokens: 5_000_000, outputTokens: 0, requests: 12 } },
+        },
+        {
+          accountId: 'acct-b', planLabel: 'Pro Lite', quotaAuthStatus: 'connected', source: 'codex-bridge',
+          weekly: { remainingFraction: 0 }, fiveHour: null, limitHitAt: now * 1000,
+          localUsage: { window7d: { inputTokens: 7_800_000, outputTokens: 0, requests: 44 }, window5h: { inputTokens: 0, outputTokens: 0, requests: 0 } },
+        },
+      ],
+    }),
+  };
+  run('lab-panel-chatgpt.js');
+  const panel = sandbox.__agyLabUi.mountChatgptAccounts(document.body, { api, lang: 'zh-CN', includeModels: false });
+  t.after(() => panel.destroy());
+  await new Promise(setImmediate);
+
+  const table = findNode(document.body, node => node.dataset.testid === 'agy-lab-chatgpt-accounts-quota');
+  assert.ok(table, 'renders unified quota table');
+  const rowA = findNode(table, node => node.dataset.testid === 'agy-lab-chatgpt-row-acct-a');
+  const rowB = findNode(table, node => node.dataset.testid === 'agy-lab-chatgpt-row-acct-b');
+  assert.match(rowA.textContent, /a@example\.test/);
+  assert.match(rowA.textContent, /Plus/);
+  assert.match(rowA.textContent, /周84%/);
+  assert.match(rowA.textContent, /5h14%/);
+  assert.match(rowA.textContent, /31M · 106 次/);
+  assert.match(rowB.textContent, /Pro Lite/);
+  assert.match(rowB.textContent, /周0%/);
+  assert.match(rowB.textContent, /已达限额/);
+  assert.doesNotMatch(rowB.textContent, /5h/);
+  assert.match(findNode(rowA, node => node.className === 'agy-lab-qpill').title, /ChatGPT 实时额度.*重置/);
+  assert.equal(findNode(rowB, node => node.className === 'agy-lab-qpill').title, '周 剩余 0% · 本机 Codex');
+  assert.equal(findNode(document.body, node => String(node.className || '').includes('agy-lab-qgrid')), undefined);
+});
+
+test('expired ChatGPT windows disappear without losing the source of the remaining window', () => {
+  const { sandbox } = rendererFixture();
+  const state = sandbox.__agyLabUi.createQuotaSnapshotState(() => {});
+  state.accept({ accounts: [{
+    source: 'siwc-header',
+    fiveHour: { remainingFraction: 0.25, resetsAt: Math.floor(Date.now() / 1000) - 60 },
+    weekly: { remainingFraction: 0.75 },
+  }] });
+  const [account] = state.read().accounts;
+  assert.equal(account.fiveHour, null);
+  assert.equal(account.weekly.remainingFraction, 0.75);
+  assert.equal(account.source, 'siwc-header');
 });
 
 test('ChatGPT account changes lock and invalidate the subscription model picker', async () => {
@@ -547,7 +609,7 @@ test('standalone sidebar moves the trigger only when its position after Customiz
   assert.equal(writes, 2, 'moving the anchor requires exactly one more insertion');
 });
 
-test('isEligibleHubSender restricts Lab IPC strictly to top-level loopback HTTPS Hub windows', () => {
+test('isEligibleHubSender restricts Lab IPC to top-level loopback HTTP or HTTPS Hub windows', () => {
   const defaultSession = { name: 'default' };
   const otherSession = { name: 'browser-tab' };
 
@@ -565,11 +627,12 @@ test('isEligibleHubSender restricts Lab IPC strictly to top-level loopback HTTPS
   const webview = makeContents({ id: 3, session: defaultSession, url: 'https://127.0.0.1:45678/', type: 'webview' });
   assert.equal(isEligibleHubSender({ sender: webview, senderFrame: webview.mainFrame }, defaultSession), false);
 
-  // External HTTPS or plain HTTP origins must be rejected.
-  const external = makeContents({ id: 4, session: defaultSession, url: 'https://example.com/' });
-  assert.equal(isEligibleHubSender({ sender: external, senderFrame: external.mainFrame }, defaultSession), false);
   const plainHttp = makeContents({ id: 5, session: defaultSession, url: 'http://127.0.0.1:45678/' });
-  assert.equal(isEligibleHubSender({ sender: plainHttp, senderFrame: plainHttp.mainFrame }, defaultSession), false);
+  assert.equal(isEligibleHubSender({ sender: plainHttp, senderFrame: plainHttp.mainFrame }, defaultSession), true);
+  for (const url of ['http://example.com/', 'https://example.com/', 'file:///tmp/index.html']) {
+    const external = makeContents({ id: 4, session: defaultSession, url });
+    assert.equal(isEligibleHubSender({ sender: external, senderFrame: external.mainFrame }, defaultSession), false);
+  }
 });
 
 test('createLabShell injects only eligible Hub windows, routes openInHub, and broadcasts events', async () => {
@@ -1269,7 +1332,6 @@ test('lab-panel-popover mounts inside the native scrollable quota list instead o
   assert.match(injected.textContent, /Weekly limit/);
 });
 
-
 test('split API forms keep Auto Review and Compact cards mounted and mutually locked during discovery', async () => {
   const { sandbox, run, document } = rendererFixture();
   const baseUrl = 'https://gateway.example.test/v1';
@@ -1408,3 +1470,71 @@ for (const outcome of ['resolve', 'reject']) {
     panel.destroy();
   });
 }
+
+test('Google import binds selections to the displayed preview and discards stale lookups', async () => {
+  const { sandbox } = rendererFixture();
+  const previous = Promise.withResolvers();
+  const batch = [{ label: 'first' }, { label: 'second' }];
+  const single = [{ label: 'one' }];
+  let shown;
+  const preview = sandbox.__agyLabUi.createGoogleImportPreview({
+    googleBackupPreview(text) {
+      if (text === 'old') return previous.promise;
+      return text === 'single' ? single : batch;
+    },
+  }, rows => { shown = rows; });
+
+  const old = preview.preview('old');
+  preview.schedule('new batch');
+  assert.equal(shown.length, 0);
+  assert.equal(await preview.forSubmit('new batch'), null);
+  assert.equal(shown, batch);
+  previous.resolve(single);
+  await old;
+  assert.equal(shown, batch);
+  assert.equal(await preview.forSubmit('new batch'), batch);
+  preview.schedule('new batch ');
+  assert.equal(shown.length, 0);
+  assert.equal(await preview.forSubmit('new batch '), null);
+  assert.equal(await preview.forSubmit('single'), single);
+  preview.invalidate();
+  assert.equal(shown.length, 0);
+});
+
+test('Google import defaults valid rows on and keeps explicit choices across edits without matching by label', async () => {
+  const { sandbox } = rendererFixture();
+  const { preview } = require('../lab/google-import.cjs');
+  const first = { email: 'same@example.test', refresh_token: '1/first-fixture' };
+  const second = { email: 'same@example.test', refresh_token: '1/second-fixture' };
+  const changed = { ...first, refresh_token: '1/changed-fixture' };
+  let checked;
+  const state = sandbox.__agyLabUi.createGoogleImportPreview({
+    googleBackupPreview: text => preview(text, { selectionIds: true }),
+  }, (rows, isSelected) => { checked = Array.from(rows, row => isSelected(row)); });
+
+  const original = JSON.stringify([first, second, { email: 'missing@example.test' }]);
+  const rows = await state.preview(original);
+  assert.doesNotMatch(JSON.stringify(rows), /1\/(first|second)-fixture/);
+  assert.deepEqual(Object.keys(rows[0]), ['label', 'selectionId']);
+  assert.deepEqual(checked, [true, true, false]);
+  state.select(1, false);
+  state.schedule(original + ' ');
+  assert.equal(await state.forSubmit(original + ' '), null);
+  assert.deepEqual(checked, [true, false, false]);
+  const edited = JSON.stringify([second, first, changed], null, 2);
+  state.schedule(edited);
+  assert.equal(await state.forSubmit(edited), null);
+  assert.deepEqual(checked, [false, true, false]);
+  assert.equal((await state.forSubmit(edited)).length, 3);
+  state.select(1, false); // Successfully imported.
+  const single = JSON.stringify(first);
+  state.schedule(single);
+  assert.equal(await state.forSubmit(single), null);
+  assert.deepEqual(checked, [false]);
+  state.invalidate();
+  await state.preview(JSON.stringify([first, first]));
+  assert.deepEqual(checked, [true, true]);
+  state.select(0, false);
+  await state.preview(JSON.stringify([first, first], null, 2));
+  assert.deepEqual(checked, [false, true]);
+});
