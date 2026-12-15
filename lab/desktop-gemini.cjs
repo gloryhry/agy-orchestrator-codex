@@ -2,6 +2,7 @@
 
 const { randomBytes } = require('node:crypto');
 const { createDesktopGeminiHandler, isGeminiRestPath } = require('./gemini-rest.cjs');
+const { placeholderNumber } = require('./native-model-slots.cjs');
 
 // Only the desktop's secondary, custom-model client uses these two variables.
 // The primary client keeps its native saved Gemini key and Google endpoint.
@@ -20,10 +21,19 @@ function desktopGemini({ route, slotTable, listConnections, appDataDir }) {
     models(planners = []) {
       // Use the exact same slots, labels, visibility and effort groups as Cloud Code.
       const models = Object.create(null);
-      for (const { id, maxTokens, maxOutputTokens } of planners) {
-        if (typeof id !== 'string' || !id || id.startsWith('agy-ext-') || !Number.isSafeInteger(maxTokens)) continue;
-        models[id] = { maxTokens, maxOutputTokens: Number.isSafeInteger(maxOutputTokens) ? maxOutputTokens : 0 };
+      const reserved = [];
+      for (const { id, model, maxTokens, maxOutputTokens } of planners) {
+        // A native row can have an enum without a usable or unique model ID.
+        if (Number.isSafeInteger(model)) reserved.push(placeholderNumber(model));
+        if (typeof id !== 'string' || !id || id.startsWith('agy-ext-') || id === 'gemini-pro-orchestrator-lab') continue;
+        const entry = {};
+        if (Number.isSafeInteger(maxTokens)) {
+          entry.maxTokens = maxTokens;
+          entry.maxOutputTokens = Number.isSafeInteger(maxOutputTokens) ? maxOutputTokens : 0;
+        }
+        models[id] = entry;
       }
+      if (reserved.length) slotTable.assign([], reserved);
       const catalogue = route.rewriteCatalogue({ models, agentModelSorts: [{ groups: [] }] });
       const [visible, ...hidden] = catalogue.agentModelSorts[0].groups;
       const ids = visible?.modelIds ?? [];

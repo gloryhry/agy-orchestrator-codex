@@ -19,10 +19,8 @@ let activeInventory;
 let gemini;
 let skippedByConnection = new Map();
 
-function skippedModelLabels(connectionId) {
-  return skippedByConnection.get(connectionId)?.map(
-    variant => (variant.orchestratorExec ? `${variant.label}（编排执行上下文）` : variant.label),
-  );
+function skippedModelLevels(connectionId) {
+  return skippedByConnection.get(connectionId);
 }
 
 function inventoryPath() {
@@ -59,7 +57,7 @@ function nativeRoute() {
   const { app } = require('electron');
   const connections = require('./connections.cjs');
   const { generate } = require('./provider.cjs');
-  const { SlotTable } = require('./native-models.cjs');
+  const { SlotTable, skippedLevels } = require('./native-models.cjs');
   const { SignatureStore } = require('./native-signatures.cjs');
   const { createNativeRoute } = require('./native-route.cjs');
   const { PromptStability } = require('./prompt-stability.cjs');
@@ -82,7 +80,8 @@ function nativeRoute() {
     }),
     includeOrchestratorExec: true,
     onCatalogueSkipped(variants) {
-      skippedByConnection = Map.groupBy(variants, variant => variant.connectionId);
+      const groups = Map.groupBy(variants, variant => variant.connectionId);
+      skippedByConnection = new Map(Array.from(groups, ([id, group]) => [id, skippedLevels(group)]));
     },
   });
   gemini = require('./desktop-gemini.cjs').desktopGemini({
@@ -144,5 +143,5 @@ function closeProxyOnQuit(app) {
 
 module.exports = {
   geminiModels, geminiEnvironment, closeProxyOnQuit,
-  sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels, autoReviewController, compactController,
+  sharedProxy, cloudEndpoint, inventoryPath, skippedModelLevels, autoReviewController, compactController,
 };

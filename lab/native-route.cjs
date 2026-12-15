@@ -57,7 +57,7 @@ function addReportedUsage(result, usage, attemptUsageStatus) {
   }
 }
 
-async function generateWithOfferedTools(generate, options, offered, stream, result) {
+async function generateWithOfferedTools(generate, options, createReply, stream, result) {
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = options.request;
@@ -67,7 +67,7 @@ async function generateWithOfferedTools(generate, options, offered, stream, resu
     // Don't start a billable correction behind a blocked heartbeat.
     if (stream.draining) await stream.draining;
     options.signal.throwIfAborted();
-    let reply = screenReply(offered);
+    let reply = createReply();
     let usage, cacheWriteTokens, attemptUsageStatus, currentAttempt;
     const flushAttemptUsage = () => {
       addReportedUsage(result, usage, attemptUsageStatus);
@@ -90,7 +90,7 @@ async function generateWithOfferedTools(generate, options, offered, stream, resu
     try {
       const outcome = await generate({
         ...options, request,
-        canRetryStream: stream.canRetryStream,
+        canRetryStream: () => !reply.blocked && stream.canRetryStream(),
         // Counts every initiated POST attempt (including pre-send connect failures; see attempts[].failedBeforeSending).
         onPost: wire => {
           flushAttemptUsage();
@@ -112,7 +112,7 @@ async function generateWithOfferedTools(generate, options, offered, stream, resu
             }
           }
           // A failed attempt may have held an unoffered tool call without forwarding it.
-          if (reply.rejected.length || reply.dropped) reply = screenReply(offered);
+          if (reply.rejected.length || reply.dropped) reply = createReply();
         },
         onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
           (result.transportFailures ??= []).push({
@@ -147,13 +147,24 @@ async function generateWithOfferedTools(generate, options, offered, stream, resu
     } finally {
       // Stream usage is cumulative within a POST; count its last report once.
       flushAttemptUsage();
+      const unoffered = reply.rejected.length + reply.dropped;
+      if (unoffered) result.unofferedCalls = (result.unofferedCalls || 0) + unoffered;
     }
-    const unoffered = reply.rejected.length + reply.dropped;
-    if (unoffered) result.unofferedCalls = (result.unofferedCalls || 0) + unoffered;
+    if (reply.blocked) throw new Error('模型只返回了本轮未提供的工具，已停止执行。');
     if (!reply.rejected.length) return;
     if (result.generations >= maxGenerations) throw new Error('模型多次调用本轮未提供的工具，已停止自动续写。');
     request = reply.continued(request);
   }
+}
+
+function callableToolNames(request) {
+  const calling = request.toolConfig?.functionCallingConfig;
+  if (calling?.mode === 'NONE') return new Set();
+  if (request.tools == null && !calling?.allowedFunctionNames?.length) return undefined;
+  const names = declaredToolNames(request);
+  if (!calling?.allowedFunctionNames?.length) return names;
+  const requested = new Set(calling.allowedFunctionNames);
+  return new Set([...names].filter(name => requested.has(name)));
 }
 
 // Sends a stable tool list and system prompt, stating changes after the history. The official
@@ -318,10 +329,10 @@ function createNativeRoute({
         // Only Auto Review shares a static prompt and tool set across conversations.
         const key = isReview ? `agy-lab-review-${digest(connectionId, connection.model)}`
           : `agy-lab-compact-${digest(connectionId, connection.model, sessionId || '')}`;
-        const offered = declaredToolNames(original);
+        const offered = callableToolNames(original);
         prepared = {
           request: original, cache: { key, session: isReview || sessionId ? key : undefined },
-          offered: offered.size ? offered : undefined,
+          offered: offered?.size ? offered : undefined,
         };
       } else {
         prepared = await cacheFor(connection, original, variant.effort, stability,
@@ -364,7 +375,10 @@ function createNativeRoute({
     };
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
-    let liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
+    const allowed = offered ?? callableToolNames(original);
+    const phaseTools = {};
+    const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools });
+    let liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     let responseHeaders;
     let limitHit = false;
@@ -373,7 +387,7 @@ function createNativeRoute({
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
         signal: controller.signal, cache, onPhase: liveActivity?.update,
         onResponseHeaders: headers => { responseHeaders = headers; },
-      }, offered, stream, result);
+      }, createReply, stream, result);
       if (stream.draining) await stream.draining;
       controller.signal.throwIfAborted();
       const produced = stream.sentChunk;
@@ -432,6 +446,7 @@ function createNativeRoute({
       writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
       const keepalives = stream.close();
+      if (Object.keys(phaseTools).length) result.phaseTools = phaseTools;
       if (keepalives) result.hostKeepalives = keepalives;
       if (keepalives || result.cancelled || result.transportFailures) {
         result.durationMs = Math.round(performance.now() - startedAt);

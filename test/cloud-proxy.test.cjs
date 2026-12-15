@@ -572,11 +572,28 @@ test('cleans up spooled Google uploads on interrupted upload, early upstream rej
     await new Promise(resolve => upstream.close(resolve));
   });
   const payload = Buffer.from(`{"request":{"data":"${'r'.repeat(65536)}"},"model":"gemini-big"}`);
+  // Windows removes the named spool on handle close. The HTTP response can
+  // arrive first, so observe actual cleanup without shutting down the proxy.
+  const released = Promise.withResolvers();
+  const open = fs.promises.open.bind(fs.promises);
+  const watchOpen = context.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (path.dirname(file) === spoolDir) {
+      const close = handle.close.bind(handle);
+      context.mock.method(handle, 'close', async () => {
+        await close();
+        released.resolve();
+      });
+    }
+    return handle;
+  });
   const rejected = await fetch(rejectProxy.url + endpoint, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: payload,
   });
   assert.equal(rejected.status, 413);
   assert.equal(await rejected.text(), 'upstream rejected spooled upload');
+  await released.promise;
+  watchOpen.mock.restore();
   assert.deepEqual(fs.readdirSync(spoolDir), []);
 
   // 3. proxy.close() while a spooled forward is waiting on a stalled upstream.

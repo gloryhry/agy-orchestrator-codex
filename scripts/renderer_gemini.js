@@ -6,6 +6,8 @@ async function agyLabGeminiStatus(status, create, proto, service) {
         !window.__agyLabBridge?.invoke) return status;
     try {
         const planners = await agyLabLocalPlannerModels(service, config.clientModelConfigs);
+        const coordinator = agyLabCoordinatorValue(status.remoteCascadeModelConfigOverride);
+        if (Number.isSafeInteger(coordinator)) planners.push({model: coordinator});
         const lab = await window.__agyLabBridge.invoke('gemini-external-models', planners);
         return agyLabAppendGeminiModels(status, lab, create, proto);
     } catch (error) {
@@ -14,31 +16,44 @@ async function agyLabGeminiStatus(status, create, proto, service) {
     }
 }
 
-// ClientModelConfig omits numeric windows. Only send local model IDs and
-// token counts across the bridge, never the native account or its catalogue.
+// Reserve native choices even if their context limits are unavailable.
+// Only send local model IDs, enum values and token counts across the bridge.
 async function agyLabLocalPlannerModels(service, options) {
-    if (!service?.agyLabLocalCatalogue) return [];
+    let models;
     try {
-        const {response} = await service.agyLabLocalCatalogue();
-        const planners = [];
-        for (const {modelId, disabled} of options) {
-            const entry = response?.models?.[modelId];
-            if (disabled || !entry?.maxTokens) continue;
-            planners.push({id: modelId, maxTokens: entry.maxTokens, maxOutputTokens: entry.maxOutputTokens});
-        }
-        return planners;
+        models = (await service?.agyLabLocalCatalogue?.())?.response?.models;
     } catch {
         console.warn('[AGY Lab] Gemini planner windows unavailable. Using saved model limits.');
-        return [];
     }
+    const planners = [];
+    for (const {modelId, disabled, modelOrAlias, agyLabByok} of options) {
+        if (agyLabByok || modelId === 'gemini-pro-orchestrator-lab') continue;
+        const entry = !disabled && models?.[modelId];
+        const choice = modelOrAlias?.choice;
+        const planner = {id: modelId};
+        if (choice?.case === 'model' && Number.isSafeInteger(choice.value)) planner.model = choice.value;
+        if (entry?.maxTokens) {
+            planner.maxTokens = entry.maxTokens;
+            planner.maxOutputTokens = entry.maxOutputTokens;
+        }
+        if (planner.model || planner.maxTokens) planners.push(planner);
+    }
+    return planners;
+}
+
+function agyLabIsCoordinator(item) {
+    return /^gemini-pro-(?:coordinator$|orchestrator(?:-|$))/.test(item.modelId);
+}
+
+function agyLabCoordinatorValue(remote) {
+    const original = remote?.clientModelConfigs?.find(item =>
+        agyLabIsCoordinator(item) && !item.disabled && item.modelOrAlias?.choice?.case === 'model');
+    return original?.modelOrAlias.choice.value;
 }
 
 function agyLabKeyRow(config, remote, fallback, create, proto) {
-    const isRow = item => /^gemini-pro-(?:coordinator$|orchestrator(?:-|$))/.test(item.modelId);
-    if (config.clientModelConfigs.some(item => isRow(item) || item.label === 'Orchestrator')) return;
-    const original = remote?.clientModelConfigs?.find(item =>
-        isRow(item) && !item.disabled && item.modelOrAlias?.choice?.case === 'model');
-    const value = original?.modelOrAlias.choice.value ?? proto.Model[fallback.model?.replace(/^MODEL_/, '')];
+    if (config.clientModelConfigs.some(item => agyLabIsCoordinator(item) || item.label === 'Orchestrator')) return;
+    const value = agyLabCoordinatorValue(remote) ?? proto.Model[fallback.model?.replace(/^MODEL_/, '')];
     if (!value || config.clientModelConfigs.some(item => item.modelOrAlias?.choice?.value === value)) return;
     // The coordinator asks the cloud to select roles. Local keys require an explicit pair.
     return create(proto.ClientModelConfigSchema, {
