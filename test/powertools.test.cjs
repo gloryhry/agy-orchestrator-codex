@@ -905,6 +905,34 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.ok(dashRes.accountEmails.includes('alpha@gmail.com'));
   assert.ok(dashRes.accountEmails.includes('beta@gmail.com'));
 
+  await t.test('a disconnected SSH session is visible in the local dashboard without borrowing a Google login', async () => {
+    const { openUsageStore } = require('../lab/ssh-usage-store.cjs');
+    const { usageRecords } = require('../lab/ssh-usage-records.cjs');
+    const store = openUsageStore(path.join(userData, 'powertools'));
+    const target = { hostId: 'alpha-host', conversationId: 'alpha-chat', trajectoryId: 'alpha-trajectory' };
+    const createdAt = new Date(Date.now() - 60000).toISOString();
+    const chatModel = {
+      modelDisplayName: 'gpt-6 · ChatGPT', chatStartMetadata: { createdAt }, streamingDuration: '2s',
+      timeToFirstToken: '1s', usage: { inputTokens: 50, cacheReadTokens: 150, outputTokens: 80 },
+    };
+    try {
+      store.record({ ...target, records: usageRecords({ ...target, generations: [{ chatModel }] }),
+        cursor: { generatorOffset: 1, stepOffset: 1, lastModifiedTime: createdAt } });
+    } finally {
+      store.close();
+    }
+    const dashboard = await callRpc('dashboard', { accountKey: 'alpha@gmail.com', knownDataVersion: dashRes.dataVersion });
+    assert.deepEqual(dashboard.devices.map(d => d.deviceId), ['local', 'ssh']);
+    const remote = dashboard.requests.filter(row => row.deviceId === 'ssh');
+    assert.equal(remote.length, 1);
+    assert.equal(remote[0].tps, 40);
+    assert.equal(remote[0].cacheHitPercent, 75);
+    assert.equal(remote[0].accountEmail, undefined);
+    assert.equal(remote[0].isSshPeer, true);
+    assert.equal(dashboard.totalRequests, dashRes.totalRequests + 1);
+    assert.equal(dashboard.syncStatus, null);
+  });
+
   // Manual pricing overrides persist via RPC and immediately update dashboard pricing without breaking reset.
   const setPriceRes = await callRpc('pricing.setOverride', {
     model: 'gpt-6.2-sol · ChatGPT 订阅 Fast',
@@ -1345,6 +1373,28 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
     },
   });
   assert.equal(allUnstarted.match(reqs[0]), false, 'untouched official Gemini stays excluded when unstarted');
+  const remoteGemini = { ...reqs[0], deviceId: 'ssh', isSshPeer: true, timestampMs: now - 86400000 };
+  assert.equal(allUnstarted.match(remoteGemini), true, 'an untouched local quota cannot exclude remote Google usage');
+  assert.equal(allUnstarted.match({ ...remoteGemini, timestampMs: now - 8 * 86400000 }), false);
+  const panels = fs.readFileSync(path.join(bundledDir, 'lib', 'native-panels.js'), 'utf8');
+  const eventDefault = panels.slice(panels.indexOf('const hasActiveRows=Boolean(activeEmail&&raw.some'),
+    panels.indexOf('const [userPickedAccount,setUserPickedAccount]=R.useState(()=>hasInitAccount)'));
+  const initialAccount = (raw, initialFilter) => vm.runInNewContext(eventDefault + '\naccountFilter', {
+    raw, initialFilter, isRemoteSsh: false, activeEmail: 'local@example.com', showAccountFilter: true,
+    R: { useState: init => [init()] },
+  });
+  const localRows = [{ accountEmail: 'local@example.com' }];
+  assert.equal(initialAccount(localRows), 'local@example.com');
+  assert.equal(initialAccount([...localRows, remoteGemini]), 'all');
+  assert.equal(initialAccount([...localRows, remoteGemini], { account: 'local@example.com' }), 'local@example.com');
+  const sourceLogic = panels.slice(panels.indexOf('const sshOnly=effectiveDeviceFilter'), panels.indexOf('const setLabSourceFilter='));
+  const sourceFor = (device, viewState = {}) => vm.runInNewContext(sourceLogic + '\neffectiveLabSourceFilter', {
+    effectiveDeviceFilter: device, preset: 'weeklyQuota', viewState, showLabSourceFilter: true,
+    labSourceItems: [['google'], ['chatgpt'], ['all']],
+  });
+  assert.equal(sourceFor('all'), 'google');
+  assert.equal(sourceFor('ssh'), 'all');
+  assert.equal(sourceFor('ssh', { userPickedLabSource: true, labSourceFilter: 'chatgpt' }), 'chatgpt');
   assert.equal(allUnstarted.match(reqs[1]), true, 'external model still matches within rolling 7-day window');
   const unstartedSummary = summarizeRequests([
     { ...reqs[1], id: 'u1', timestampMs: now - 5 * 86400000 },

@@ -604,3 +604,43 @@ test('cancelled Compact generation does not retry or fall back to the original m
   assert.deepEqual(generated, [API.model]);
   assert.equal(tracker.countOf('cancelled', LAB_MODEL), 1);
 });
+
+for (const committed of [false, true]) {
+  test('Compact ' + (committed ? 'never falls back after heartbeat headers' : 'hands the heartbeat to its fallback once'), async t => {
+    const { EventEmitter } = require('node:events');
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const writes = [];
+    const response = Object.assign(new EventEmitter(), {
+      writeHead() { this.headersSent = true; },
+      write(block) { writes.push(block); return true; },
+      end(block) { if (block) writes.push(block); this.writableEnded = true; },
+    });
+    const generated = [];
+    const tracker = createCompactTracker();
+    tracker.recordModelSuccess('heartbeat', LAB_MODEL, 100);
+    const route = createNativeRoute({
+      listConnections: () => [LAB], getConnection: async () => LAB, signatures: new SignatureStore(),
+      compactTracker: tracker,
+      compact: { isModelOverrideActive: () => true, resolve: async () => ({
+        connection: API, variant: { connectionId: API.id }, targetKey: 'connection:api',
+      }) },
+      generate: async ({ connection, onChunk }) => {
+        generated.push(connection.model);
+        if (connection === API) {
+          if (committed) t.mock.timers.tick(60_000);
+          throw new Error('summary unavailable');
+        }
+        t.mock.timers.tick(60_000);
+        await onChunk(chunk('fallback summary'));
+      },
+    });
+    const result = await route.handle({ model: LAB_MODEL, requestType: 'checkpoint',
+      request: { sessionId: 'heartbeat', contents: [{ role: 'user', parts: [{ text: 'Summarize.' }] }] } }, response);
+    assert.deepEqual(generated, committed ? [API.model] : [API.model, LAB.model]);
+    assert.equal(writes.filter(block => block === '\r\n\r\n').length, 1);
+    assert.equal(writes.length, 2);
+    assert.match(writes[1], committed ? /summary unavailable/ : /fallback summary/);
+    assert.equal(Boolean(result.compactFallback), !committed);
+    assert.equal(tracker.countOf('heartbeat', LAB_MODEL), committed ? 1 : 0);
+  });
+}

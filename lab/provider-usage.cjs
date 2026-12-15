@@ -12,6 +12,7 @@ function classifyUsageCounts(counts, hadInvalid = false) {
 
 function usageTracker(onUsage, { onDiagnostic } = {}) {
   const latest = {};
+  const peaks = {};
   let sawInvalid = false;
   return usage => {
     if (!usage) return;
@@ -27,11 +28,17 @@ function usageTracker(onUsage, { onDiagnostic } = {}) {
         usage.prompt_tokens_details?.cache_write_tokens ?? usage.cache_creation_input_tokens,
     };
     let reported = false;
+    let advanced = false;
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined || value === null) continue;
       if (!Number.isSafeInteger(value) || value < 0) {
         sawInvalid = true;
         continue;
+      }
+      // Keep corrections for accounting. Replaying an earlier count cannot extend the wait.
+      if (value > (peaks[key] ?? 0)) {
+        peaks[key] = value;
+        advanced = true;
       }
       latest[key] = value;
       reported = true;
@@ -47,7 +54,7 @@ function usageTracker(onUsage, { onDiagnostic } = {}) {
     if (outputTokenCount !== undefined) {
       gemini.candidatesTokenCount = Math.max(0, outputTokenCount - (gemini.thoughtsTokenCount ?? 0));
     }
-    return { metadata: gemini, cacheWriteTokens, counts };
+    return { metadata: gemini, cacheWriteTokens, counts, advanced };
   };
 }
 

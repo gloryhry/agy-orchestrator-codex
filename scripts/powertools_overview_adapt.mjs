@@ -3,6 +3,15 @@
 import path from 'node:path';
 
 function patchOverviewPanels(src, replaceOnce) {
+  // A remote call belongs to no known local login. Keep explicit choices but
+  // don't automatically filter these rows away when an account is active.
+  src = replaceOnce(src,
+    'const autoAccountFilter=(!isRemoteSsh&&!defaultAllAccounts&&showAccountFilter&&hasActiveRows&&activeEmail)',
+    "const autoAccountFilter=(!isRemoteSsh&&!defaultAllAccounts&&showAccountFilter&&hasActiveRows&&activeEmail&&!dashboard?.devices?.some(d=>d.kind==='ssh'))",
+    'include SSH usage unless an account was explicitly selected');
+  const activeRows = "const hasActiveRows=Boolean(activeEmail&&raw.some(r=>String(r?.accountEmail||'').trim().toLowerCase()===activeEmail)";
+  src = replaceOnce(src, activeRows + ');', activeRows + '&&!raw.some(r=>r?.isSshPeer));',
+    'keep SSH usage visible in the request table and on refresh');
   src = replaceOnce(
     src,
     `      const baseScopedRequests=useMemo(()=>!dashboard||(effectiveAccountFilter==='all'&&effectiveDeviceFilter==='all')?allRequests:allRequests.filter(r=>{
@@ -27,9 +36,12 @@ function patchOverviewPanels(src, replaceOnce) {
         ...(hasExternalReqs?[['external',text('外接模型','External')]]:[]),
         ['all',text('全部','All')]
       ]:[];
-      const rawLabSourceFilter=viewState.userPickedLabSource?(viewState.labSourceFilter||'google'):(preset==='weeklyQuota'?'google':'all');
+      const sshOnly=effectiveDeviceFilter==='ssh';
+      const defaultLabSource=preset==='weeklyQuota'&&!sshOnly?'google':'all';
+      const rawLabSourceFilter=viewState.userPickedLabSource?(viewState.labSourceFilter||'google'):defaultLabSource;
       const validLabSource=labSourceItems.some(([id])=>id===rawLabSourceFilter);
-      const effectiveLabSourceFilter=showLabSourceFilter?(validLabSource?rawLabSourceFilter:(preset==='weeklyQuota'?'google':'all')):'all';
+      const selectedLabSource=validLabSource?rawLabSourceFilter:defaultLabSource;
+      const effectiveLabSourceFilter=showLabSourceFilter?selectedLabSource:'all';
       const setLabSourceFilter=next=>updateViewState({labSourceFilter:next,userPickedLabSource:true,modelFilter:null});
       const baseScopedRequests=useMemo(()=>allRequests.filter(r=>{
         const deviceOk=effectiveDeviceFilter==='all'||r?.deviceId===effectiveDeviceFilter;
@@ -51,12 +63,13 @@ function patchOverviewPanels(src, replaceOnce) {
       const rawRange=dashboard?D.dateRange(preset,now,{start,end,oldestTimestamp,account:env.account?.(),estimates:env.estimates?.(),accounts:env.accounts?.(),quotaSamples:dashboard?.quotaSamples,email:rangeEmail,filterByEmail:effectiveAccountFilter!=='all',activeEmail,fetchedAtMs:env.accountFetchedAt?.()}):null;
       const labActiveChatgpt=globalThis.__agyLabManaged?(env.labQuota?.()?.chatgpt?.accounts?.find(a=>a?.active)||env.codexQuota?.()||null):null;
       R.useEffect?.(()=>{
-        if(globalThis.__agyLabManaged&&!isRemoteSsh&&effectiveLabSourceFilter==='chatgpt'&&!labActiveChatgpt){
+        if(globalThis.__agyLabManaged&&!isRemoteSsh&&!sshOnly&&effectiveLabSourceFilter==='chatgpt'&&!labActiveChatgpt){
           void env.refreshLabQuota?.(false);
         }
-      },[isRemoteSsh,effectiveLabSourceFilter,Boolean(labActiveChatgpt)]);
+      },[isRemoteSsh,sshOnly,effectiveLabSourceFilter,Boolean(labActiveChatgpt)]);
       const range=(()=>{
         if(!rawRange||preset!=='weeklyQuota')return rawRange;
+        if(sshOnly)return {start:now-7*864e5,end:now,status:'fallback',source:'ssh',pools:[],activePools:[]};
         if(effectiveLabSourceFilter==='chatgpt'){
           const wkResetMs=labActiveChatgpt?.weekly?.resetsAt?labActiveChatgpt.weekly.resetsAt*1000:null;
           const startMs=wkResetMs&&wkResetMs>now?wkResetMs-7*864e5:now-7*864e5;
@@ -74,19 +87,21 @@ function patchOverviewPanels(src, replaceOnce) {
     src,
     `      const rangeSummaryText=preset==='weeklyQuota'
         ?weeklyLabel`,
-    `      const sourceWeeklyLabel=effectiveLabSourceFilter==='chatgpt'
+    `      const labWeeklyLabel=range?.status==='unstarted'&&baseScopedRequests.some(r=>r.isSshPeer)
+        ?text('本机周限额尚未使用 · SSH 最近 7 天','Local quota untouched · Last 7 days for SSH'):weeklyLabel;
+      const sourceWeeklyLabel=effectiveLabSourceFilter==='chatgpt'
         ?(range?.resetTimeMs?text(\`\${fmtCycleFull(range.start)} - 现在（ChatGPT \${fmtCycleShort(range.resetTimeMs)} 重置）\`,\`\${fmtCycleFull(range.start)} - Now (ChatGPT resets \${fmtCycleShort(range.resetTimeMs)})\`):text('最近 7 天（ChatGPT 订阅）','Last 7 days (ChatGPT subscription)'))
         :effectiveLabSourceFilter==='external'
           ?text('最近 7 天（外接模型）','Last 7 days (external models)')
-          :weeklyLabel;
+          :labWeeklyLabel;
       const rangeSummaryText=preset==='weeklyQuota'
-        ?sourceWeeklyLabel`,
+        ?(sshOnly?text('最近 7 天（SSH）','Last 7 days (SSH)'):sourceWeeklyLabel)`,
     'native-panels.js Overview source-aware weekly label',
   );
   src = replaceOnce(
     src,
     `      const showWeeklySourceNote=Boolean(!opts.syncSharedQuotaPool&&showAccountFilter&&accountEmails.length>1&&effectiveAccountFilter==='all'&&preset==='weeklyQuota');`,
-    `      const showWeeklySourceNote=Boolean(!opts.syncSharedQuotaPool&&showAccountFilter&&(effectiveLabSourceFilter==='google'||effectiveLabSourceFilter==='all')&&accountEmails.length>1&&effectiveAccountFilter==='all'&&preset==='weeklyQuota');`,
+    `      const showWeeklySourceNote=Boolean(!sshOnly&&!opts.syncSharedQuotaPool&&showAccountFilter&&(effectiveLabSourceFilter==='google'||effectiveLabSourceFilter==='all')&&accountEmails.length>1&&effectiveAccountFilter==='all'&&preset==='weeklyQuota');`,
     'native-panels.js Overview source-aware weekly note',
   );
   src = replaceOnce(
@@ -136,5 +151,17 @@ function patchOverviewPanels(src, replaceOnce) {
 }
 
 export async function adaptOverviewSources(libDir, { patchFile, replaceOnce }) {
+  // Only the dashboard gets SSH usage. Keep it out of local quota estimates,
+  // account attribution, sync, and network-facing services.
+  await patchFile(path.join(libDir, 'native-host.mjs'), source => {
+    let src = replaceOnce(source, 'labChatgptQuota = null,', 'labChatgptQuota = null, labSshUsage = null,',
+      'native-host.mjs SSH usage source');
+    src = replaceOnce(src, '          const data = sshHost\n', '          const baseUsage = sshHost\n',
+      'native-host.mjs local dashboard source');
+    return replaceOnce(src, '          const safetyDevice = data.localDevice || null;',
+      `          const data = labMode && !sshHost && !isSshWindow() && labSshUsage
+            ? labSshUsage.dashboard(baseUsage) : baseUsage;
+          const safetyDevice = data.localDevice || null;`, 'native-host.mjs combine SSH dashboard');
+  });
   await patchFile(path.join(libDir, 'native-panels.js'), source => patchOverviewPanels(source, replaceOnce));
 }
