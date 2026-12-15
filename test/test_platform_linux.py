@@ -329,6 +329,17 @@ async function failedLanguageServer(code, headless) {
     }
 // TRAY_END
 """
+        activity_tray = original.replace(
+            """        if (traySettingChangedDuringInit) syncTray(true);
+        if (!traySettingChangedDuringInit) {
+            syncTray(initialRunInBackground);
+        }""",
+            """        const computer_1 = { isComputerTrayActive: () => traySettingChangedDuringInit };
+        let computerTrayActive;
+        const refreshTray = () => syncTray(initialRunInBackground || computerTrayActive);
+        computerTrayActive = (0, computer_1.isComputerTrayActive)();
+        refreshTray();""",
+        )
         script = """
 const fs = require('node:fs'), vm = require('node:vm');
 const source = fs.readFileSync(process.argv[1], 'utf8').split('// TRAY_BEGIN')[1].split('// TRAY_END')[0];
@@ -362,11 +373,12 @@ console.log(JSON.stringify(events));
                            ["create", "lab", "native", "ready"]]),
                 ("other", [["create", "lab", "native"], ["create", "native"]]),
             ):
-                with self.subTest(variant=variant):
-                    main.write_text(original, encoding="utf-8")
-                    patch_main(app, linux_desktop=variant == "linux")
-                    result = subprocess.check_output(["node", "-e", script, str(main), variant], text=True)
-                    self.assertEqual(json.loads(result), expected)
+                for mode, source in (("background", original), ("activity", activity_tray)):
+                    with self.subTest(variant=variant, mode=mode):
+                        main.write_text(source, encoding="utf-8")
+                        patch_main(app, linux_desktop=variant == "linux")
+                        result = subprocess.check_output(["node", "-e", script, str(main), variant], text=True)
+                        self.assertEqual(json.loads(result), expected)
 
 
 class LinuxRuntimePatchTest(unittest.TestCase):
@@ -484,7 +496,7 @@ class LinuxSourceTest(unittest.TestCase):
             b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()
             + b"Z.txt\0" + hashlib.sha256(b"last").digest()
         ).hexdigest()
-        for version in ("2.38.0", "2.39.0", "2.40.0"):
+        for version in ("2.38.0", "2.39.0", "2.40.0", "2.41.1"):
             with (
                 self.subTest(version=version),
                 patch.dict(VERSIONS, {}, clear=True),
@@ -533,9 +545,9 @@ class LinuxVersionAndArchiveTest(unittest.TestCase):
         for version, digest in LINUX_X64_SERVER_SHA256.items():
             if version in VERSIONS:
                 self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1"})
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
-        self.assertEqual({"2.39.0", "2.40.0"}, set(LINUX_ARM64_APP_SHA256))
+        self.assertEqual({"2.39.0", "2.40.0", "2.41.1"}, set(LINUX_ARM64_APP_SHA256))
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256) | {"2.35.1", "2.35.2"})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")

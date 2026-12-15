@@ -319,17 +319,18 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             # Legacy clients only accept the exact value of cliSupportedVersion, not the version list.
             self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
             self.assertEqual(manifest["cliSupportedVersions"], list(release_manifest.SUPPORTED_CLI_VERSIONS))
-            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.30")
+            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.31")
             self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
             self.assertEqual(manifest["sshServerArm64Version"], "2.38.0")
-            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0", "2.40.0"])
-            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0", "2.40.0"])
+            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0", "2.40.0", "2.41.1"])
+            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0", "2.40.0", "2.41.1"])
             self.assertEqual(manifest["zhCompatible"], ["2.38.0"])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])
             self.assertIn("2.39.0", manifest["supportedAntigravity"]["darwin-arm64"])
             for target in ("darwin-arm64", "darwin-x64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"):
                 self.assertIn("2.40.0", manifest["supportedAntigravity"][target])
+                self.assertIn("2.41.1", manifest["supportedAntigravity"][target])
             self.assertEqual(
                 manifest["assets"][lite.name]["sha256"],
                 hashlib.sha256(lite.read_bytes()).hexdigest(),

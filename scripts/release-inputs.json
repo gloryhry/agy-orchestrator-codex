@@ -7,33 +7,33 @@
     "context_speed_url": "https://github.com/Fanch-hui/agy-context-speed.git",
     "context_speed_commit": "d4344b103dcb25fc97462a1142b804b3a32d3a1c"
   },
-  "antigravity_version": "2.40.0",
+  "antigravity_version": "2.41.1",
   "electron_version": "44.9.1",
   "electron_checksums_url": "https://github.com/electron/electron/releases/download/v44.9.1/SHASUMS256.txt",
   "platforms": {
     "linux": {
       "arch": "x64",
-      "source_filename": "Antigravity-2.40.0-linux-x64.tar.gz",
-      "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/linux-x64/Antigravity.tar.gz",
-      "source_sha256": "882cc0a539c703a7c568af7d57975cb66e4977df19843a90b0058829feb6866a",
+      "source_filename": "Antigravity-2.41.1-linux-x64.tar.gz",
+      "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-x64/Antigravity.tar.gz",
+      "source_sha256": "d9ba40ffc6733c6ce19ce52e3dcb92c354505a8c20f1da7538b10d6591ca2839",
       "electron_filename": "electron-v44.9.1-linux-x64.zip",
       "electron_sha256": "994bc3664cc3ac55b50c21a58d345cf8322003d37f5439a81801e3267e6145e2"
     },
     "windows": {
       "arch": "x64",
-      "source_filename": "Antigravity-2.40.0-windows-x64.exe",
-      "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/windows-x64/Antigravity-x64.exe",
+      "source_filename": "Antigravity-2.41.1-windows-x64.exe",
+      "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/windows-x64/Antigravity-x64.exe",
       "electron_filename": "electron-v44.9.1-win32-x64.zip",
       "electron_sha256": "41bd7900bd42d0f49110a81617876137041fbbf473466920248ddb076349ef91",
-      "source_sha256": "303a0ba884ff7d4ca9b286f792e52b1a0a31cbf2da6389f5d50301f6ef24cd40"
+      "source_sha256": "18a2027706dbf7f556fbfaea71ad50f1cc8cb9508d4b10d3b2ae698a9f8f053e"
     },
     "macos": {
       "arch": "arm64",
-      "source_filename": "Antigravity-2.40.0-darwin-arm64.dmg",
-      "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/darwin-arm/Antigravity.dmg",
+      "source_filename": "Antigravity-2.41.1-darwin-arm64.dmg",
+      "source_url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/darwin-arm/Antigravity.dmg",
       "electron_filename": "electron-v44.9.1-darwin-arm64.zip",
       "electron_sha256": "ff597552c9c7b0b16c39a7fb93a346ee7148afbd372ebcf0c18415482c49fbea",
-      "source_sha256": "fa67452f2dabef71aebafa351896f9c75f60f736d37ae6d580cf0b4872ba0af9"
+      "source_sha256": "24a9764c09b053d71d9c43239430dd12d8064550eb94d5cc29f4f8a2f239d3ea"
     }
   },
   "nsis": {
