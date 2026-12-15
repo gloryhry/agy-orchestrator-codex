@@ -157,19 +157,30 @@ def patch_linux_runtime(app_root):
     update_file(app_root / "dist/tray.js", tray)
 
     def window(source):
-        source = replace_once(source, "        titleBarStyle: 'hidden',", "        titleBarStyle: 'default',", "Linux native title bar")
+        old_controls = "    const customWindowControls = "
+        modern_controls = "    const drawWindowControls = "
+        modern = modern_controls + "!isMacOS();"
         patterns = (
-            "    const customWindowControls = (0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;",
-            "    const customWindowControls = !isSshWindow && isCustomWindowControlsEnabled(storageManager);",
+            old_controls + "(0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;",
+            old_controls + "!isSshWindow && isCustomWindowControlsEnabled(storageManager);",
+            modern,
         )
-        matches = [pattern for pattern in patterns if pattern in source]
+        matches = [pattern for pattern in patterns for _ in range(source.count(pattern))]
         if len(matches) != 1:
             raise RuntimeError(f"Unsupported runtime: expected one Linux window controls, found {len(matches)}")
+        replacement = modern_controls if matches[0] == modern else old_controls
         source = replace_once(
             source, matches[0],
-            "    const customWindowControls = false; // Linux uses the native title bar and application menu.",
+            replacement + "false; // Linux uses the native title bar and application menu.",
             "Linux window controls",
         )
+        if matches[0] == modern:
+            # 2.41.1 already disables the Electron overlay in its window options.
+            return replace_once(
+                source, "        titleBarStyle: 'hidden',\n        titleBarOverlay: false,",
+                "        titleBarStyle: 'default',\n        titleBarOverlay: false,", "Linux native title bar",
+            )
+        source = replace_once(source, "        titleBarStyle: 'hidden',", "        titleBarStyle: 'default',", "Linux native title bar")
         return replace_once(
             source, "    let win;\n", "    windowOptions.titleBarOverlay = false;\n    let win;\n",
             "Linux title bar overlay",
