@@ -48,7 +48,7 @@ const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath, skippedModelLabels, autoReviewController, compactController, closeProxyOnQuit } = require('./cloud-desktop.cjs');
+const { inventoryPath, skippedModelLevels, autoReviewController, compactController, closeProxyOnQuit } = require('./cloud-desktop.cjs');
 const { probeAutoReview } = require('./auto-review-probe.cjs');
 const { defaultCompactConfig } = require('./compact-config.cjs');
 const { probeCompactModel } = require('./compact-probe.cjs');
@@ -231,7 +231,7 @@ register('google-remove', async email => {
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(secureStorageAvailable(safeStorage), app.getPath('userData')) : undefined);
 register('list', () => connections.describeConnections().map(row => ({
-  ...row, skippedModels: skippedModelLabels(row.id),
+  ...row, skippedLevels: skippedModelLevels(row.id),
 })));
 register('discover', input => discovery.run(input));
 // The language server reads the model catalogue at startup, so changes apply after a restart.
