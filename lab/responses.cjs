@@ -299,9 +299,9 @@ async function generateResponses({
     onPost: onPost ? () => onPost(wireDescriptor) : undefined,
     onTransportFailure, onResponseHeaders,
     onChunk, canRetryStream, streamRetries, streamRetryDelay,
-  }, (response, emitChunk) => readResponses(response, emitChunk, {
+  }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
     openai, formatError, apiKey: connection.apiKey, signal, onUsage, onUsageDiagnostic, onPhase, fallbackModel: connection.model,
-    subscription: isSiwc,
+    subscription: isSiwc, providerIdle,
     callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
   }));
   return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;

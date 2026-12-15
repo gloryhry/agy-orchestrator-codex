@@ -10,12 +10,12 @@ const FILE_BYTES = 2 * 1024 * 1024;
 const LOG_NAME = /^(\d{4}-\d{2}-\d{2})(?:\.1)?\.jsonl$/;
 const TOKEN_FIELDS = ['promptTokens', 'cachedTokens', 'outputTokens', 'reasoningTokens'];
 const COUNTS = [
-  'generations', 'postAttempts', 'usageReports', 'unofferedCalls', 'recoveredToolCalls',
+  'generations', 'postAttempts', 'usageReports', 'unofferedCalls', 'recoveredToolCalls', 'hostKeepalives', 'durationMs',
   'contentsCount', 'matchedPrefixCount', 'systemUpdateBytes', 'unreportedPromptTokens', ...TOKEN_FIELDS,
 ];
 const FLAGS = ['cancelled', 'failed', 'sessionSingleTool', 'recoveredTerminal', 'hostRetryHint'];
 const RESETS = new Set(['checkpoint_partial', 'checkpoint_reset', 'rewind_failed', 'large_system_change']);
-const STAGES = new Set(['connect', 'awaiting_headers', 'http_response', 'response_stream']);
+const STAGES = new Set(['connect', 'awaiting_headers', 'http_response', 'response_stream', 'host_write']);
 const RETRIES = new Set(['connect', 'before_response', 'read_reset', 'stream_reset', 'empty_output']);
 
 function counts(row, keys) {

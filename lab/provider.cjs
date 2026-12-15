@@ -136,7 +136,9 @@ async function generate(options) {
     onPost: onPost ? () => onPost(wireDescriptor) : undefined,
     onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay,
   },
-  (response, emitChunk) => readCompletions(response, emitChunk, onUsage, connection.apiKey, onPhase, connection.model, signal, onUsageDiagnostic));
+  (response, emitChunk, providerIdle) => readCompletions(response, emitChunk, {
+    onUsage, onUsageDiagnostic, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
+  }));
 }
 
 function completeTrailer({ data }) {
@@ -149,7 +151,7 @@ function completeTrailer({ data }) {
   }
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel, signal, onUsageDiagnostic) {
+async function readCompletions(response, onChunk, { onUsage, onUsageDiagnostic, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage, { onDiagnostic: onUsageDiagnostic });
   const meta = responseMetadataTracker(fallbackModel);
@@ -165,7 +167,8 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   const acceptReadFailure = error => finished && !emptyStop &&
     (isTransientStreamError(error) || error?.code === 'MODEL_STREAM_IDLE_TIMEOUT');
   const recoverTerminalFrame = (frame, error) => acceptReadFailure(error) && completeTrailer(frame);
-  for await (const data of sseData(response.body, { signal, acceptReadFailure, recoverTerminalFrame, awaitingTrailer })) {
+  const frameOptions = { signal, providerIdle, acceptReadFailure, recoverTerminalFrame, awaitingTrailer };
+  for await (const data of sseData(response.body, frameOptions)) {
     if (data === '[DONE]') {
       sawDone = true;
       break;
@@ -183,14 +186,16 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
     }
     const choice = event.choices?.find((item) => item.index === 0 || item.index == null);
+    const delta = choice?.delta || {};
+    const reasoning = delta.reasoning_content ?? delta.reasoning;
+    const hasReasoning = typeof reasoning === 'string' && reasoning.length > 0;
+    const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
+    if (usage?.advanced || choice?.finish_reason || texts.length || hasReasoning) providerIdle.progress();
     if (choice) {
-      const delta = choice.delta || {};
-      const reasoning = delta.reasoning_content ?? delta.reasoning;
-      if (typeof reasoning === 'string' && reasoning) {
+      if (hasReasoning) {
         onPhase?.({ phase: 'thinking' });
         await emit(responseChunk([{ text: reasoning, thought: true }]));
       }
-      const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
       if (texts.length) onPhase?.({ phase: 'streaming' });
       for (const text of texts) {
         hasText ||= Boolean(text.trim());
@@ -205,6 +210,8 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
           throw new Error('The model returned a tool call without an index');
         }
         const call = calls.get(fragment.index) || { id: '', name: '', arguments: '' };
+        const fields = [fragment.id, fragment.function?.name, fragment.function?.arguments];
+        if (fields.some(value => typeof value === 'string' && value.length > 0)) providerIdle.progress();
         if (fragment.id) call.id += fragment.id;
         if (fragment.function?.name) call.name += fragment.function.name;
         if (fragment.function?.arguments) call.arguments += fragment.function.arguments;
