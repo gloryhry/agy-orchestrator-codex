@@ -329,6 +329,17 @@ async function failedLanguageServer(code, headless) {
     }
 // TRAY_END
 """
+        activity_tray = original.replace(
+            """        if (traySettingChangedDuringInit) syncTray(true);
+        if (!traySettingChangedDuringInit) {
+            syncTray(initialRunInBackground);
+        }""",
+            """        const computer_1 = { isComputerTrayActive: () => traySettingChangedDuringInit };
+        let computerTrayActive;
+        const refreshTray = () => syncTray(initialRunInBackground || computerTrayActive);
+        computerTrayActive = (0, computer_1.isComputerTrayActive)();
+        refreshTray();""",
+        )
         script = """
 const fs = require('node:fs'), vm = require('node:vm');
 const source = fs.readFileSync(process.argv[1], 'utf8').split('// TRAY_BEGIN')[1].split('// TRAY_END')[0];
@@ -362,17 +373,19 @@ console.log(JSON.stringify(events));
                            ["create", "lab", "native", "ready"]]),
                 ("other", [["create", "lab", "native"], ["create", "native"]]),
             ):
-                with self.subTest(variant=variant):
-                    main.write_text(original, encoding="utf-8")
-                    patch_main(app, linux_desktop=variant == "linux")
-                    result = subprocess.check_output(["node", "-e", script, str(main), variant], text=True)
-                    self.assertEqual(json.loads(result), expected)
+                for mode, source in (("background", original), ("activity", activity_tray)):
+                    with self.subTest(variant=variant, mode=mode):
+                        main.write_text(source, encoding="utf-8")
+                        patch_main(app, linux_desktop=variant == "linux")
+                        result = subprocess.check_output(["node", "-e", script, str(main), variant], text=True)
+                        self.assertEqual(json.loads(result), expected)
 
 
 class LinuxRuntimePatchTest(unittest.TestCase):
     CONTROLS_BY_VERSION = {
         '2.36.0': '    const customWindowControls = (0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;',
         '2.37.0': '    const customWindowControls = !isSshWindow && isCustomWindowControlsEnabled(storageManager);',
+        '2.41.1': '    const drawWindowControls = !isMacOS();',
     }
 
     def setUp(self):
@@ -381,21 +394,30 @@ class LinuxRuntimePatchTest(unittest.TestCase):
         self.app = Path(directory.name)
         (self.app / 'dist').mkdir()
 
-    def write_runtime(self, *declarations):
+    def write_runtime(self, *declarations, new_overlay=False):
         (self.app / 'dist/tray.js').write_text('    tray = new electron_1.Tray(icon);\n', encoding='utf-8')
-        source = "        titleBarStyle: 'hidden',\n" + '\n'.join(declarations) + '\n    let win;\n'
+        source = "        titleBarStyle: 'hidden',\n"
+        if new_overlay:
+            source += '        titleBarOverlay: false,\n'
+        source += '\n'.join(declarations) + '\n    let win;\n'
         (self.app / 'dist/utils.js').write_text(source, encoding='utf-8')
 
-    def test_patches_old_and_new_window_control_declarations(self):
+    def test_patches_all_known_window_control_declarations(self):
         for version, declaration in self.CONTROLS_BY_VERSION.items():
             with self.subTest(version=version):
-                self.write_runtime(declaration)
+                modern = version == '2.41.1'
+                self.write_runtime(declaration, new_overlay=modern)
                 patch_linux_runtime(self.app)
                 source = (self.app / 'dist/utils.js').read_text(encoding='utf-8')
                 tray = (self.app / 'dist/tray.js').read_text(encoding='utf-8')
                 self.assertIn("        titleBarStyle: 'default',", source)
-                self.assertIn('    const customWindowControls = false; // Linux uses the native title bar and application menu.', source)
-                self.assertIn('    windowOptions.titleBarOverlay = false;\n    let win;\n', source)
+                symbol = 'drawWindowControls' if modern else 'customWindowControls'
+                self.assertIn(f'    const {symbol} = false; // Linux uses the native title bar and application menu.', source)
+                if modern:
+                    self.assertIn("titleBarStyle: 'default',\n        titleBarOverlay: false,", source)
+                    self.assertNotIn('windowOptions.titleBarOverlay', source)
+                else:
+                    self.assertIn('    windowOptions.titleBarOverlay = false;\n    let win;\n', source)
                 self.assertNotIn(declaration, source)
                 self.assertIn('    try { tray = new electron_1.Tray(icon); }', tray)
                 self.assertIn('catch (error) { console.warn("[agy-lab] Tray unavailable:", error.message); return; }', tray)
@@ -405,10 +427,18 @@ class LinuxRuntimePatchTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'expected one Linux window controls, found 0'):
             patch_linux_runtime(self.app)
 
-    def test_rejects_both_window_control_declarations(self):
-        self.write_runtime(*self.CONTROLS_BY_VERSION.values())
-        with self.assertRaisesRegex(RuntimeError, 'expected one Linux window controls, found 2'):
+    def test_rejects_unverified_overlay_in_new_window_options(self):
+        self.write_runtime(self.CONTROLS_BY_VERSION['2.41.1'])
+        with self.assertRaisesRegex(RuntimeError, 'expected one Linux native title bar, found 0'):
             patch_linux_runtime(self.app)
+
+    def test_rejects_mixed_window_control_declarations(self):
+        from itertools import combinations
+        for left, right in combinations(self.CONTROLS_BY_VERSION.values(),2):
+            with self.subTest(left=left, right=right):
+                self.write_runtime(left, right, new_overlay=True)
+                with self.assertRaisesRegex(RuntimeError, 'expected one Linux window controls, found 2'):
+                    patch_linux_runtime(self.app)
 
     def test_rejects_duplicate_window_control_declarations(self):
         for version, declaration in self.CONTROLS_BY_VERSION.items():
@@ -484,7 +514,7 @@ class LinuxSourceTest(unittest.TestCase):
             b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()
             + b"Z.txt\0" + hashlib.sha256(b"last").digest()
         ).hexdigest()
-        for version in ("2.38.0", "2.39.0", "2.40.0"):
+        for version in ("2.38.0", "2.39.0", "2.40.0", "2.41.1"):
             with (
                 self.subTest(version=version),
                 patch.dict(VERSIONS, {}, clear=True),
@@ -533,9 +563,9 @@ class LinuxVersionAndArchiveTest(unittest.TestCase):
         for version, digest in LINUX_X64_SERVER_SHA256.items():
             if version in VERSIONS:
                 self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1"})
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
-        self.assertEqual({"2.39.0", "2.40.0"}, set(LINUX_ARM64_APP_SHA256))
+        self.assertEqual({"2.39.0", "2.40.0", "2.41.1"}, set(LINUX_ARM64_APP_SHA256))
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256) | {"2.35.1", "2.35.2"})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")

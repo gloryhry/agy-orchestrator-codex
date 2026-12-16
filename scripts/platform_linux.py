@@ -9,14 +9,12 @@ import tempfile
 from pathlib import Path
 
 from bundle_base import (
-    ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256,
-    ANTIGRAVITY_2380_ASAR_SHA256, ANTIGRAVITY_2390_ASAR_SHA256,
-    ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
-    ANTIGRAVITY_UNPACKED_TREE_SHA256, DEFAULT_CHECKSUMS, DISPLAY_NAME,
-    PROJECT_ROOT, assert_ui_exclusive, bundle_chinese, bundle_context_speed,
-    bundle_powertools, extract_zip_safely, find_asar, install_lab,
-    patch_preload_powertools, run, sha256_file, verified_electron_archive,
-    write_build_info,
+    ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
+    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2411_ASAR_SHA256,
+    ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, bundle_chinese,
+    bundle_context_speed, bundle_powertools, extract_zip_safely, find_asar, install_lab, patch_preload_powertools,
+    run, sha256_file, verified_electron_archive, write_build_info,
 )
 from bundle_binary import elf_arch
 from bundle_linux import ELF64Image, VERSIONS
@@ -37,16 +35,19 @@ LINUX_APP_SHA256 = {
     "2.38.0": ANTIGRAVITY_2380_ASAR_SHA256,
     "2.39.0": ANTIGRAVITY_2390_ASAR_SHA256,
     "2.40.0": ANTIGRAVITY_2400_ASAR_SHA256,
+    "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
 }
 LINUX_ARM64_APP_SHA256 = {
     "2.39.0": ANTIGRAVITY_2390_ASAR_SHA256,
     "2.40.0": ANTIGRAVITY_2400_ASAR_SHA256,
+    "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
 }
 LINUX_UNPACKED_TREE_SHA256 = {
     **{version: entry["unpacked_sha256"] for version, entry in VERSIONS.items()},
     "2.38.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.39.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.40.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.41.1": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -156,19 +157,30 @@ def patch_linux_runtime(app_root):
     update_file(app_root / "dist/tray.js", tray)
 
     def window(source):
-        source = replace_once(source, "        titleBarStyle: 'hidden',", "        titleBarStyle: 'default',", "Linux native title bar")
+        old_controls = "    const customWindowControls = "
+        modern_controls = "    const drawWindowControls = "
+        modern = modern_controls + "!isMacOS();"
         patterns = (
-            "    const customWindowControls = (0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;",
-            "    const customWindowControls = !isSshWindow && isCustomWindowControlsEnabled(storageManager);",
+            old_controls + "(0, customWindowControls_1.isCustomWindowControlsEnabled)() && !isSshWindow;",
+            old_controls + "!isSshWindow && isCustomWindowControlsEnabled(storageManager);",
+            modern,
         )
-        matches = [pattern for pattern in patterns if pattern in source]
+        matches = [pattern for pattern in patterns for _ in range(source.count(pattern))]
         if len(matches) != 1:
             raise RuntimeError(f"Unsupported runtime: expected one Linux window controls, found {len(matches)}")
+        replacement = modern_controls if matches[0] == modern else old_controls
         source = replace_once(
             source, matches[0],
-            "    const customWindowControls = false; // Linux uses the native title bar and application menu.",
+            replacement + "false; // Linux uses the native title bar and application menu.",
             "Linux window controls",
         )
+        if matches[0] == modern:
+            # 2.41.1 already disables the Electron overlay in its window options.
+            return replace_once(
+                source, "        titleBarStyle: 'hidden',\n        titleBarOverlay: false,",
+                "        titleBarStyle: 'default',\n        titleBarOverlay: false,", "Linux native title bar",
+            )
+        source = replace_once(source, "        titleBarStyle: 'hidden',", "        titleBarStyle: 'default',", "Linux native title bar")
         return replace_once(
             source, "    let win;\n", "    windowOptions.titleBarOverlay = false;\n    let win;\n",
             "Linux title bar overlay",
@@ -276,7 +288,7 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
         if ssh_enabled:
             write_linux_server_metadata(servers, app_root)
         if zh_project is not None:
-            bundle_chinese(zh_project, renderer_source, scratch, app_root)
+            bundle_chinese(zh_project, renderer_source, scratch, app_root, server=local_server)
         if context_speed_project is not None:
             bundle_context_speed(context_speed_project, app_root)
         if powertools_project is not None:

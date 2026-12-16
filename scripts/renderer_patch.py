@@ -1,14 +1,17 @@
 """Patch the copied language server's bundled renderer at build time."""
 
+import io
 import mmap
 import re
 import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 import zlib
 from pathlib import Path
 
+from bundle_gemini_layouts import LAYOUTS as GEMINI_LAYOUTS
 from renderer_gemini import patch_gemini_models
 from renderer_roles import patch_source as patch_orchestrator, replace_one
 
@@ -39,7 +42,7 @@ def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False):
     if '"data-testid":"context-usage-indicator"' in source:
         source = replace_one(
             source,
-            r'(\{asChild:!0\})(,[\w$]+\.createElement\([\w$]+,\{[^}]{0,160}'
+            r'(\{asChild:!0\})(,[\w$]+\.createElement\([\w$]+,\s*\{[^}]{0,160}'
             r'"data-testid":"context-usage-indicator")',
             r'{asChild:!0,openOnHover:!0,delay:250,closeDelay:150}\2',
             "context and quota indicator hover",
@@ -47,7 +50,7 @@ def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False):
     return inject_powertools_scope_bridge(source) if powertools_scope_bridge else source
 
 
-def find_renderer(binary):
+def _renderer_archive(binary):
     local_matches = list(re.finditer(rb"PK\x03\x04.{26}main\.js", binary, re.S))
     if len(local_matches) != 1:
         raise RuntimeError("Embedded renderer local ZIP entry was not unique")
@@ -75,17 +78,34 @@ def find_renderer(binary):
     local_offset = struct.unpack_from("<I", binary, central + 42)[0]
     archive_start = local - local_offset
     end = binary.find(b"PK\x05\x06", central)
-    if end < 0:
+    if end < 0 or end + 22 > len(binary):
         raise RuntimeError("Embedded renderer ZIP directory is incomplete")
     central_size, central_offset = struct.unpack_from("<II", binary, end + 12)
-    if end - central_size - central_offset != archive_start:
+    if archive_start < 0 or end - central_size - central_offset != archive_start:
         raise RuntimeError("Embedded renderer ZIP offsets are inconsistent")
-    return local, central, data_start, size
+    return (local, central, data_start, size), archive_start, end + 22
+
+
+def find_renderer(binary):
+    entry, _, _ = _renderer_archive(binary)
+    return entry
+
+
+def read_renderer_catalog(binary_path):
+    """Read the English messages from the same embedded ZIP as the patched main.js."""
+    with Path(binary_path).open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+        _, start, end = _renderer_archive(binary)
+        archive = io.BytesIO(binary[start:end])
+    with zipfile.ZipFile(archive) as bundle:
+        name = "i18n/en.json"
+        if bundle.namelist().count(name) != 1:
+            raise RuntimeError(f"Expected exactly one {name} in the embedded renderer ZIP")
+        return bundle.read(name)
 
 
 def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_scope_bridge=False):
     # The local Hub owns the key setting. SSH and WSL servers do not get a desktop REST client.
-    local_gemini = version in ("2.38.0", "2.39.0", "2.40.0")
+    local_gemini = (platform, arch, version) in GEMINI_LAYOUTS
     if local_gemini:
         from bundle_gemini_env import patch_gemini_env
         from bundle_gemini_exec import patch_gemini_executor
