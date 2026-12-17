@@ -4,6 +4,8 @@
 // prompt as one short hash per paragraph and each tool as its name plus a definition hash.
 // Comparing two shapes shows which paragraphs or tools changed between calls.
 const { createHash } = require('node:crypto');
+const { orderedJsonValue } = require('./canonical-json.cjs');
+const { plainSystemInstructionText } = require('./provider-wire.cjs');
 
 const SECTION_LABELS = new Set(['<identity>', '# Task Context']);
 
@@ -18,8 +20,13 @@ function labelOf(paragraph) {
   return SECTION_LABELS.has(first) ? first : undefined;
 }
 
+function systemText(systemInstruction) {
+  const parts = systemInstruction?.parts || [];
+  return plainSystemInstructionText(parts) ?? parts.map(part => part.text || '').join('\n\n');
+}
+
 function systemSections(systemInstruction) {
-  const text = (systemInstruction?.parts || []).map(part => part.text || '').join('\n\n');
+  const text = systemText(systemInstruction);
   return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim()).map(paragraph => {
     const section = { hash: digest(paragraph).slice(0, 8), length: paragraph.length };
     const label = labelOf(paragraph);
@@ -30,13 +37,13 @@ function systemSections(systemInstruction) {
 
 function toolList(tools) {
   return (tools || []).flatMap(group => group.functionDeclarations || [])
-    .map(declaration => ({ name: declaration.name, hash: digest(declaration).slice(0, 8) }));
+    .map(declaration => ({ name: declaration.name, hash: digest(orderedJsonValue(declaration)).slice(0, 8) }));
 }
 
 function prefixShape(request) {
   return {
-    system: digest(request.systemInstruction),
-    tools: digest(request.tools),
+    system: digest(systemText(request.systemInstruction)),
+    tools: digest(orderedJsonValue(request.tools)),
     systemSections: systemSections(request.systemInstruction),
     toolList: toolList(request.tools),
   };

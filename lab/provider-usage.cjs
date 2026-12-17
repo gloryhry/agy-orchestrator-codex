@@ -1,7 +1,15 @@
 'use strict';
 
+function safeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 // Providers can send cumulative snapshots containing different subsets of the fields.
 // Keep the provider's total output for accounting; Gemini reports candidates and thoughts separately.
+const SPLIT_INPUT_FIELDS = [
+  ['input', 'input_tokens'], ['read', 'cache_read_input_tokens'], ['write', 'cache_creation_input_tokens'],
+];
+
 function classifyUsageCounts(counts, hadInvalid = false) {
   if (hadInvalid) return 'invalid_or_inconsistent';
   if (!counts || counts.promptTokenCount === undefined) return 'no_usage';
@@ -14,10 +22,27 @@ function usageTracker(onUsage, { onDiagnostic } = {}) {
   const latest = {};
   const peaks = {};
   let sawInvalid = false;
+  const splitPrompt = { input: undefined, read: undefined, write: undefined };
   return usage => {
     if (!usage) return;
+    const hasPromptTotal = usage.prompt_tokens !== undefined ||
+      usage.input_tokens_details !== undefined || usage.prompt_tokens_details !== undefined;
+    let promptTokenCount;
+    if (hasPromptTotal) {
+      promptTokenCount = usage.prompt_tokens ?? usage.input_tokens;
+      splitPrompt.input = splitPrompt.read = splitPrompt.write = undefined;
+    } else if (SPLIT_INPUT_FIELDS.some(([, field]) => safeCount(usage[field]))) {
+      // Anthropic reports uncached input separately from cache reads and writes. Keep the raw
+      // components cumulative and recompute the total so partial or repeated snapshots cannot double count.
+      for (const [key, field] of SPLIT_INPUT_FIELDS) {
+        if (safeCount(usage[field])) splitPrompt[key] = usage[field];
+      }
+      if (splitPrompt.input !== undefined) {
+        promptTokenCount = splitPrompt.input + (splitPrompt.read ?? 0) + (splitPrompt.write ?? 0);
+      }
+    }
     const fields = {
-      promptTokenCount: usage.input_tokens ?? usage.prompt_tokens,
+      promptTokenCount,
       outputTokenCount: usage.output_tokens ?? usage.completion_tokens,
       totalTokenCount: usage.total_tokens,
       cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ??
@@ -31,7 +56,7 @@ function usageTracker(onUsage, { onDiagnostic } = {}) {
     let advanced = false;
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined || value === null) continue;
-      if (!Number.isSafeInteger(value) || value < 0) {
+      if (!safeCount(value)) {
         sawInvalid = true;
         continue;
       }

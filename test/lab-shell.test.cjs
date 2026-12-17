@@ -58,6 +58,9 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
 
   const css = fs.readFileSync(path.join(LAB_DIR, 'lab-panel.css'), 'utf8');
   assert.match(css, /\.agy-lab-ui\[hidden\][^{]*\{\s*display:\s*none\s*!important/);
+  assert.match(css, /\[data-popover-popup\]:has\(\[data-testid="context-usage-panel"\],\s*\[data-testid="model-quota-panel"\]\)\s*>\s*\.overflow-y-auto/);
+  assert.match(css, /\.agy-overlay:has\(>\s*\[data-testid="model-quota-panel"\]\)/);
+  assert.match(css, /max-height:\s*min\(calc\(var\(--available-height,\s*100dvh\)\s*-\s*8px\),\s*calc\(100dvh\s*-\s*24px\)\)/);
 
   const standaloneBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: false });
   assert.doesNotThrow(() => new vm.Script(standaloneBundle, { filename: 'lab-standalone-bundle.js' }));

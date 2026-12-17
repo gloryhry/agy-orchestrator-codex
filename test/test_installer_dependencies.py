@@ -20,7 +20,7 @@ class ElectronRelease:
         self.archive = b"official electron fixture"
         self.good_checksum = True
         self.requests = []
-    def open(self, url, timeout):
+    def open(self, url, timeout, context=None):
         self.requests.append((url, timeout))
         if url.endswith("/SHASUMS256.txt"):
             content = self.archive if self.good_checksum else b"other"

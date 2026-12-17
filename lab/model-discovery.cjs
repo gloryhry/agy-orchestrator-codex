@@ -9,7 +9,23 @@ const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 
 
 function normalizeReasoningEfforts(value) {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter(item => REASONING_EFFORTS.includes(item)))];
+  return [...new Set(value
+    .map(item => (typeof item === 'string' ? item : (item && typeof item === 'object' && typeof item.effort === 'string' ? item.effort : '')))
+    .map(item => item.trim().toLowerCase())
+    .filter(effort => REASONING_EFFORTS.includes(effort)))];
+}
+
+function reportedReasoningEfforts(model) {
+  for (const value of [
+    model.supported_reasoning_efforts,
+    model.reasoning_efforts,
+    model.supported_reasoning_levels,
+    model.thinking?.levels,
+  ]) {
+    const efforts = normalizeReasoningEfforts(value);
+    if (efforts.length) return efforts;
+  }
+  return [];
 }
 
 function providerContextTokensOf(value) {
@@ -47,7 +63,7 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
     for (const model of body.models) {
       if (model?.visibility !== 'list' || typeof model.slug !== 'string' || !model.slug.trim() || model.slug.length > 200 || entries.has(model.slug)) continue;
       const displayName = typeof model.display_name === 'string' && model.display_name.length <= 200 ? model.display_name.trim() : '';
-      const reasoningEfforts = normalizeReasoningEfforts(model.supported_reasoning_efforts ?? model.reasoning_efforts);
+      const reasoningEfforts = reportedReasoningEfforts(model);
       entries.set(model.slug, {
         id: model.slug, ...(displayName ? { displayName } : {}),
         ...(reasoningEfforts.length ? { reasoningEfforts } : {}), ...reportedContext(model), ...reportedImageSupport(model),
@@ -61,9 +77,7 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
   const models = new Map();
   for (const model of result.data) {
     if (typeof model?.id !== 'string' || !model.id.trim() || models.has(model.id)) continue;
-    const reasoningEfforts = normalizeReasoningEfforts(
-      model.supported_reasoning_efforts ?? model.reasoning_efforts,
-    );
+    const reasoningEfforts = reportedReasoningEfforts(model);
     models.set(model.id, {
       id: model.id, ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
       ...reportedContext(model), ...reportedImageSupport(model),

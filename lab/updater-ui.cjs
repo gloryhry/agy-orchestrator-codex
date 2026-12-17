@@ -270,8 +270,8 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
         type: 'warning',
         title: '中文界面暂未适配',
         message: `AGY Lab v${evaluation.release.labVersion} 的中文补丁暂未适配 Antigravity ${evaluation.targetAg}`,
-        detail: '可以暂缓更新等待汉化适配，或先以英文界面更新。',
-        buttons: ['暂缓更新', '以英文界面更新', '查看发布说明'],
+        detail: '可以暂缓更新等待汉化适配，或先以原生界面更新。',
+        buttons: ['暂缓更新', '以原生界面更新', '查看发布说明'],
         defaultId: 0,
         cancelId: 0,
       });
@@ -283,8 +283,8 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
         type: 'warning',
         title: 'Agy Powertools 暂未适配',
         message: `AGY Lab v${evaluation.release.labVersion} 内置的 Agy Powertools 暂未适配 Antigravity ${evaluation.targetAg}`,
-        detail: '可以暂缓更新等待适配，或先以原版英文界面更新。',
-        buttons: ['暂缓更新', '以英文界面更新', '查看发布说明'],
+        detail: '可以暂缓更新等待适配，或先以原版原生界面更新。',
+        buttons: ['暂缓更新', '以原生界面更新', '查看发布说明'],
         defaultId: 0,
         cancelId: 0,
       });

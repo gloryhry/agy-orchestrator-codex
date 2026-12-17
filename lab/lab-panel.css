@@ -578,3 +578,9 @@
   color: var(--lab-muted);
   font-size: 12.5px;
 }
+
+/* Expand native Context Window / Usage popovers so appended ChatGPT quota fits without scrolling. */
+[data-popover-popup]:has([data-testid="context-usage-panel"], [data-testid="model-quota-panel"]) > .overflow-y-auto,
+.agy-overlay:has(> [data-testid="model-quota-panel"]) {
+  max-height: min(calc(var(--available-height, 100dvh) - 8px), calc(100dvh - 24px));
+}

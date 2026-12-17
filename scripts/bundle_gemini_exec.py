@@ -15,7 +15,8 @@ import struct
 from pathlib import Path
 
 from bundle_gemini_env import _image
-from bundle_gemini_layouts import ARM64, LAYOUTS, X64
+from bundle_gemini_layouts import ARM64, LAYOUTS, X64, FarAdapter
+from bundle_login import _arm64_load_address
 
 
 def _arm_branch(source, target):
@@ -23,6 +24,11 @@ def _arm_branch(source, target):
     if delta % 4 or not -(1 << 27) <= delta < (1 << 27):
         raise ValueError("Gemini executor branch outside ARM64 range")
     return struct.pack("<I", 0x14000000 | ((delta >> 2) & 0x3FFFFFF))
+
+
+def _arm_far_branch(source, target):
+    # Clobbers x16 (IP0), the AAPCS64 inter-procedure scratch register.
+    return _arm64_load_address(source, target, 16) + struct.pack("<I", 0xD61F0200)
 
 
 def _x64_jump(source, target):
@@ -46,6 +52,63 @@ def _arm_edits(pad, lookup, execution, wrapper):
         (execution + 0x48, _arm_branch(execution + 0x48, pad + 0x1C)),
         (execution + 0x4C, _arm_branch(execution + 0x4C, pad + 0x38)),
     ]
+
+
+def _arm_far_edits(pad, lookup, execution, wrapper):
+    # Keep ARM64 + literal pool at section+0; place two far-return veneers after it.
+    code = bytearray(ARM64)
+    section = pad.section
+    resume_lookup = section + len(ARM64)
+    resume_execution = resume_lookup + 12
+    code[0x18:0x1C] = _arm_branch(section + 0x18, resume_lookup)
+    code[0x114:0x118] = _arm_branch(section + 0x114, resume_execution)
+    code.extend(_arm_far_branch(resume_lookup, lookup + 0x30))
+    code.extend(_arm_far_branch(resume_execution, execution + 0x50))
+    veneer = (
+        _arm_far_branch(pad.veneer, section)
+        + _arm_far_branch(pad.veneer + 12, section + 0x1C)
+        + _arm_far_branch(pad.veneer + 24, section + 0x38)
+    )
+    barrier = struct.unpack_from("<I", wrapper, 0x44)[0]
+    native_edits = [
+        (lookup + 0x2C, _arm_branch(lookup + 0x2C, pad.veneer)),
+        (execution + 0x44, struct.pack("<I", barrier + 0x20 // 4)),
+        (execution + 0x48, _arm_branch(execution + 0x48, pad.veneer + 12)),
+        (execution + 0x4C, _arm_branch(execution + 0x4C, pad.veneer + 24)),
+    ]
+    return bytes(code), veneer, native_edits
+
+
+def _check_pe_arm64_veneer(image, veneer, size):
+    if veneer % 4 or not image.has_file_backed_range(image.executable_sections, veneer, veneer + size):
+        raise ValueError("Gemini executor veneer is outside file-backed executable sections")
+    if image.read_rva(veneer, size) != bytes(size):
+        raise ValueError("Gemini executor veneer padding is occupied")
+    pdata_section = next((sec for sec in image.sections if sec[0] == ".pdata"), None)
+    if pdata_section is None:
+        raise ValueError("PE image is missing a .pdata section for veneer verification")
+    _, pdata_va, pdata_vs, _, pdata_rs = pdata_section
+    pdata = image.read_rva(pdata_va, min(pdata_vs, pdata_rs))
+    if len(pdata) < 8 or len(pdata) % 8:
+        raise ValueError("PE .pdata section is malformed")
+    entries = sorted((struct.unpack_from("<II", pdata, pos) for pos in range(0, len(pdata), 8)), key=lambda item: item[0])
+    prev = None
+    nxt = None
+    for begin, unwind in entries:
+        if begin <= veneer:
+            prev = (begin, unwind)
+        elif begin > veneer:
+            nxt = begin
+            break
+    if prev is None or nxt is None:
+        raise ValueError("Gemini executor veneer is outside the .pdata function range")
+    prev_begin, unwind = prev
+    if unwind & 3:
+        prev_len = ((unwind >> 2) & 0x7FF) * 4
+    else:
+        prev_len = (struct.unpack("<I", image.read_rva(unwind, 4))[0] & 0x3FFFF) * 4
+    if prev_begin + prev_len > veneer or veneer + size > nxt:
+        raise ValueError("Gemini executor veneer overlaps a .pdata function")
 
 
 def _x64_edits(pad, lookup, execution, wrapper):
@@ -83,6 +146,17 @@ def patch_gemini_executor(binary_path, platform, arch, version):
         image = _image(stream, platform, arch)
         _verified_function(image, lookup)
         wrapper = _verified_function(image, execution)
+        if isinstance(pad, FarAdapter):
+            if (platform, arch) != ("win32", "arm64"):
+                raise ValueError(f"far adapter is only supported on win32 ARM64: {platform} {arch}")
+            code, veneer, native_edits = _arm_far_edits(pad, lookup[0], execution[0], wrapper)
+            _check_pe_arm64_veneer(image, pad.veneer, len(veneer))
+            image.check_append_executable_section(len(code), expected_va=pad.section)
+            image.append_executable_section(b".labexec", code, expected_va=pad.section)
+            image.write_rva(pad.veneer, veneer)
+            for rva, data in native_edits:
+                image.write_rva(rva, data)
+            return
         build = _arm_edits if arch == "arm64" else _x64_edits
         edits = build(pad, lookup[0], execution[0], wrapper)
         size = len(edits[0][1])

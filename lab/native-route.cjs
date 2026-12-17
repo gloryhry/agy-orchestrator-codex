@@ -167,10 +167,9 @@ function callableToolNames(request) {
   return new Set([...names].filter(name => requested.has(name)));
 }
 
-// Sends a stable tool list and system prompt, stating changes after the history. The official
-// OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
+// Sends a stable per-session tool list and system prompt, stating changes after the history.
+// Official OpenAI Responses limits callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-// The subscription isolates tool definitions per session and uses local tool checks.
 async function cacheFor(connection, request, effort, stability, scope, requestType) {
   const { connectionId, stabilityId, sessionId } = scope;
   // Providers may route on either the header or prompt cache key. Keep both conversation-scoped.
@@ -179,11 +178,12 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
   const plain = { request, cache: { key, session } };
   if (!stability) return plain;
   const subscription = connection.authType === 'siwc';
-  const serverLimitsTools = !subscription && isOfficialOpenAI(connection) && usesResponses(connection, request, effort);
+  const responses = usesResponses(connection, request, effort);
+  const serverLimitsTools = !subscription && isOfficialOpenAI(connection) && responses;
   // Tool-less turns have their own lane. Only checkpoints can reuse the warm tools with mode NONE.
   const stable = await stability.apply(stabilityId, request, {
     sessionId, requestType, describeUnavailable: !serverLimitsTools, sessionOnly: subscription,
-    keepToolsWhenEmpty: serverLimitsTools, normalizeToolJson: true, isolateTools: subscription,
+    keepToolsWhenEmpty: serverLimitsTools, ignorePlainThoughts: responses, normalizeToolJson: true, isolateTools: Boolean(sessionId),
   });
   if (stable.request === request && !stable.allowedTools && !stable.historyUpdates?.length) {
     return plain;

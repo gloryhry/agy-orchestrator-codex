@@ -722,12 +722,23 @@ test('replays compatible Responses history when the host omits or rewrites comme
   ]);
 });
 
-test('states host updates to compatible providers as a user message', () => {
+test('states host updates to compatible providers as a user message and sends prompt_cache_key to OpenAI Responses relays', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
-  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }] };
-  assert.equal(requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update).input.at(-1).role, 'user');
-  assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
+  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }], key: 'agy-lab-session' };
+  const nonOpenAi = requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update);
+  const relayOpenAi = requestFor({ model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, request, undefined, update);
+  const official = requestFor({ model: 'gpt-5.4' }, request, undefined, update);
+  assert.equal(nonOpenAi.input.at(-1).role, 'user');
+  assert.equal(nonOpenAi.prompt_cache_key, 'agy-lab-session');
+  const disabled = requestFor({ model: 'glm-5.3', wireApi: 'responses', cacheProfile: 'off' }, request, undefined, update);
+  assert.equal(disabled.prompt_cache_key, undefined);
+  assert.equal(nonOpenAi.include, undefined);
+  assert.equal(relayOpenAi.input.at(-1).role, 'user');
+  assert.equal(relayOpenAi.prompt_cache_key, 'agy-lab-session');
+  assert.equal(relayOpenAi.include, undefined);
+  assert.equal(official.input.at(-1).role, 'developer');
+  assert.equal(official.prompt_cache_key, 'agy-lab-session');
 });
 
 test('official OpenAI retains cache routing and encrypted replay with redundant wireApi', () => {

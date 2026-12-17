@@ -1,12 +1,12 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
+const { usesResponses, isOfficialOpenAI, isClaudeModel } = require('./reasoning.cjs');
 const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-speed.cjs');
 
 const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
-  requestProviderStream, clientHeaders, generationSession, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
+  requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
   latestToolBatchUnpaired,
 } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
@@ -48,6 +48,10 @@ function requestFor(connection, request, reasoningEffort, cache = {}, serviceTie
   if (tier) payload.service_tier = tier;
   // Compatible Chat providers may reject parameters they do not know, so only openai / key-only profiles send the key.
   if (cache.key && sendsPromptCacheKey(connection, 'chat')) payload.prompt_cache_key = cache.key;
+  // OpenRouter disables Anthropic prompt caching unless `cache_control` is requested.
+  if (profile === 'anthropic' && connection.baseUrl && isOpenRouterUrl(connection.baseUrl) && isClaudeModel(connection.model)) {
+    payload.cache_control = { type: 'ephemeral' };
+  }
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;

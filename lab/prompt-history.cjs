@@ -2,13 +2,12 @@
 
 const { isDeepStrictEqual } = require('node:util');
 const { digest } = require('./prefix-shape.cjs');
-const { orderedJsonObject } = require('./canonical-json.cjs');
-const { modelThoughtKind, plainSystemInstructionText } = require('./provider-wire.cjs');
+const { orderedJsonValue, orderedJsonObject } = require('./canonical-json.cjs');
+const { upstreamModelParts, plainSystemInstructionText } = require('./provider-wire.cjs');
 
-function paragraphs(instruction, subscription) {
+function paragraphs(instruction) {
   const parts = instruction?.parts || [];
-  const joined = subscription ? plainSystemInstructionText(parts) : undefined;
-  const text = joined ?? parts.map(part => part.text || '').join('\n\n');
+  const text = plainSystemInstructionText(parts) ?? parts.map(part => part.text || '').join('\n\n');
   return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim());
 }
 
@@ -106,39 +105,49 @@ function planOpening(instruction) {
   return { ...instruction, parts: [...(instruction?.parts || []), { text }] };
 }
 
-function orderedFields(value) {
-  const keys = Object.keys(value);
-  if (keys.length < 2) return value;
-  return Object.fromEntries(keys.sort().map(key => [key, value[key]]));
+function orderedKeys(value, mapValue) {
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, mapValue(key, value[key])]));
 }
 
-function orderedToolPart(part, orderFields) {
+function orderedToolPart(part) {
   if (part.functionCall) {
     const call = { ...part.functionCall, args: orderedJsonObject(part.functionCall.args) };
-    return { ...part, functionCall: orderFields ? orderedFields(call) : call };
+    return { ...part, functionCall: call };
   }
   if (part.functionResponse) {
     const result = { ...part.functionResponse, response: orderedJsonObject(part.functionResponse.response) };
-    return { ...part, functionResponse: orderFields ? orderedFields(result) : result };
+    return { ...part, functionResponse: result };
   }
   return part;
 }
 
 function orderedToolItem(item) {
-  return { ...item, parts: item.parts?.map(part => orderedToolPart(part, false)) };
+  return { ...item, parts: item.parts?.map(part => orderedToolPart(part)) };
 }
 
-function subscriptionItem(item) {
-  const parts = item.parts?.filter(part =>
-    item.role !== 'model' || part.functionCall || part.functionResponse || !modelThoughtKind(part));
-  // Keep the host's content boundaries for instruction updates. Responses ignores standalone
-  // model thoughts and replays encrypted reasoning only from signatures on tool calls.
-  return orderedFields({ ...item, parts: parts?.map(part => orderedFields(orderedToolPart(part, true))) });
+function canonicalPart(part, ignorePlainThoughts) {
+  if (!ignorePlainThoughts && part.functionCall && Object.hasOwn(part, 'thoughtSignature')) {
+    const { thoughtSignature: _ignored, ...rest } = part;
+    return orderedJsonValue(rest);
+  }
+  if (part.functionResponse && Array.isArray(part.functionResponse.response)) {
+    return orderedKeys(part, (key, value) => key !== 'functionResponse'
+      ? orderedJsonValue(value)
+      : orderedKeys(value, (field, item) => field === 'response' ? item : orderedJsonValue(item)));
+  }
+  return orderedJsonValue(part);
 }
 
-function contentHashes(contents, subscription, normalizeToolJson = subscription) {
-  // Chat replays reasoning text, even when it canonicalizes tool arguments like Responses.
-  return contents.map(item => digest(subscription ? subscriptionItem(item) : normalizeToolJson ? orderedToolItem(item) : item));
+function canonicalItem(item, ignorePlainThoughts) {
+  // Keep the host's content boundaries for instruction updates; use the same model-part
+  // filtering as provider-wire so hidden thoughts cannot alter tool batching and leave hashes stale.
+  const parts = item.parts ? upstreamModelParts(item, ignorePlainThoughts) : undefined;
+  return orderedKeys(item, (key, value) =>
+    key === 'parts' ? parts?.map(part => canonicalPart(part, ignorePlainThoughts)) : orderedJsonValue(value));
+}
+
+function contentHashes(contents, subscription, normalizeToolJson = subscription, ignorePlainThoughts = subscription) {
+  return contents.map(item => digest(normalizeToolJson ? canonicalItem(item, ignorePlainThoughts) : item));
 }
 
 function commonPrefixLength(previous, current) {
@@ -283,7 +292,7 @@ function prepareCheckpoint(history, systemInstruction, length, keyAt, current, m
 
 function prepareInstructions(session, request, {
   planTools, unavailable = [], unavailableFor = () => unavailable, subscription, isCheckpoint, hashes,
-  normalizeToolJson = subscription,
+  normalizeToolJson = subscription, ignorePlainThoughts = subscription,
 }) {
   const { systemInstruction, contents = [] } = request;
   const length = contents.length;
@@ -293,7 +302,7 @@ function prepareInstructions(session, request, {
       diagnostics: { contentsCount: length },
     };
   }
-  hashes ??= contentHashes(contents, subscription, normalizeToolJson);
+  hashes ??= contentHashes(contents, subscription, normalizeToolJson, ignorePlainThoughts);
   const matchedPrefixCount = Array.isArray(session.lastHashes) ? commonPrefixLength(session.lastHashes, hashes) : undefined;
   const keyAt = size => digest(hashes.slice(0, size));
   const current = { paragraphs: paragraphs(systemInstruction, subscription) };
