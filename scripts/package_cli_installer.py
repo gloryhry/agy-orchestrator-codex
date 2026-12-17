@@ -14,6 +14,7 @@ INSTALL_FILES = (
     "LICENSE", "INSTALL-CLI.txt", "package.json",
     "scripts/installer_host.py", "scripts/bundle_cli_arm64.py",
     "scripts/install_cli.py", "scripts/bundle_cli.py", "scripts/bundle_cli_linux.py",
+    "scripts/bundle_cli_macos_x64.py", "scripts/bundle_cli_linux_musl_x64.py",
     "scripts/bundle_cli_windows.py", "scripts/bundle_binary.py",
     "scripts/bundle_context.py", "scripts/bundle_login.py",
 )

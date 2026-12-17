@@ -118,7 +118,8 @@ async function probeAgyVersion(binary, env = process.env) {
     const { stdout } = await execFileAsync(binary, ['--version'], {
       cwd: temp,
       env: cleanEnv,
-      timeout: 10000,
+      // An Intel binary can need a first-time Rosetta translation before it prints its version.
+      timeout: process.platform === 'darwin' ? 60_000 : 10_000,
       windowsHide: true,
     });
     const version = stdout.trim();

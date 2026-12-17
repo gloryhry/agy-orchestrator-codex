@@ -146,7 +146,7 @@ class ElfArm64Image(Elf64Image):
     ARCH_DESCRIPTION = "AArch64"
 
 
-class StaticElfArm64Image(ElfArm64Image):
+class StaticElf64Image(Elf64Image):
     """The standalone musl builds use fixed virtual addresses and no dynamic loader."""
 
     LOAD_BASE = 0x200000
@@ -154,7 +154,7 @@ class StaticElfArm64Image(ElfArm64Image):
     def __init__(self, stream):
         super().__init__(stream)
         if self.dynamic is not None or self.read_rva(self.LOAD_BASE + 16, 2) != b"\x02\x00":
-            raise ValueError("expected a static ARM64 ET_EXEC image")
+            raise ValueError(f"expected a static {self.ARCH_DESCRIPTION} ET_EXEC image")
 
     def address_slots(self, target_rva):
         pattern = re.compile(re.escape(struct.pack("<Q", target_rva)))
@@ -170,3 +170,117 @@ class StaticElfArm64Image(ElfArm64Image):
 
     def write_address(self, rva, target_rva):
         self.write_rva(rva, struct.pack("<Q", target_rva))
+
+
+class StaticElfArm64Image(StaticElf64Image):
+    MACHINE = ElfArm64Image.MACHINE
+    ARCH_DESCRIPTION = ElfArm64Image.ARCH_DESCRIPTION
+
+
+class StaticElfX64Image(StaticElf64Image):
+    MACHINE = ElfX64Image.MACHINE
+    ARCH_DESCRIPTION = ElfX64Image.ARCH_DESCRIPTION
+
+
+class MachOX64Image:
+    BASE = 0x100000000
+
+    def __init__(self, stream):
+        self.stream = stream
+        stream.seek(0)
+        header = stream.read(32)
+        if len(header) != 32 or header[:8] != bytes.fromhex("cffaedfe07000001"):
+            raise ValueError("expected an x86-64 Mach-O binary")
+        command_count, commands_size = struct.unpack_from("<II", header, 16)
+        command_offset = 32
+        commands_end = command_offset + commands_size
+        self.filesz = None
+        self.segments = []
+        self.patch_segments = []
+        self.text_section = None
+        stream.seek(0, 2)
+        file_size = stream.tell()
+        for _ in range(command_count):
+            stream.seek(command_offset)
+            command_header = stream.read(8)
+            if len(command_header) != 8:
+                raise ValueError("truncated Mach-O load commands")
+            command, size = struct.unpack("<II", command_header)
+            if size < 8 or command_offset + size > commands_end:
+                raise ValueError("invalid Mach-O load command size")
+            if command == 0x19:
+                stream.seek(command_offset)
+                segment = stream.read(min(size, 72))
+                if len(segment) < 72:
+                    raise ValueError("truncated Mach-O segment command")
+                name = segment[8:24].rstrip(b"\0")
+                vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", segment, 24)
+                self.segments.append((vmaddr - self.BASE, fileoff, filesize))
+                if name in (b"__TEXT", b"__DATA_CONST"):
+                    if (vmaddr < self.BASE or filesize > vmsize or fileoff + filesize > file_size
+                            or any(existing[0] == name for existing in self.patch_segments)):
+                        raise ValueError("invalid Mach-O patch segment mapping")
+                    self.patch_segments.append((name, vmaddr - self.BASE, fileoff, filesize))
+                if name == b"__TEXT":
+                    if vmaddr != self.BASE or fileoff != 0:
+                        raise ValueError("expected Mach-O __TEXT to map file offset zero at 0x100000000")
+                    self.filesz = filesize
+                    self.text_section = self._find_text_section(stream, command_offset, size, segment)
+            command_offset += size
+        if self.filesz is None:
+            raise ValueError("expected a Mach-O __TEXT segment")
+        ranges = sorted((address, address + length) for _, address, _, length in self.patch_segments)
+        if any(end > next_start for (_, end), (next_start, _) in zip(ranges, ranges[1:])):
+            raise ValueError("overlapping Mach-O patch segment mappings")
+
+    @staticmethod
+    def _find_text_section(stream, command_offset, size, segment):
+        section_count = struct.unpack_from("<I", segment, 64)[0]
+        if 72 + 80 * section_count > size:
+            raise ValueError("truncated Mach-O section table")
+        stream.seek(command_offset + 72)
+        for _ in range(section_count):
+            section = stream.read(80)
+            if section[:16].rstrip(b"\0") == b"__text":
+                address, length = struct.unpack_from("<QQ", section, 32)
+                return address - MachOX64Image.BASE, struct.unpack_from("<I", section, 48)[0], length
+        return None
+
+    def check_range(self, rva, size):
+        if rva >= 0 and size >= 0:
+            for _, address, offset, length in self.patch_segments:
+                if address <= rva and rva + size <= address + length:
+                    return offset + rva - address
+        raise ValueError(f"Mach-O file range {rva:#x}+{size:#x} is outside supported file-backed segments")
+
+    def read_rva(self, rva, size):
+        self.stream.seek(self.check_range(rva, size))
+        return self.stream.read(size)
+
+    def write_rva(self, rva, data):
+        self.stream.seek(self.check_range(rva, len(data)))
+        self.stream.write(data)
+
+    # Pointers hold absolute addresses at the fixed __TEXT base.
+    def read_address(self, rva):
+        return struct.unpack("<Q", self.read_rva(rva, 8))[0] - self.BASE
+
+    def write_address(self, rva, target_rva):
+        self.write_rva(rva, struct.pack("<Q", self.BASE + target_rva))
+
+    def code_regions(self):
+        if self.text_section is None:
+            raise ValueError("expected a Mach-O __TEXT,__text section")
+        address, offset, length = self.text_section
+        self.stream.seek(offset)
+        yield address, self.stream.read(length)
+
+    def address_slots(self, target_rva):
+        """Addresses of the aligned pointers in any segment that hold `target_rva`."""
+        key = re.compile(re.escape(struct.pack("<Q", self.BASE + target_rva)))
+        slots = []
+        for address, offset, length in self.segments:
+            self.stream.seek(offset)
+            data = self.stream.read(length)
+            slots += [address + match.start() for match in key.finditer(data) if (address + match.start()) % 8 == 0]
+        return slots

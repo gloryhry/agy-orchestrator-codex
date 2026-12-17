@@ -25,7 +25,7 @@ class Arm64CliTest(unittest.TestCase):
         for (variant, version), build in ARM64_CLI_BUILDS.items():
             target = "win32" if variant == "win32" else "linux"
             with self.subTest(variant=variant, version=version):
-                self.assertEqual(bundle_cli.verified_cli_variant(target, version, build.sha256), variant)
+                self.assertEqual(bundle_cli.verified_cli_variant(target, version, build.sha256), ("arm64", variant))
                 self.assertRegex(build.sha256, r"^[a-f0-9]{64}$")
                 layout = build.layout
                 names = {load.literal for load in layout.loads} | {p.literal for p in layout.pointers}
