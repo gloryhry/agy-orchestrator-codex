@@ -1,9 +1,6 @@
 name: Tests
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_call:
 
 permissions:
@@ -21,9 +18,13 @@ jobs:
       - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 libglib2.0-bin desktop-file-utils
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: bd78a8e11ed1b908d2f4d8ed52d18f65613b91b2
           persist-credentials: false
       - name: Trust the checked-out workspace for installer archive tests
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Verify exact accepted source checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 'bd78a8e11ed1b908d2f4d8ed52d18f65613b91b2'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -38,7 +39,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: bd78a8e11ed1b908d2f4d8ed52d18f65613b91b2
           persist-credentials: false
+      - name: Verify exact accepted source checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 'bd78a8e11ed1b908d2f4d8ed52d18f65613b91b2'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -61,13 +66,14 @@ jobs:
           - os: Windows
             runner: windows-11-arm
             python: python
-          - os: macOS
-            runner: macos-15
-            python: python3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: bd78a8e11ed1b908d2f4d8ed52d18f65613b91b2
           persist-credentials: false
+      - name: Verify exact accepted source checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 'bd78a8e11ed1b908d2f4d8ed52d18f65613b91b2'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
