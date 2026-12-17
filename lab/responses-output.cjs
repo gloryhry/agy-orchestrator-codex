@@ -4,7 +4,7 @@ const { usageTracker } = require('./provider-usage.cjs');
 const { RESPONSE_SERVICE_TIERS } = require('./subscription-speed.cjs');
 
 const { responseFrames, responseChunk, responseMetadataTracker } = require('./provider-wire.cjs');
-const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
+const { emptyModelOutputError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
 const { responseOutputDiagnostics } = require('./responses-diagnostics.cjs');
 const { recoverTerminalFrame: canRecoverTerminal, subscriptionToolRecovery } = require('./responses-recovery.cjs');
 
@@ -356,8 +356,10 @@ async function readResponses(response, onChunk, options) {
           (format === 'JSON' && snapshot.status === 'failed')) {
         end = 'provider_error';
         problem = event;
-        throw formatError ? formatError(event.error ? event : snapshot, response.status)
+        const error = formatError ? formatError(event.error ? event : snapshot, response.status)
           : new Error('The model provider reported a response error');
+        if (format === 'SSE' && isTransientStreamProviderError(event)) error.transientStream = true;
+        throw error;
       }
       if (format === 'JSON' || type === 'response.completed' || type === 'response.incomplete') {
         if ((format === 'JSON' || snapshot.output != null) && !Array.isArray(snapshot.output)) {

@@ -725,9 +725,11 @@ test('replays compatible Responses history when the host omits or rewrites comme
 test('states host updates to compatible providers as a user message and sends prompt_cache_key to OpenAI Responses relays', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
-  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }], key: 'agy-lab-session' };
+  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }], key: 'agy-lab-session', session: 'agy-lab-session' };
   const nonOpenAi = requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update);
   const relayOpenAi = requestFor({ model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, request, undefined, update);
+  const opencodeSession = requestFor({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses' }, request, undefined, update);
+  const opencodeSessionless = requestFor({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses' }, request, undefined, { key: 'agy-lab-model' });
   const official = requestFor({ model: 'gpt-5.4' }, request, undefined, update);
   assert.equal(nonOpenAi.input.at(-1).role, 'user');
   assert.equal(nonOpenAi.prompt_cache_key, 'agy-lab-session');
@@ -737,6 +739,9 @@ test('states host updates to compatible providers as a user message and sends pr
   assert.equal(relayOpenAi.input.at(-1).role, 'user');
   assert.equal(relayOpenAi.prompt_cache_key, 'agy-lab-session');
   assert.equal(relayOpenAi.include, undefined);
+  assert.equal(opencodeSession.prompt_cache_key, 'agy-lab-session');
+  assert.equal(opencodeSession.include, undefined);
+  assert.equal(opencodeSessionless.prompt_cache_key, undefined);
   assert.equal(official.input.at(-1).role, 'developer');
   assert.equal(official.prompt_cache_key, 'agy-lab-session');
 });
@@ -827,6 +832,76 @@ for (const [name, fields] of [
     assert.equal(outcome.cacheWriteTokens, 5);
   });
 }
+
+test('retries SSE response.failed server_error before output and preserves detail after partial output', { timeout: 2000 }, async t => {
+  let posts = 0;
+  const fetch = mockUpstream(t, () => (++posts === 1
+    ? subscriptionEvents([{ type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'Network connection lost.' } } }])
+    : subscriptionEvents([{ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Recovered' }] }] } }])));
+  const chunks = [];
+  const failures = [];
+  await generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk), onTransportFailure: failure => failures.push(failure),
+  });
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.deepEqual(failures.map(({ stage, retry }) => [stage, retry]), [
+    ['response_stream', 'stream_reset'],
+  ]);
+  assert.deepEqual(replyParts(chunks), [{ text: 'Recovered' }]);
+
+  let dropPosts = 0;
+  const dropFetch = mockUpstream(t, () => {
+    dropPosts++;
+    return subscriptionEvents([
+      { type: 'response.output_text.delta', delta: 'partial' },
+      { type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'Network connection lost.' } } },
+    ]);
+  });
+  const partialChunks = [];
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => partialChunks.push(chunk),
+  }), error => {
+    assert.equal(error.transientStreamFailure, true);
+    assert.match(error.message, /code=server_error.*Network connection lost/);
+    return true;
+  });
+  assert.equal(dropFetch.mock.callCount(), 1);
+  assert.equal(dropPosts, 1);
+  assert.deepEqual(replyParts(partialChunks), [{ text: 'partial' }]);
+});
+
+test('does not mark JSON or non-transient SSE response failures as transient stream resets', async t => {
+  const jsonFetch = mockUpstream(t, () => Response.json({
+    status: 'failed', error: { code: 'server_error', message: 'Network connection lost.' },
+  }));
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0, onChunk() {},
+  }), error => {
+    assert.notEqual(error.transientStreamFailure, true);
+    return true;
+  });
+  assert.equal(jsonFetch.mock.callCount(), 1);
+
+  const cases = [
+    { code: 'model_not_found', message: 'Missing model' },
+    { code: 'subscription_sharing_usage_limit_exceeded', message: 'Limit reached' },
+    { code: 'server_error', type: 'invalid_request_error', message: 'Invalid request' },
+  ];
+  for (const errorBody of cases) {
+    const fetch = mockUpstream(t, () => subscriptionEvents([
+      { type: 'response.failed', response: { status: 'failed', error: errorBody } },
+    ]));
+    await assert.rejects(generateResponses({
+      connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0, onChunk() {},
+    }), error => {
+      assert.notEqual(error.transientStreamFailure, true, errorBody.code);
+      return true;
+    });
+    assert.equal(fetch.mock.callCount(), 1, errorBody.code);
+  }
+});
 
 function signedReadCall(call, prefix, id) {
   const thoughtSignature = Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64');
@@ -1080,4 +1155,20 @@ test('attaches response modelVersion and responseId across Responses SSE and JSO
     assert.equal(chunk.modelVersion, 'fallback-model');
     assert.equal(Object.hasOwn(chunk, 'responseId'), false);
   }
+});
+
+test('OpenCode Responses session fallback honors the explicit cache opt-out', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const { clientHeaders } = require('../lab/provider-wire.cjs');
+  const base = { model: 'fixture', baseUrl: 'https://opencode.ai/zen/go/v1', wireApi: 'responses' };
+  const cache = { session: 'agy-lab-scoped' };
+  assert.equal(requestFor(base, { contents: [] }, undefined, cache).prompt_cache_key, cache.session);
+  assert.equal(requestFor({ ...base, cacheProfile: 'key-only' }, { contents: [] }, undefined,
+    { key: 'explicit-key' }).prompt_cache_key, 'explicit-key');
+  const optedOut = { ...base, cacheProfile: 'off' };
+  assert.equal(requestFor(optedOut, { contents: [] }, undefined, cache).prompt_cache_key, undefined);
+  const headers = clientHeaders(optedOut, cache.session);
+  assert.equal(headers['x-opencode-session'], cache.session);
+  assert.equal(headers['x-session-affinity'], undefined);
+  assert.equal(headers['session-id'], undefined);
 });

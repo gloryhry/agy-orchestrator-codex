@@ -45,6 +45,15 @@ function upstreamProblem(body) {
   return problem;
 }
 
+function isTransientStreamProviderError(body) {
+  const problem = body && typeof body === 'object' ? upstreamProblem(body) : undefined;
+  if (!problem || typeof problem !== 'object') return false;
+  const code = typeof problem.code === 'string' ? problem.code.trim().toLowerCase() : '';
+  const type = typeof problem.type === 'string' ? problem.type.trim().toLowerCase() : '';
+  if (code === 'server_error') return !type || type === 'server_error';
+  return !code && type === 'server_error';
+}
+
 function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   if (error instanceof ModelProviderError) return error;
   const message = modelFailureMessage(error, apiKey);
@@ -78,4 +87,4 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   });
 }
 
-module.exports = { emptyModelOutputError, modelFailureMessage, upstreamProblem, withProviderDetails };
+module.exports = { emptyModelOutputError, modelFailureMessage, upstreamProblem, isTransientStreamProviderError, withProviderDetails };

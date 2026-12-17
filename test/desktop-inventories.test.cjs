@@ -44,7 +44,14 @@ test('preserves separate run directories across restarts, keeps legacy root file
   // and latestDesktopInventory still resolves to Run 1.
   const run2 = desktopInventory(userData);
   assert.equal(run2.currentPath(), undefined);
+  const tiedTime = new Date('2026-01-02T00:00:00.000Z');
+  fs.utimesSync(legacySummary, tiedTime, tiedTime);
+  fs.utimesSync(file1, tiedTime, tiedTime);
   assert.equal(latestDesktopInventory(userData, run2.currentPath()), file1);
+  const newerLegacy = new Date(tiedTime.getTime() + 1000);
+  fs.utimesSync(legacySummary, newerLegacy, newerLegacy);
+  assert.equal(latestDesktopInventory(userData, run2.currentPath()), legacySummary);
+  fs.utimesSync(legacySummary, tiedTime, tiedTime);
   run2.close();
   assert.equal(fs.readdirSync(desktopRunsDirectory(userData)).length, 1);
 
