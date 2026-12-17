@@ -54,9 +54,9 @@ class CliInstallTest(unittest.TestCase):
 
     def test_records_the_source_version_on_install_and_update(self):
         self.assertEqual(install_cli.SUPPORTED_CLI_VERSIONS, (
-            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31",
+            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31", "1.5.32",
         ))
-        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.31")
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.32")
         for version in install_cli.SUPPORTED_CLI_VERSIONS:
             with self.subTest(version=version):
                 self.write_source(version)
@@ -211,6 +211,11 @@ class PortableGoogleLoginTest(unittest.TestCase):
                 ("linux_arm64_musl", "antigravity", "agy-lab"),
             )
         ]
+        for version in install_cli.SUPPORTED_CLI_VERSIONS[install_cli.SUPPORTED_CLI_VERSIONS.index("1.5.32"):]:
+            root = fixtures / f"agy-cli-{version}"
+            sources.append((version, root / "linux_x64_musl/antigravity", "agy-lab"))
+            if sys.platform == "darwin":
+                sources.append((version, root / "mac_x64/antigravity", "agy-lab"))
         available = [(version, source, entry) for version, source, entry in sources if source.is_file()]
         if not available:
             self.skipTest("official CLI fixtures not installed")

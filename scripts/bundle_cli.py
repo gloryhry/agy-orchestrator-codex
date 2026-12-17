@@ -3,8 +3,8 @@
 The CLI embeds the same Go auth code as the desktop language server. Without these
 patches its Google credentials share the original CLI's keychain entries and fallback
 files. The launcher additionally sets AGY_CLI_FORCE_FILE_TOKEN_STORAGE so the main
-token lives in the Lab profile. Linux and Windows layouts are tied to the exact
-executables from the registered official release archives.
+token lives in the Lab profile. Intel Mac, Linux and Windows layouts are tied to the
+exact executables from registered official release archives.
 """
 
 from __future__ import annotations
@@ -15,10 +15,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_binary import ElfArm64Image, ElfX64Image, StaticElfArm64Image, elf_arch, sha256_file  # noqa: E402
+from bundle_binary import (  # noqa: E402
+    ElfArm64Image, ElfX64Image, MachOX64Image, StaticElfArm64Image, StaticElfX64Image, elf_arch, sha256_file,
+)
 from bundle_cli_arm64 import ARM64_CLI_BUILDS  # noqa: E402
 from installer_host import native_architecture  # noqa: E402
 from bundle_cli_linux import LINUX_CLI_CAP_PATCHES, LINUX_CLI_LAYOUTS  # noqa: E402
+from bundle_cli_linux_musl_x64 import LINUX_MUSL_X64_CLI_CAP_PATCHES, LINUX_MUSL_X64_CLI_LAYOUTS  # noqa: E402
+from bundle_cli_macos_x64 import MACOS_X64_CLI_CAP_PATCHES, MACOS_X64_CLI_LAYOUTS  # noqa: E402
 from bundle_cli_windows import WINDOWS_CLI_CAP_PATCHES, WINDOWS_CLI_LAYOUTS  # noqa: E402
 from bundle_context import patch_arm64_cap, patch_macos_cap, patch_x64_cap  # noqa: E402
 from bundle_login import (MacLayout, MacLoad, MacPointer, PE64Image, PE_MACHINE_ARM64, pe_arch,
@@ -281,10 +285,43 @@ MACOS_CLI_1_5_31 = MacLayout(
     ),
 )
 
+MACOS_CLI_1_5_32 = MacLayout(
+    cave_offset=0xC048200,
+    native_account_offset=0x4B03EBD,
+    native_fallback_offset=0x4A9D501,
+    native_plugin_offset=0x4BBE8D3,
+    native_byok_offset=0x4B8141D,
+    native_unified_offset=0x4BBD775,
+    loads=(
+        MacLoad(0xC514A4, "61fb01b0214c2391620280d2", 1, "plugin"),         # authstore.keychainAvailable
+        MacLoad(0xC51854, "83f501d063f43a91640180d2", 3, "account"),        # authstore.pluginFallbackPath
+        MacLoad(0xC51D34, "83f501d063f43a91640180d2", 3, "account"),        # authstore.geminiAPIKeyFallbackPath
+        MacLoad(0xC531A8, "83f5019063f43a91640180d2", 3, "account"),        # authstore.scopeFilePath
+        MacLoad(0xEDC7A8, "23e101f063f43a91640180d2", 3, "account"),        # sandboxproxy.defaultNeedsAuthCachePath
+        MacLoad(0x2A4F8C8, "a005019000f43a91610180d2", 0, "account"),       # authclient.NewAuthClient
+        MacLoad(0x2A4F8E4, "a005019000f43a91610180d2", 0, "account"),       # authclient.NewAuthClient
+        MacLoad(0x2A4F914, "a205019042f43a91630180d2", 2, "account"),       # authclient.NewAuthClient
+        MacLoad(0x2A4FA2C, "680b01d008d51d91690280d2", 8, "unified"),       # authclient.NewAuthClient
+        MacLoad(0x2A84EB8, "e00301f000f43a91610180d2", 0, "account"),       # cli/backend/auth.defaultTokenStorage
+        MacLoad(0x2A8A50C, "c30301b063f43a91640180d2", 3, "account"),       # cli/backend/auth.newLegacyCDETokenStorage
+        MacLoad(0x2A8C4E4, "840901b084d41d910a000014", 4, "unified"),       # cli/backend/auth.newSlottedTokenStorage
+        MacLoad(0x2A8D0A8, "a00301d000f43a91610180d2", 0, "account"),       # cli/backend/auth.newUnifiedCDETokenStorage
+        MacLoad(0x33F71A8, "68b8009008f53a91e710889a", 8, "account"),       # cli/acp/auth.NewBackendTokenStore
+        MacLoad(0x210CCC4, "854c01b0a5041491e60b40b2", 5, "fallback", 6),   # DefaultKeyringMarkerPath
+        MacLoad(0x214E36C, "654a01f0a5041491e60b40b2", 5, "fallback", 6),   # DefaultUnifiedSessionFlagPath
+        MacLoad(0x2156EB8, "234a01f063041491e40b40b2", 3, "fallback", 4),   # DefaultTokenFilePath
+    ),
+    pointers=(
+        MacPointer(0xC05E110, "plugin"),
+        MacPointer(0xC05E120, "byok"),
+    ),
+)
+
 # utils.GetCheckpointConfig, the same code as the desktop server (bundle_context.MACOS_CAP_CODE).
 MACOS_CLI_CAP_OFFSETS = {
     "1.5.16": 0x13F9BE4, "1.5.25": 0x14C30D4, "1.5.26": 0x140BB84, "1.5.27": 0x1424A84,
     "1.5.28": 0x1465224, "1.5.29": 0x14990D4, "1.5.30": 0x14B9004, "1.5.31": 0x14D8FB0,
+    "1.5.32": 0x14F2880,
 }
 MACOS_CLI_LAYOUTS = {
     "1.5.16": MACOS_CLI_1_5_16,
@@ -295,10 +332,11 @@ MACOS_CLI_LAYOUTS = {
     "1.5.29": MACOS_CLI_1_5_29,
     "1.5.30": MACOS_CLI_1_5_30,
     "1.5.31": MACOS_CLI_1_5_31,
+    "1.5.32": MACOS_CLI_1_5_32,
 }
 
 
-# Executables extracted from Google's digest-verified agy_cli_{windows,linux}_x64 archives.
+# Executables extracted from Google's digest-verified x64 CLI archives.
 X64_INPUT_SHA256 = {
     ("win32", "1.5.16"): "eaec8e3fc809df032dd8c496a86f6d53351942ec6c5cb7215d04f2c72a85bff8",
     ("linux", "1.5.16"): "05245f4346d16b679fd059a73081af0161607a76b4a164642bd007430934e785",
@@ -316,6 +354,18 @@ X64_INPUT_SHA256 = {
     ("linux", "1.5.30"): "54665b3dac7445b08a0c2807e6db12de03ff5872e3d3adb59f8a0a8b1ead9c78",
     ("win32", "1.5.31"): "398ebccb80f95b5f181b8217efaa871d32ef98b4675b1d1188327102325e9c8b",
     ("linux", "1.5.31"): "e7d3e36a732ab4feca4021f6443ed154999314ae6674a250c7fee2c8acb05aec",
+    ("win32", "1.5.32"): "bf14c83056131bbb96e0c33ce2596483664cfe94cd3702744f1644f41280902a",
+    ("linux", "1.5.32"): "810cd92324540c2299b72c291ff4fb10c2f688aa7cfbd4291be5ec030aec41a0",
+    ("linux-musl", "1.5.32"): "c182cbbc78b5c07469bc4a3bb3bee3c40f59440ecfb0a2010abd11335d563ff8",
+    ("darwin", "1.5.32"): "5f83d858970591da146711de6df21ef4ae14ed92d4ab8cbcf6028121efa1c655",
+}
+
+
+X64_CLI_TARGETS = {
+    "darwin": (MachOX64Image, MACOS_X64_CLI_LAYOUTS, MACOS_X64_CLI_CAP_PATCHES, 0),
+    "win32": (PE64Image, WINDOWS_CLI_LAYOUTS, WINDOWS_CLI_CAP_PATCHES, 0),
+    "linux": (ElfX64Image, LINUX_CLI_LAYOUTS, LINUX_CLI_CAP_PATCHES, 0xCC),
+    "linux-musl": (StaticElfX64Image, LINUX_MUSL_X64_CLI_LAYOUTS, LINUX_MUSL_X64_CLI_CAP_PATCHES, 0),
 }
 
 
@@ -353,75 +403,92 @@ def cli_arch(binary):
 
 
 def verified_cli_variant(target, version, digest):
-    """Select the ABI from the exact executable, independent of the build host."""
-    if X64_INPUT_SHA256.get((target, version)) == digest:
-        return "x64"
+    """Return (architecture, platform ABI) from the executable digest, independent of the build host."""
     variants = ("linux", "linux-musl") if target == "linux" else (target,)
     for variant in variants:
+        if X64_INPUT_SHA256.get((variant, version)) == digest:
+            return "x64", variant
         build = ARM64_CLI_BUILDS.get((variant, version))
         if build and build.sha256 == digest:
-            return variant
+            return "arm64", variant
     return None
 
 
-def identify_foreign_cli(binary, versions):
-    """Never execute a foreign OS or CPU's executable to determine its version."""
+def identify_foreign_cli(binary, versions, *, portable=False, digest=None):
+    """Identify cross-builds by digest without running the input or requiring an emulator."""
     target = cli_platform(binary)
-    if target not in ("win32", "linux"):
+    if target is None:
         return None
-    if target == sys.platform:
+    if target == "darwin":
+        if sys.platform != "darwin":
+            raise ValueError("macOS CLI 需要在 Mac 上构建并签名。")
+        # Native installs and updates still check that this Mac can run the chosen CLI.
+        if not portable or cli_arch(binary) != "x64" or native_architecture("Darwin") != "arm64":
+            return None
+    elif target == sys.platform:
         host = native_architecture("Windows" if target == "win32" else "Linux")
         arch = cli_arch(binary)
         if host == arch or (host == "arm64" and target == "win32" and arch == "x64"):
             return None
-    digest = sha256_file(binary)
+    digest = digest or sha256_file(binary)
     for version in versions:
         if verified_cli_variant(target, version, digest):
             return target, version
-    raise ValueError(f"跨平台构建需要校验匹配的官方 {' / '.join(versions)} x64 或 ARM64 CLI（Windows、Linux glibc 或 Linux ARM64 musl）。")
+    if target == "darwin":
+        raise ValueError("构建 Intel Mac 便携版需要校验匹配的官方 mac_x64 原件，支持 " + " / ".join(MACOS_X64_CLI_LAYOUTS) + "。")
+    raise ValueError(f"跨平台构建需要校验匹配的官方 {' / '.join(versions)} x64 或 ARM64 CLI。")
 
 
-def google_login_target(binary, version):
+def google_login_target(binary, version, *, digest=None):
     target = cli_platform(binary)
     if target == "darwin":
-        if sys.platform == "darwin" and cli_arch(binary) == "arm64" and version in MACOS_CLI_LAYOUTS:
-            return "darwin"
-        return None
-    if target in ("win32", "linux") and verified_cli_variant(target, version, sha256_file(binary)):
+        if sys.platform != "darwin":
+            return None
+        if cli_arch(binary) == "arm64":
+            return target if version in MACOS_CLI_LAYOUTS else None
+    if target and verified_cli_variant(target, version, digest or sha256_file(binary)):
         return target
     return None
 
 
-def patch_cli(binary, version, target):
-    """Apply the versioned layout to the installer's staged copy."""
-    if target == "darwin":
-        with binary.open("r+b") as stream:
+def patch_verified_cli(stream, version, arch, variant):
+    if arch == "x64":
+        image_type, layouts, caps, padding = X64_CLI_TARGETS[variant]
+        image = image_type(stream)
+        patch_x64_layout(image, layouts[version], empty_byte=padding, literals=CLI_STORAGE_LITERALS)
+        patch_x64_cap(image, caps[version], "utils.GetCheckpointConfig")
+        return
+
+    build = ARM64_CLI_BUILDS[variant, version]
+    if variant == "win32":
+        image = PE64Image(stream, expected_machine=PE_MACHINE_ARM64)
+    elif variant == "linux-musl":
+        image = StaticElfArm64Image(stream)
+    else:
+        image = ElfArm64Image(stream)
+    patch_arm64_layout(image, build.layout, CLI_STORAGE_LITERALS)
+    patch_arm64_cap(image, build.cap_rva)
+
+
+def patch_cli(binary, version, target, *, expected_digest=None):
+    """Verify the staged copy against the original and apply its optional login layout."""
+    digest = sha256_file(binary)
+    if expected_digest is not None and digest != expected_digest:
+        raise RuntimeError("安装期间 CLI 原件已变化，请重新安装。")
+    if target is None:
+        return
+    with binary.open("r+b") as stream:
+        if target == "darwin" and cli_arch(binary) == "arm64":
             patch_macos_layout(stream, MACOS_CLI_LAYOUTS[version], CLI_STORAGE_LITERALS)
             patch_macos_cap(stream, MACOS_CLI_CAP_OFFSETS[version])
+        else:
+            verified = verified_cli_variant(target, version, digest)
+            if not verified:
+                raise ValueError("暂存的 CLI 与已核验的官方原件不匹配。")
+            patch_verified_cli(stream, version, *verified)
+    if target == "darwin":
         subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(binary)],
                        check=True, capture_output=True)
-        return
-    # Verify the staged bytes too. The original may have changed since discovery.
-    variant = verified_cli_variant(target, version, sha256_file(binary))
-    if not variant:
-        raise ValueError("暂存的 CLI 与已核验的官方原件不匹配。")
-    with binary.open("r+b") as stream:
-        if variant != "x64":
-            build = ARM64_CLI_BUILDS[variant, version]
-            if target == "win32":
-                image = PE64Image(stream, expected_machine=PE_MACHINE_ARM64)
-            elif variant == "linux-musl":
-                image = StaticElfArm64Image(stream)
-            else:
-                image = ElfArm64Image(stream)
-            patch_arm64_layout(image, build.layout, CLI_STORAGE_LITERALS)
-            patch_arm64_cap(image, build.cap_rva)
-        else:
-            if target == "win32":
-                image, layouts, caps, padding = PE64Image(stream), WINDOWS_CLI_LAYOUTS, WINDOWS_CLI_CAP_PATCHES, 0
-            else:
-                image, layouts, caps, padding = ElfX64Image(stream), LINUX_CLI_LAYOUTS, LINUX_CLI_CAP_PATCHES, 0xCC
-            patch_x64_layout(image, layouts[version], empty_byte=padding, literals=CLI_STORAGE_LITERALS)
-            patch_x64_cap(image, caps[version], "utils.GetCheckpointConfig")
-    if target == "win32":
+        subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True, capture_output=True)
+    elif target == "win32":
         strip_pe_signature(binary)

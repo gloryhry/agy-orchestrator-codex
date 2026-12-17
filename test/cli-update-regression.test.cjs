@@ -10,7 +10,7 @@ const test = require('node:test');
 
 const { cachedUpdateNotice, runCliUpdate, triggerBackgroundCheck } = require('../lab/cli-update.cjs');
 const { CLI_ASSET } = require('../lab/update-core.cjs');
-const { createZipWithPython } = require('./helpers/installer-zip.cjs');
+const { createZipWithPython, cliInstallerScripts } = require('./helpers/installer-zip.cjs');
 
 const CURRENT = { product: 'Antigravity Lab CLI', version: '1.5.16', labVersion: '0.9.6' };
 const TARGET = '0.10.0';
@@ -95,17 +95,11 @@ function makeUpdate(t, portable = false, installedVersion = CURRENT.version) {
 }
 
 function realInstallerFiles(version = TARGET) {
-  const files = {
+  return {
+    ...cliInstallerScripts(),
     'package.json': JSON.stringify({ version }),
     'lab/cli-launcher.cjs': "console.log('new launcher');\n",
   };
-  for (const script of [
-    'install_cli.py', 'installer_host.py', 'bundle_cli_arm64.py', 'bundle_cli.py', 'bundle_cli_linux.py', 'bundle_cli_windows.py',
-    'bundle_binary.py', 'bundle_context.py', 'bundle_login.py',
-  ]) {
-    files[`scripts/${script}`] = fs.readFileSync(path.join(__dirname, '..', 'scripts', script), 'utf8');
-  }
-  return files;
 }
 
 test('CLI update caches refresh and display independently, and disabled checks show nothing', async t => {

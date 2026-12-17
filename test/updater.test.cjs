@@ -7,7 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { createZipWithPython } = require('./helpers/installer-zip.cjs');
+const { createZipWithPython, cliInstallerScripts } = require('./helpers/installer-zip.cjs');
 const { once } = require('node:events');
 const test = require('node:test');
 
@@ -1068,20 +1068,13 @@ test('CLI updater checks, downloads verified zip, and updates an installed porta
   fs.writeFileSync(path.join(cliDir, 'user-note.txt'), 'keep-me');
 
   // Build a real CLI installer zip containing the real install_cli.py + minimal stub launcher
-  const repoRoot = path.resolve(__dirname, '..');
   const zipPath = path.join(dir, core.CLI_ASSET);
   const zipFiles = {
-    'Antigravity-Lab-CLI-Installer/package.json': JSON.stringify({ name: 'agy-lab', version: '0.10.0' }),
-    'Antigravity-Lab-CLI-Installer/lab/cli-launcher.cjs': "console.log('v0.10.0-updated');\n",
+    ...cliInstallerScripts(),
+    'package.json': JSON.stringify({ name: 'agy-lab', version: '0.10.0' }),
+    'lab/cli-launcher.cjs': "console.log('v0.10.0-updated');\n",
   };
-  for (const script of [
-    'install_cli.py', 'installer_host.py', 'bundle_cli_arm64.py', 'bundle_cli.py', 'bundle_cli_linux.py', 'bundle_cli_windows.py',
-    'bundle_binary.py', 'bundle_context.py', 'bundle_login.py',
-  ]) {
-    zipFiles[`Antigravity-Lab-CLI-Installer/scripts/${script}`] =
-      fs.readFileSync(path.join(repoRoot, 'scripts', script), 'utf8');
-  }
-  createZipWithPython(zipPath, zipFiles);
+  createZipWithPython(zipPath, zipFiles, 'Antigravity-Lab-CLI-Installer/');
   const zipBytes = fs.readFileSync(zipPath);
   const zipSha = sha256(zipBytes);
 

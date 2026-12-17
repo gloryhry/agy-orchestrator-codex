@@ -17,9 +17,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from bundle_binary import sha256_file  # noqa: E402
 from bundle_cli import cli_arch, google_login_target, identify_foreign_cli, patch_cli  # noqa: E402
 
-SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31")
+SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31", "1.5.32")
 SUPPORTED_CLI_VERSION = SUPPORTED_CLI_VERSIONS[-1]
 PRODUCT = "Antigravity Lab CLI"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -68,8 +69,10 @@ def check_cli(source, expected_version=None):
         }
         if "SYSTEMROOT" in os.environ:
             env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        # Rosetta can take more than ten seconds to translate a newly signed Intel CLI.
+        timeout = 60 if sys.platform == "darwin" and cli_arch(source) == "x64" else 10
         result = subprocess.run([str(source), "--version"], cwd=temporary, env=env,
-                                capture_output=True, text=True, timeout=10, check=True)
+                                capture_output=True, text=True, timeout=timeout, check=True)
     version = result.stdout.strip()
     if expected_version is not None:
         if version != expected_version:
@@ -225,7 +228,9 @@ def update_install_options(cli_dir, bin_dir):
 
 
 def inspect_install_source(source, node, launcher_source, allow_foreign):
-    foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
+    # An official update can replace the source while we wait for the installation lock.
+    digest = sha256_file(source)
+    foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS, portable=allow_foreign, digest=digest)
     foreign = foreign_match is not None
     target, version = foreign_match if foreign else (None, None)
     if foreign and not allow_foreign:
@@ -233,8 +238,8 @@ def inspect_install_source(source, node, launcher_source, allow_foreign):
     check_node(node)
     if not foreign:
         version = check_cli(source)
-        target = google_login_target(source, version)
-    return foreign, target, version, cli_modules(launcher_source)
+        target = google_login_target(source, version, digest=digest)
+    return foreign, target, version, digest, cli_modules(launcher_source)
 
 
 def check_install_destination(cli_dir, entry, windows, fresh_portable):
@@ -266,7 +271,7 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
 
 
 def install_locked(source, cli_dir, bin_dir, node, portable, installed_version, source_info):
-    foreign, target, version, modules = source_info
+    foreign, target, version, digest, modules = source_info
     windows = (target or sys.platform) == "win32"
     executable = cli_dir / "bin" / ("agy.exe" if windows else "agy")
     launcher = cli_dir / "cli-launcher.cjs"
@@ -281,11 +286,6 @@ def install_locked(source, cli_dir, bin_dir, node, portable, installed_version, 
     if installed_version is not None and existing.get("googleLogin") is True and target is None:
         raise RuntimeError("原地更新不能移除现有的 Google 登录能力。"
                            "请为 --source 指定支持 Google 登录的官方 agy。")
-    source_arch = cli_arch(source)
-    if installed_version is not None and executable.is_file():
-        installed_arch = cli_arch(executable)
-        if installed_arch and source_arch != installed_arch:
-            raise RuntimeError(f"原地更新不能更换 CLI 架构。请用 --source 指定 {installed_arch} 官方原件。")
     if entry:
         bin_dir.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=cli_dir))
@@ -296,10 +296,12 @@ def install_locked(source, cli_dir, bin_dir, node, portable, installed_version, 
         staged_executable = staging / executable.name
         shutil.copy2(source, staged_executable)
         staged_executable.chmod(staged_executable.stat().st_mode | stat.S_IXUSR)
-        if cli_arch(staged_executable) != source_arch:
-            raise RuntimeError("安装期间 CLI 原件架构已变化，请重新安装。")
-        if target:
-            patch_cli(staged_executable, version, target)
+        source_arch = cli_arch(staged_executable)
+        if installed_version is not None and executable.is_file():
+            installed_arch = cli_arch(executable)
+            if installed_arch and source_arch != installed_arch:
+                raise RuntimeError(f"原地更新不能更换 CLI 架构。请用 --source 指定 {installed_arch} 官方原件。")
+        patch_cli(staged_executable, version, target, expected_digest=digest)
         if not foreign:
             check_cli(staged_executable, expected_version=version)
         staged_modules = staging / "modules"

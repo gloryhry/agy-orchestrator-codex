@@ -200,7 +200,8 @@ class WindowsPEPatchTest(unittest.TestCase):
                 self.assertEqual(immediate, 7)
 
     def test_layout_templates_target_original_literals(self):
-        for layout in set(WINDOWS_X64_LAYOUTS.values()) | set(WINDOWS_CLI_LAYOUTS.values()):
+        layouts = set(WINDOWS_X64_LAYOUTS.values()).union(WINDOWS_CLI_LAYOUTS.values(), LINUX_CLI_LAYOUTS.values())
+        for layout in layouts:
             original_targets = _x64_originals(layout)
             for patch in layout.loads:
                 with self.subTest(rva=hex(patch.rva), function=patch.function):
@@ -215,20 +216,20 @@ class WindowsPEPatchTest(unittest.TestCase):
                     self.assertEqual(immediate, 7)
 
     def test_cli_layouts_cover_context_and_storage_names(self):
+        login_versions = SUPPORTED_CLI_VERSIONS[SUPPORTED_CLI_VERSIONS.index("1.5.28"):]
         for caps, layouts in ((WINDOWS_CLI_CAP_PATCHES, WINDOWS_CLI_LAYOUTS),
                               (LINUX_CLI_CAP_PATCHES, LINUX_CLI_LAYOUTS)):
             self.assertEqual(set(caps), set(SUPPORTED_CLI_VERSIONS))
             self.assertEqual(set(caps), set(layouts))
-            for version, storage in (
-                ("1.5.28", "cli/backend/auth/unified.NewSlottedTokenStorage"),
-                ("1.5.29", "cli/backend/auth.newSlottedTokenStorage"),
-                ("1.5.30", "cli/backend/auth.newSlottedTokenStorage"),
-                ("1.5.31", "cli/backend/auth.newSlottedTokenStorage"),
-            ):
-                loads = layouts[version].loads
-                self.assertEqual({p.function for p in loads if p.literal == "unified"},
-                                 {"authclient.NewAuthClient", storage})
-                self.assertIn("main.resolveCLIAuthEnv", {p.function for p in loads if p.literal == "account"})
+            for version in login_versions:
+                with self.subTest(version=version, cap=caps[version]):
+                    storage = "cli/backend/auth.newSlottedTokenStorage"
+                    if version == "1.5.28":
+                        storage = "cli/backend/auth/unified.NewSlottedTokenStorage"
+                    loads = layouts[version].loads
+                    self.assertEqual({p.function for p in loads if p.literal == "unified"},
+                                     {"authclient.NewAuthClient", storage})
+                    self.assertIn("main.resolveCLIAuthEnv", {p.function for p in loads if p.literal == "account"})
 
     def test_modern_desktop_and_cli_layouts_isolate_unified_storage(self):
         fallback_paths = {

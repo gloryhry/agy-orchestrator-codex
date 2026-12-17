@@ -4,7 +4,7 @@
 
 ## Installation and Updates
 
-Prepare [Google's official agy](https://github.com/google-antigravity/antigravity-cli/releases) (`1.5.25`–`1.5.31` or `1.5.16`), Python 3.9+, and Node.js 22+. Extract the entire [Standalone CLI Installer](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) and run inside the folder containing `INSTALL-CLI.txt`:
+Prepare [Google's official agy](https://github.com/google-antigravity/antigravity-cli/releases) (`1.5.25`–`1.5.32` or `1.5.16`), Python 3.9+, and Node.js 22+. Extract the entire [Standalone CLI Installer](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) and run inside the folder containing `INSTALL-CLI.txt`:
 
 | System | Install Command |
 | --- | --- |
@@ -12,7 +12,7 @@ Prepare [Google's official agy](https://github.com/google-antigravity/antigravit
 | **Windows** | `py -3 scripts/install_cli.py` |
 
 - **Custom Source**: Pass `--source <executable>` if official `agy` is not on `PATH` or is named `antigravity` (`antigravity.exe` on Windows).
-- **Portable Install**: Pass `--output <empty-dir>` to build a portable copy and run `agy-lab` (`agy-lab.cmd` on Windows) from that directory. You can move it to another same-platform machine with Node.js 22+, or cross-build a portable copy for Windows or Linux using the official x64 or ARM64 executable. Choose glibc for Linux x64 and glibc or musl for Linux ARM64. In-place updates preserve the installed architecture.
+- **Portable Install**: Pass `--output <empty-dir>` to build a portable copy and run `agy-lab` (`agy-lab.cmd` on Windows) from that directory. You can move it to another same-platform machine with Node.js 22+, or cross-build a portable copy for Windows or Linux using the official x64 or ARM64 executable. On Apple Silicon, use the `antigravity` executable from the official `agy_cli_mac_x64.tar.gz` archive to build an Intel Mac copy. Cross-builds for Intel Macs and Linux x64 musl require `1.5.32`. In-place updates preserve the installed architecture.
 - **Updates**: Run `agy-lab update --check` to check for updates or `agy-lab update` to install them.
 
 Configuration, conversations, and tool state live under `~/.agy-lab-cli/` (override with `AGY_LAB_CLI_HOME`). Model and subscription requests use `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, ignoring desktop Lab settings.
@@ -59,7 +59,7 @@ Both `local` and `google` modes send a per-conversation cache routing ID (reused
 AGY runs **WebSearch** when it offers the tool for the current session. Run `agy-lab mode google`, restart the session and sign in to Google. You can still select GPT or another third-party model. The `local` mode excludes native WebSearch and leaves separately configured MCP search tools available.
 
 - **Switching Modes**: Run `agy-lab mode google` (switch back with `agy-lab mode local`). Google and Lab models share the same session through a local split proxy, forwarding Google traffic byte for byte.
-- **Isolation & Support**: Sign in to Google once inside the terminal; tokens live under `~/.agy-lab-cli/gemini/` without reading or writing original CLI or desktop logins. Supports official agy `1.5.16` and `1.5.25`–`1.5.31` on Apple Silicon Macs, Windows x64/ARM64 (unsigned local copy), Linux x64 (glibc), and Linux ARM64 (glibc or musl). Windows and Linux ARM64 cross-builds have been verified. Live Google sign-in on those platforms is pending verification. Linux x64 musl supports `local` mode only. Enterprise (GCP) accounts are not supported yet.
+- Sign in to Google once in the terminal. Tokens live under `~/.agy-lab-cli/gemini/`, separate from the original CLI and desktop logins. Google mode supports macOS (Apple Silicon and Intel), Windows (x64 or ARM64, unsigned local copy), and Linux (x64 or ARM64, glibc or musl). Intel Macs and Linux x64 musl require official agy `1.5.32` for Google mode. Earlier supported versions on those two platforms offer `local` mode only. The Intel build passed local tests under Rosetta. Native Intel hardware and live sign-in on this release remain unverified. Enterprise (GCP) accounts are not supported yet.
 - **Orchestrator**: Both planner and executor offer the account's regular chat models plus added Lab models (Gemini planning + third-party execution verified). The CLI offers five reasoning levels: `low`, `medium`, `high`, `xhigh`, and `max`.
 - **Remote Control**: In `google` mode after signing in, run `agy-lab --remote-control` (optionally with `--model MODEL_ID`), open the printed link with the same Google account, and select your computer. Keep the computer online and terminal open; enter `/remote-control off` to disconnect and stay local. Browser **Remote Conversations** are Google-hosted cloud sessions where Lab models are unavailable, and `agy-lab` rejects `--remote-agent`. See the [Official Remote Control guide](https://antigravity.google/docs/remote-control/).
 
