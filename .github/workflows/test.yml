@@ -20,11 +20,11 @@ jobs:
         with:
           ref: 441fda41f3b4bc8a11c916a8ac2385d65a7674e5
           persist-credentials: false
+      - name: Trust the checked-out workspace for installer archive tests
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Verify exact accepted source checkout
         shell: bash
         run: test "$(git rev-parse HEAD)" = '441fda41f3b4bc8a11c916a8ac2385d65a7674e5'
-      - name: Trust the checked-out workspace for installer archive tests
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
