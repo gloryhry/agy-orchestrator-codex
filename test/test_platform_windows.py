@@ -71,9 +71,11 @@ class WindowsVersionTablesTest(unittest.TestCase):
 
     def test_2411_registers_rtc_and_desktop_helper_on_x64_only(self):
         common = {"app.asar", "bin/language_server.exe"}
-        self.assertEqual(set(WINDOWS_ARM64_INPUT_SHA256["2.41.1"]), common)
-        self.assertEqual(set(WINDOWS_INPUT_SHA256["2.41.1"]),
-                         common | {"bin/agy-desktop-helper.exe", "bin/agy-desktop-rtc.exe"})
+        for version in ("2.41.1", "2.41.2"):
+            with self.subTest(version=version):
+                self.assertEqual(set(WINDOWS_ARM64_INPUT_SHA256[version]), common)
+                self.assertEqual(set(WINDOWS_INPUT_SHA256[version]),
+                                 common | {"bin/agy-desktop-helper.exe", "bin/agy-desktop-rtc.exe"})
 
 
 class InstallerSubjectTest(unittest.TestCase):

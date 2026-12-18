@@ -24,6 +24,7 @@ ANTIGRAVITY_2380_ASAR_SHA256 = "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c0
 ANTIGRAVITY_2390_ASAR_SHA256 = "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677"
 ANTIGRAVITY_2400_ASAR_SHA256 = "2b9919d7afadf9209fecbdff9ec967cd601a68fc562a14521ad866a99270e396"
 ANTIGRAVITY_2411_ASAR_SHA256 = "e9b27e4583b0809d7a9b209b09553bb65b31beb0e8b9ebc1857ca0a85fe1f123"
+ANTIGRAVITY_2412_ASAR_SHA256 = "e15441600d9bcd1e4237c83eed0981a77425f7ff1a51335685e08fb82e8bfe63"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 ANTIGRAVITY_2390_UNPACKED_TREE_SHA256 = "0c0da4f744eac2a9fa844fd0515382d325f276d5186c4e12b243de85f6b9df89"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
@@ -733,6 +734,57 @@ def patch_lab_pick_retention(app_root):
     update_file(app_root / "dist" / "storage.js", transform)
 
 
+def patch_webview_sandbox(app_root):
+    download_routing = app_root / "dist" / "webviewDownloadRouting.js"
+    if download_routing.is_file():
+        download_anchor = (
+            "        if (st) {\n"
+            "            if (st.isSymbolicLink()) {\n"
+            "                throw new Error(`brainDownloadsDir rejects symbolic link segment: \"${levelDir}\"`);\n"
+            "            }\n"
+            "            if (!st.isDirectory()) {\n"
+            "                throw new Error(`brainDownloadsDir segment is not a directory: \"${levelDir}\"`);\n"
+            "            }\n"
+            "        }"
+        )
+        download_replacement = (
+            "        if (st) {\n"
+            "            if (st.isSymbolicLink()) {\n"
+            "                if (levelDir === hierarchyDirs[0] && require('./lab/history-sync.cjs').isSharedBrainLink(levelDir)) {\n"
+            "                    continue;\n"
+            "                }\n"
+            "                throw new Error(`brainDownloadsDir rejects symbolic link segment: \"${levelDir}\"`);\n"
+            "            }\n"
+            "            if (!st.isDirectory()) {\n"
+            "                throw new Error(`brainDownloadsDir segment is not a directory: \"${levelDir}\"`);\n"
+            "            }\n"
+            "        }"
+        )
+        update_file(
+            download_routing,
+            lambda source: replace_once(source, download_anchor, download_replacement, "shared brain download routing"),
+        )
+    upload_validation = app_root / "dist" / "webviewUploadValidation.js"
+    if upload_validation.is_file():
+        upload_anchor = (
+            "        if (st.isSymbolicLink() || !st.isDirectory()) {\n"
+            "            throw new Error(`sandboxUploadsDir rejects symlink or non-directory segment: \"${levelDir}\"`);\n"
+            "        }"
+        )
+        upload_replacement = (
+            "        if (st.isSymbolicLink() && levelDir === brainDir && require('./lab/history-sync.cjs').isSharedBrainLink(levelDir)) {\n"
+            "            continue;\n"
+            "        }\n"
+            "        else if (st.isSymbolicLink() || !st.isDirectory()) {\n"
+            "            throw new Error(`sandboxUploadsDir rejects symlink or non-directory segment: \"${levelDir}\"`);\n"
+            "        }"
+        )
+        update_file(
+            upload_validation,
+            lambda source: replace_once(source, upload_anchor, upload_replacement, "shared brain upload validation"),
+        )
+
+
 def patch_ipc_updater(app_root):
     path = app_root / "dist" / "ipcHandlers.js"
     variants = (
@@ -876,6 +928,7 @@ def install_lab(app_root, lab_dir, *, chinese=False, context_speed=False, linux_
     patch_updater(app_root)
     patch_ipc_updater(app_root)
     patch_lab_pick_retention(app_root)
+    patch_webview_sandbox(app_root)
 
 
 def sign_item(original, target, entitlement_file):

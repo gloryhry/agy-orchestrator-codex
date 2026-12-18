@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { mergeProjects } = require('./history-projects.cjs');
-const { sameLink } = require('./shared-config.cjs');
+const { sameLink, windowsLinkPath } = require('./shared-config.cjs');
 
 const HISTORY = ['conversations', 'brain', 'annotations', 'chapter_titles', 'presence'];
 const MODES = ['separate', 'shared'];
@@ -197,10 +197,41 @@ function prepareHistory({ userData, originalAppDir, dialog, confirmShared = conf
   }
 }
 
+function resolveRealPath(target) {
+  let resolved;
+  try {
+    resolved = fs.realpathSync.native(target);
+  } catch {
+    resolved = fs.realpathSync(target);
+  }
+  return resolved;
+}
+
+function canonicalPath(value, platform) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const cleaned = platform === 'win32' ? windowsLinkPath(value) : value;
+  const normalized = pathApi.resolve(cleaned);
+  return platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function resolveCanonicalDirectory(target, platform) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const resolved = pathApi.resolve(platform === 'win32' ? windowsLinkPath(target) : target);
+  try {
+    return canonicalPath(resolveRealPath(resolved), platform);
+  } catch {
+    return canonicalPath(resolved, platform);
+  }
+}
+
 let active;
+let activeDirs = null;
 
 function startHistory(options) {
   active = prepareHistory(options);
+  activeDirs = active
+    ? { labAppDir: path.join(options.userData, 'gemini', 'agy-lab'), originalAppDir: options.originalAppDir }
+    : null;
   return active;
 }
 
@@ -209,6 +240,46 @@ function activeMode() {
   return active;
 }
 
+// Electron rejects symlink segments in brainDownload/uploads paths via lstatSync; this allows
+// only the exact Lab brain link installed by history-sync in shared mode.
+function isSharedBrainLink(candidateDir, options = {}) {
+  const mode = options.mode ?? active;
+  const labAppDir = options.labAppDir ?? activeDirs?.labAppDir;
+  const originalAppDir = options.originalAppDir ?? activeDirs?.originalAppDir;
+  if (mode !== 'shared' || !labAppDir || !originalAppDir) return false;
+  if (typeof candidateDir !== 'string' || candidateDir.length === 0 || candidateDir.includes('\0')) {
+    return false;
+  }
+  const platform = options.platform ?? process.platform;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const cleanedCandidate = platform === 'win32' ? windowsLinkPath(candidateDir) : candidateDir;
+  const cleanCandidate = pathApi.resolve(cleanedCandidate);
+  const baseName = pathApi.basename(cleanCandidate);
+  if (platform === 'win32' ? baseName.toLowerCase() !== 'brain' : baseName !== 'brain') {
+    return false;
+  }
+  if (resolveCanonicalDirectory(pathApi.dirname(cleanCandidate), platform) !==
+      resolveCanonicalDirectory(labAppDir, platform)) {
+    return false;
+  }
+  const expectedSource = pathApi.join(
+    platform === 'win32' ? windowsLinkPath(originalAppDir) : originalAppDir,
+    'brain',
+  );
+  try {
+    const candidateStat = fs.lstatSync(cleanCandidate);
+    if (!candidateStat.isSymbolicLink()) return false;
+    if (!sameLink(cleanCandidate, expectedSource, platform)) return false;
+    const sourceStat = fs.lstatSync(expectedSource);
+    if (!sourceStat || sourceStat.isSymbolicLink() || !sourceStat.isDirectory()) return false;
+    return canonicalPath(resolveRealPath(cleanCandidate), platform) ===
+      canonicalPath(resolveRealPath(expectedSource), platform);
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
-  HISTORY, readMode, writeMode, applyHistoryMode, startHistory, activeMode, originalRunning, confirmSharedStartup,
+  HISTORY, readMode, writeMode, applyHistoryMode, startHistory, activeMode,
+  isSharedBrainLink, originalRunning, confirmSharedStartup,
 };

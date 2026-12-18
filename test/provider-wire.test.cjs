@@ -9,7 +9,7 @@ const { directForTest, redirectUpstream } = require('./helpers/upstream-http.cjs
 const { messagesFor, toolsFor } = require('../lab/provider-wire.cjs');
 const { SUPPORTED_MIME_TYPES } = require('../lab/native-models.cjs');
 
-test('converts Gemini integer keywords encoded as strings', () => {
+test('converts Gemini integer keywords encoded as strings and canonicalizes schema key order', () => {
   const [tool] = toolsFor({ tools: [{ functionDeclarations: [{
     name: 'update_steps',
     parameters: { type: 'OBJECT', properties: {
@@ -17,11 +17,19 @@ test('converts Gemini integer keywords encoded as strings', () => {
       maxItems: { type: 'INTEGER', description: '12' },
     } },
   }] }] });
+  const [reordered] = toolsFor({ tools: [{ functionDeclarations: [{
+    name: 'update_steps',
+    parameters: { properties: {
+      maxItems: { description: '12', type: 'INTEGER' },
+      steps: { items: { minLength: '1', type: 'STRING' }, maxItems: '12', type: 'ARRAY' },
+    }, type: 'OBJECT' },
+  }] }] });
   const { properties } = tool.function.parameters;
   assert.equal(properties.steps.maxItems, 12);
   assert.equal(properties.steps.items.minLength, 1);
   assert.equal(properties.steps.items.type, 'string');
   assert.deepEqual(properties.maxItems, { type: 'integer', description: '12' });
+  assert.equal(JSON.stringify(tool), JSON.stringify(reordered));
 });
 
 for (const schemaField of ['parametersJsonSchema', 'parameters']) {

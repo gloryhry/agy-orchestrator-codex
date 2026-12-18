@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, startHistory } = require('../lab/history-sync.cjs');
+const { HISTORY, readMode, writeMode, applyHistoryMode, originalRunning, startHistory, isSharedBrainLink } = require('../lab/history-sync.cjs');
 
 const quiet = { info() {}, error(message) { throw new Error(message); } };
 
@@ -413,4 +413,72 @@ test('a shared setup that cannot start offers the Lab history instead of exiting
   assert.match(prompts[2], /无法读取对话记录设置/);
   assert.equal(start(), 'separate');
   assert.equal(prompts.length, 3);
+});
+
+test('accepts only the verified Lab shared brain link installed by history-sync', context => {
+  const { root, original } = fixture(context);
+  const userData = path.join(root, 'user-data');
+  fs.mkdirSync(userData);
+  fs.renameSync(path.join(root, 'lab-gemini'), path.join(userData, 'gemini'));
+  const labGemini = path.join(userData, 'gemini', 'agy-lab');
+  const dialog = {
+    showMessageBoxSync: () => assert.fail('unexpected prompt'),
+    showErrorBox: (_title, message) => assert.fail(message),
+  };
+  const start = () => startHistory({ userData, originalAppDir: original, dialog, confirmShared: () => true, log: quiet });
+
+  const brainLink = path.join(labGemini, 'brain');
+  const otherBrain = path.join(root, 'other', 'brain');
+  fs.mkdirSync(otherBrain, { recursive: true });
+
+  try {
+    // Not yet initialized in shared mode.
+    assert.equal(isSharedBrainLink(brainLink), false);
+
+    writeMode(userData, 'shared');
+    assert.equal(start(), 'shared');
+    assert.equal(isSharedBrainLink(brainLink), true);
+    assert.equal(isSharedBrainLink(brainLink, { mode: 'separate' }), false);
+
+    // Resolves via a symlinked ancestor (like macOS /var -> /private/var or pinUploadsRoot).
+    const ancestorLink = path.join(root, 'lab-gemini-link');
+    fs.symlinkSync(path.dirname(labGemini), ancestorLink, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(isSharedBrainLink(path.join(ancestorLink, 'agy-lab', 'brain')), true);
+
+    // Rejects nested paths, non-brain links, foreign paths, and invalid inputs.
+    assert.equal(isSharedBrainLink(path.join(brainLink, 'cascade-1')), false);
+    assert.equal(isSharedBrainLink(path.join(labGemini, 'conversations')), false);
+    assert.equal(isSharedBrainLink(path.join(root, 'outside', 'brain')), false);
+    assert.equal(isSharedBrainLink(''), false);
+
+    // Rejects a brain symlink retargeted to another directory named "brain".
+    const savedBrain = path.join(root, 'saved-brain-link');
+    fs.renameSync(brainLink, savedBrain);
+    fs.symlinkSync(otherBrain, brainLink, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(isSharedBrainLink(brainLink), false);
+
+    // Rejects when originalAppDir/brain itself is a symlink (chained symlink).
+    fs.unlinkSync(brainLink);
+    fs.renameSync(savedBrain, brainLink);
+    const realOriginalBrain = path.join(original, 'brain');
+    const chainedTarget = path.join(root, 'chained-brain-target');
+    fs.mkdirSync(chainedTarget, { recursive: true });
+    fs.rmSync(realOriginalBrain, { recursive: true, force: true });
+    fs.symlinkSync(chainedTarget, realOriginalBrain, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(isSharedBrainLink(brainLink), false);
+
+    // Rejects an existing brain link once the active history mode is separate.
+    fs.unlinkSync(realOriginalBrain);
+    fs.mkdirSync(realOriginalBrain, { recursive: true });
+    writeMode(userData, 'separate');
+    assert.equal(start(), 'separate');
+    fs.mkdirSync(labGemini, { recursive: true });
+    fs.symlinkSync(realOriginalBrain, brainLink, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(isSharedBrainLink(brainLink), false);
+  } finally {
+    if (fs.existsSync(userData)) {
+      writeMode(userData, 'separate');
+      start();
+    }
+  }
 });

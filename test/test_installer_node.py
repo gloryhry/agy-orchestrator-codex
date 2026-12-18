@@ -2,6 +2,7 @@ import ctypes
 import hashlib
 import io
 import os
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -41,6 +42,32 @@ def release_archive(target):
 
 
 class NodePreparationTest(unittest.TestCase):
+    def test_macos_uses_system_certificates_only_without_python_or_custom_trust_paths(self):
+        with patch.object(installer_node.platform, "system", return_value="Darwin"), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(ssl, "get_default_verify_paths", return_value=Mock(cafile=None, capath=None)) as paths, \
+                patch.object(installer_node, "MACOS_CA_BUNDLE", Path(__file__)), \
+                patch.object(ssl, "create_default_context") as create:
+            self.assertIs(installer_node._download_context(), create.return_value)
+            create.assert_called_once_with(cafile=str(installer_node.MACOS_CA_BUNDLE))
+            for key in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+                with patch.dict(os.environ, {key: "/custom/trust"}):
+                    self.assertIsNone(installer_node._download_context())
+            paths.return_value.cafile = "/python/trust.pem"
+            self.assertIsNone(installer_node._download_context())
+            create.assert_called_once()
+
+    def test_download_reports_certificate_failures_without_exposing_the_full_url(self):
+        error = installer_node.urllib.error.URLError(ssl.SSLCertVerificationError("fixture"))
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(installer_node.urllib.request, "urlopen", side_effect=error):
+            target = Path(temp) / "node.tar.gz"
+            with self.assertRaisesRegex(RuntimeError, r"nodejs\.org.*证书") as caught:
+                installer_node.download("https://nodejs.org/dist?token=private", target, "Node.js")
+            self.assertIs(caught.exception.__cause__, error)
+            self.assertNotIn("private", str(caught.exception))
+            self.assertFalse(target.exists())
+
     def test_platform_names_match_official_distributions(self):
         cases = [
             ("Darwin", "arm64", "darwin-arm64"),
@@ -98,6 +125,38 @@ class NodePreparationTest(unittest.TestCase):
                 self.assertEqual(installer_node.prepare_node_environment(False, root / "cache")["PATH"], str(root))
                 self.assertFalse((root / "cache").exists())
 
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
+    def test_macos_finder_uses_an_installed_pair_when_path_is_missing_old_or_incomplete(self):
+        def executable(path, command):
+            path.write_text("#!/bin/sh\n" + command + "\n")
+            path.chmod(0o755)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            missing, old, incomplete, broken, good = [root / name for name in (
+                "missing", "old", "incomplete", "broken", "brew bin",
+            )]
+            for directory in (old, incomplete, broken, good):
+                directory.mkdir()
+                executable(directory / "node", "echo v22.23.2")
+            executable(old / "node", "echo v18.0.0")
+            executable(broken / "npm", "exit 1")
+            executable(good / "npm", 'test "$(command -v node)" = "$EXPECTED_NODE"')
+            with patch.object(installer_node.platform, "system", return_value="Darwin"), \
+                    patch.object(installer_node, "MACOS_NODE_BIN_DIRS", (str(incomplete), str(broken), str(good))), \
+                    patch.object(installer_node, "prepare_project_node", side_effect=AssertionError("download")), \
+                    patch.dict(os.environ, {"EXPECTED_NODE": str(good / "node")}):
+                for path in ("", str(missing), str(old), str(incomplete), str(broken)):
+                    with self.subTest(path=path):
+                        os.environ["PATH"] = path
+                        env = installer_node.prepare_node_environment(True, root / "cache")
+                        self.assertEqual(env["PATH"], str(good) + (":" + path if path else ""))
+                        self.assertEqual(os.environ["PATH"], path)
+                os.environ["PATH"] = str(missing)
+                env = installer_node.prepare_node_environment(False, root / "cache")
+                self.assertEqual(env["PATH"], f"{incomplete}:{missing}")
+
+    @patch.object(installer_node, "MACOS_NODE_BIN_DIRS", ())
     def test_downloads_and_reuses_private_node_without_changing_process_path(self):
         target = installer_node.node_platform()
         extension, _ = installer_node.NODE_ARCHIVES[target]
@@ -106,7 +165,7 @@ class NodePreparationTest(unittest.TestCase):
         archives[target] = (extension, hashlib.sha256(data).hexdigest())
         requests = []
 
-        def open_download(url, timeout):
+        def open_download(url, timeout, context=None):
             requests.append((url, timeout))
             return io.BytesIO(data)
 

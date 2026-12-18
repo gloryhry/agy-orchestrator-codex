@@ -144,7 +144,7 @@ class PromptStability {
 
   applyRequest(connectionId, request, {
     describeUnavailable = false, keepToolsWhenEmpty = true, sessionOnly = false, sessionId = request.sessionId, requestType,
-    normalizeToolJson = sessionOnly, isolateTools = sessionOnly,
+    ignorePlainThoughts = sessionOnly, normalizeToolJson = true, isolateTools = Boolean(sessionId),
   } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
@@ -157,38 +157,48 @@ class PromptStability {
       allowedTools: [],
       ...(describeUnavailable && { offered: new Set() }),
     } : { request };
-    if (sessionOnly && !sessionId) return plain;
     if (mode !== 'NONE' && requested.size && !callableTools.length) return plain;
+
+    const allowed = new Set(callableTools.map(tool => tool.name));
+    // Lab screens unoffered calls locally for gateways without server-enforced tool allowlists.
+    let toolConfig = describeUnavailable && requested.size
+      ? withoutToolNameFilter(request.toolConfig, mode) : plain.request.toolConfig;
+    const fallback = () => describeUnavailable && requested.size && mode !== 'NONE'
+      ? {
+          request: { ...request, tools: [{ functionDeclarations: callableTools }], toolConfig },
+          allowedTools: [...allowed], offered: allowed,
+        }
+      : plain;
+    if (!sessionId) return fallback();
 
     const planTools = offered.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
     // Isolate plan workflows, regular tool conversations, and tool-less auxiliary calls
     // even when they share a host session ID.
     const isCheckpoint = requestType === 'checkpoint';
     const lane = planTools ? 'plan' : offered.length ? 'tools' : 'plain';
-    const allowed = new Set(callableTools.map(tool => tool.name));
-    // Lab screens unoffered calls locally for gateways without server-enforced tool allowlists.
-    let toolConfig = describeUnavailable && requested.size
-      ? withoutToolNameFilter(request.toolConfig, mode) : plain.request.toolConfig;
     let session, hashes;
     if (isCheckpoint) {
       if (!offered.length && mode && mode !== 'AUTO' && mode !== 'NONE') return plain;
       const prepared = this.checkpointHistoryFor(connectionId, sessionId, lane, request.contents, {
-        subscription: sessionOnly, normalizeToolJson, isolateTools, callableTools,
+        subscription: sessionOnly, normalizeToolJson, ignorePlainThoughts, isolateTools, callableTools,
       });
-      if (!prepared && describeUnavailable && requested.size && mode !== 'NONE') return {
-        request: { ...request, tools: [{ functionDeclarations: callableTools }], toolConfig },
-        allowedTools: [...allowed], offered: allowed,
-      };
-      if (!prepared) return plain;
+      if (!prepared) return fallback();
       ({ session, hashes } = prepared);
       if (!offered.length) toolConfig = withoutToolNameFilter(toolConfig, 'NONE');
     } else {
       session = this.sessionFor(connectionId, sessionId, lane);
+      // Persisted catalog-backed lanes can contain definitions from a different project.
+      // A move to session-only tools must also retire notes and checksums derived from that catalog.
+      if (isolateTools && session?.toolsIsolated === false) {
+        delete session.sessionTools;
+        delete session.history;
+        delete session.lastHashes;
+      }
     }
 
     let tools, unavailable;
     const stable = prepareInstructions(session, request, {
-      planTools, subscription: sessionOnly, normalizeToolJson, isCheckpoint, hashes,
+      planTools, subscription: sessionOnly, normalizeToolJson, ignorePlainThoughts, isCheckpoint, hashes,
       unavailableFor: freezeDescription => {
         tools = isCheckpoint ? session.sessionTools
           : this.sessionToolsFor(connectionId, session, offered, Date.now(), isolateTools, freezeDescription);
@@ -217,7 +227,7 @@ class PromptStability {
   }
 
   checkpointHistoryFor(connectionId, sessionId, preferredLane, contents = [], {
-    subscription, normalizeToolJson, isolateTools, callableTools,
+    subscription, normalizeToolJson, ignorePlainThoughts, isolateTools, callableTools,
   }) {
     if (!sessionId) return;
     // Tool-less auxiliary calls (including title generation) use a separate history.
@@ -228,7 +238,7 @@ class PromptStability {
       if (!lane || !session.history?.initial || !Array.isArray(session.lastHashes) ||
           Date.now() - (session.updatedAt || 0) > SESSION_TTL_MS || Boolean(session.toolsIsolated) !== isolateTools ||
           !allowsCheckpointTools(session.sessionTools, callableTools)) continue;
-      hashes ??= contentHashes(contents, subscription, normalizeToolJson);
+      hashes ??= contentHashes(contents, subscription, normalizeToolJson, ignorePlainThoughts);
       const prefix = commonPrefixLength(session.lastHashes, hashes);
       if (prefix < bestPrefix || (prefix === bestPrefix && bestLane === preferredLane && lane !== preferredLane)) continue;
       best = session;

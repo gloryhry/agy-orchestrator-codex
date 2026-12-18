@@ -355,7 +355,9 @@ async function concurrentCliState(t, mode) {
     if (mode === 'local') {
       url = `http://127.0.0.1:${runtime.port}/v1beta/models/${model}:streamGenerateContent`;
       options.headers['x-goog-api-key'] = runtime.key;
-      options.body = JSON.stringify(request);
+      const conversation = { a: '11111111-1111-4111-8111-111111111111', b: '22222222-2222-4222-8222-222222222222',
+        'new-session': '33333333-3333-4333-8333-333333333333' }[session];
+      options.body = JSON.stringify({ ...request, systemInstruction: sessionInstruction(state, conversation, 'fixture') });
     } else {
       url = runtime.url + '/v1internal:streamGenerateContent';
       options.body = JSON.stringify({ model, request: { ...request, sessionId: session } });
@@ -384,18 +386,17 @@ async function concurrentCliState(t, mode) {
     await send(resumed, index === 0 ? 'a' : 'b', ['read_file'], [user, { role: 'model', parts: [call] }, result]);
     assert.ok(calls[index + 2].input.some(item =>
       item.type === 'reasoning' && item.encrypted_content === 'private-reasoning-' + callNumber));
-    const expected = mode === 'google'
-      ? calls[callNumber - 1].tools.map(tool => tool.name).sort()
-      : ['first_tool', 'read_file', 'second_tool'];
+    const expected = [index === 0 ? 'first_tool' : 'second_tool', 'read_file'].sort();
+    assert.deepEqual(calls[callNumber - 1].tools.map(tool => tool.name).sort(), expected);
     assert.deepEqual(calls[index + 2].tools.map(tool => tool.name).sort(), expected);
   }
   await send(resumed, 'new-session', ['read_file'], [user]);
-  assert.deepEqual(calls.at(-1).tools.map(tool => tool.name).sort(), ['first_tool', 'read_file', 'second_tool']);
+  assert.deepEqual(calls.at(-1).tools.map(tool => tool.name), ['read_file']);
   await resumed.close();
 }
 
 for (const mode of ['google', 'local']) {
-  test(`${mode} CLI processes merge tools and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
+  test(`${mode} CLI processes keep tools isolated per session and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
 }
 
 test('concurrent Google CLI catalogues keep separate model numbers across terminals', async t => {
@@ -855,14 +856,16 @@ test('CLI prefix baseline and tool snapshot survive restarting the runtime proce
       method: 'POST', headers: { 'x-goog-api-key': runtime.key }, body: JSON.stringify({
         systemInstruction: sessionInstruction(state, seed ? '22222222-2222-4222-8222-222222222222' : conversation, rule),
         contents: [{ role: 'user', parts: [{ text: 'private-long-history' + 'x'.repeat(100000) }] }],
-        tools: [{ functionDeclarations: seed ? [{ name: 'read_file' }, { name: 'plugin_tool' }] : [{ name: 'read_file' }] }],
+        tools: [{ functionDeclarations: [{ name: 'read_file' },
+          ...(seed ? [{ name: 'seed_tool' }] : rule === 'old' ? [{ name: 'plugin_tool' }] : [])] }],
+        ...(!seed && { toolConfig: { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['read_file'] } } }),
       }),
     });
     assert.equal(response.status, 200);
     await response.text();
   };
   const first = await separateRuntime(t, state, connection);
-  // Populate the provider-scoped tool catalogue via a distinct CLI conversation.
+  // A separate CLI conversation cannot seed the tool snapshot for the conversation that resumes.
   await send(first, 'seed', true);
   assert.equal(calls.pop().body.tools.length, 2);
   await send(first, 'old');
@@ -878,6 +881,7 @@ test('CLI prefix baseline and tool snapshot survive restarting the runtime proce
     assert.equal(call.headers['x-session-id'], calls[0].headers['x-session-id']);
   }
   assert.match(calls[0].body.messages[0].content, /do not call them: plugin_tool/);
+  assert.doesNotMatch(JSON.stringify(calls), /seed_tool/);
   assert.equal(calls[1].body.messages.at(-1).content, calls[2].body.messages.at(-1).content);
   const saved = fs.readFileSync(path.join(state, 'native-prompt-sessions.json'), 'utf8');
   assert.doesNotMatch(saved, /private-long-history/);

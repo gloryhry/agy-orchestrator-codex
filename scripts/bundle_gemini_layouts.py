@@ -1,6 +1,16 @@
 """Verified desktop language server layouts and role adapters. No runtime assembler needed."""
 
-# File-backed executable alignment padding, then (RVA, size, sha256) for
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class FarAdapter:
+    """Out-of-range ARM64 adapter: 36-byte veneer in .text, payload in an appended section."""
+    veneer: int
+    section: int
+
+
+# File-backed executable alignment padding (or FarAdapter), then (RVA, size, sha256) for
 # model_config.GetModelInfoFromKeyWithContext and planexecute.phaseTool.executionConfig-fm.
 LAYOUTS = {
     ('darwin', 'arm64', '2.38.0'): (0x7E8D840,
@@ -21,6 +31,10 @@ LAYOUTS = {
         (0x1174370, 0x180, "e16a46e8c4e5ecae245bc1520af444da8a35d91c3f7ff77040eac05e57cfba2f"),
         (0x28329A0, 0xA0, "9341b57eeab260d01c09e83f37fc63091125a048c8e55618d9f7a7b48118b854"),
     ),
+    ('darwin', 'arm64', '2.41.2'): (0x8883200,
+        (0x1174370, 0x180, "578d6030877fabb7bf0da785f113f3fc533d8ed484810da0bf89775e636da516"),
+        (0x28323F0, 0xA0, "8428d6ec7c2eb7924d755922fb895b1b8644c8393dc18e11f7f575fd3f9d649f"),
+    ),
     ('darwin', 'x64', '2.38.0'): (0xA27E440,
         (0xD778A0, 0x180, "7a77e2ff94440433eea77ee2ff5f9527520457a8358eeab86fb038867ebd1f14"),
         (0x20A4AA0, 0x80, "ce0caa0e3b3ac3d5629d78de8edbd73f93ff0e655be9f845175c75c6e2ee1143"),
@@ -37,6 +51,10 @@ LAYOUTS = {
         (0x12EBF60, 0x180, "603671f8d1a50721c840a7341c05183ec3102389fff6a4e95ad3adde2a4fe11c"),
         (0x2E36620, 0x80, "d0cc8d61baf54977376f190dbaa17e31b36656ef10210ea852ed630d967b657c"),
     ),
+    ('darwin', 'x64', '2.41.2'): (0x920D980,
+        (0x12EBF60, 0x180, "f8de2d97ed161a7b784d77cb1ffabca0bc04e1889372ced628b850f49fe2e5e8"),
+        (0x2E360A0, 0x80, "39dba55397a3fc1a8a6fcf4230753d68dc1bcdbf560cb49e48a8be9b07479fab"),
+    ),
     ('linux', 'arm64', '2.39.0'): (0x5D55C00,
         (0x6894220, 0x180, "2320fe36f6cf1c9b3d8b72c5266dbc0a57c757513ad477f852c6776e36dfcb3a"),
         (0x78A13F0, 0xA0, "c31c236b1e6aeaeacf077268b6fa1abae9cb276385ad883706b027a2cf1b957b"),
@@ -48,6 +66,10 @@ LAYOUTS = {
     ('linux', 'arm64', '2.41.1'): (0x647BE00,
         (0x7556AF0, 0x180, "8465d82eb2fbc3893139d4c49d02165e235f5fc4392b12da9a3a86726fb849e3"),
         (0x8CCED30, 0xA0, "cdedd071aa8ec0a10f8715817fad121ca4eea144d56df5668a84e361aada82b6"),
+    ),
+    ('linux', 'arm64', '2.41.2'): (0x647AE00,
+        (0x7555AF0, 0x180, "b76da29a23f5a50b9f3c06fee319b7d2161537200428355eecfc4d2492328f0c"),
+        (0x8CCD780, 0xA0, "5d9a52f341c33d16d401807c045318fca1100ee6e697a343865c4faad04bd089"),
     ),
     ('linux', 'x64', '2.38.0'): (0x5C87800,
         (0x68A4000, 0x180, "d5476d943eb37f80a4a8f87b91cdcc477b3d9ce2ed729d16c31a4c63572c415e"),
@@ -65,6 +87,10 @@ LAYOUTS = {
         (0x779B380, 0x180, "c03cacccf4eba19fbe407f090255963f688d9280aa8c49ebded701ea3208a3d6"),
         (0x93C5C80, 0x80, "e31c6fe83fe2f78c151a2e4f475abd0a87a6a5af72e7735178393cd8d4e308a7"),
     ),
+    ('linux', 'x64', '2.41.2'): (0x6528E00,
+        (0x779B380, 0x180, "6ec1a52f9bf554b8b95cbe029be33dac61226416282c3d0063e70c967f885e2c"),
+        (0x93C5700, 0x80, "c90edbd4b8b4c7096ea7acc64e4c396bf0cb4cea52924de1b4b5c384f44624aa"),
+    ),
     ('win32', 'arm64', '2.39.0'): (0x3B0AC70,
         (0xEC1D10, 0x180, "063744f8d584a89b1e04fc651336d003867c4aa72726497bceae89d5dce8170f"),
         (0x1F47A10, 0xA0, "65c3f29cfc9343f45ac505634909fa7970e8dffda678e57ac17d9ba0e9fb3d8e"),
@@ -76,6 +102,10 @@ LAYOUTS = {
     ('win32', 'arm64', '2.41.1'): (0x3F5867C,
         (0x13780A0, 0x180, "d5bc5f65f1a0d9329c284af7d35c7a632f166ed909260360df5d7ff6fe563e5a"),
         (0x2B224C0, 0xA0, "19fd66e1d6fe9587161cdb5c196012189e9004f902058e5e10bb782c0604b044"),
+    ),
+    ('win32', 'arm64', '2.41.2'): (FarAdapter(0x3F53950, 0xD689000),
+        (0x13780A0, 0x180, "e1709c290edb3bcd73dc0355a366e54fe38b79667c2ed31fa0e2cc9dcfdf447a"),
+        (0x2B21F10, 0xA0, "6035734c953f3d0ef5fb35d240e97dbdca76cba875f5e7a5342e1a03562b493b"),
     ),
     ('win32', 'x64', '2.38.0'): (0x4186E78,
         (0xF55B00, 0x180, "47833f71520768565e758360a8f648fc91e0ffe63ede23515d4eb02eb489a8d9"),
@@ -92,6 +122,10 @@ LAYOUTS = {
     ('win32', 'x64', '2.41.1'): (0x4818A48,
         (0x14D2940, 0x180, "931e292859b4cd8ee29533a717f89e12d22bd16fa84ac53b1a68aebb65397752"),
         (0x30EE820, 0x80, "c37b77819f297f9c7d6b22de4c1bff85524ac462b43e297b8cf93feebd9e3f21"),
+    ),
+    ('win32', 'x64', '2.41.2'): (0x4818410,
+        (0x14D2940, 0x180, "bde619b9cb3363d4ca3ba879569257bc8e12848a4aba21b4cb7de5383bf64817"),
+        (0x30EE2A0, 0x80, "71aa314274f0ec7a52d31cdc22aa6fe5b4e31787212b14eacd6edc8a6e51ae30"),
     ),
 }
 

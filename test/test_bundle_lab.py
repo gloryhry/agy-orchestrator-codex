@@ -6,7 +6,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
-from bundle_base import LAB_PRELOAD_SNIPPET, copy_lab, patch_lab_pick_retention  # noqa: E402
+from bundle_base import LAB_PRELOAD_SNIPPET, copy_lab, patch_lab_pick_retention, patch_webview_sandbox  # noqa: E402
 
 
 class CopyLabTest(unittest.TestCase):
@@ -45,6 +45,56 @@ class CopyLabTest(unittest.TestCase):
             (source / "cli-store.cjs").write_text("module.exports = {};\n")
             with self.assertRaisesRegex(RuntimeError, "main.cjs -> cli-store.cjs"):
                 copy_lab(source, Path(directory) / "lab", wsl_nat=False)
+
+    def test_webview_sandbox_patch_allows_only_shared_brain_link_and_skips_old_runtimes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dist = root / "dist"
+            dist.mkdir()
+            # Older runtimes without the webview sandbox modules remain buildable.
+            patch_webview_sandbox(root)
+
+            download_anchor = (
+                "        if (st) {\n"
+                "            if (st.isSymbolicLink()) {\n"
+                "                throw new Error(`brainDownloadsDir rejects symbolic link segment: \"${levelDir}\"`);\n"
+                "            }\n"
+                "            if (!st.isDirectory()) {\n"
+                "                throw new Error(`brainDownloadsDir segment is not a directory: \"${levelDir}\"`);\n"
+                "            }\n"
+                "        }\n"
+            )
+            upload_anchor = (
+                "        if (st.isSymbolicLink() || !st.isDirectory()) {\n"
+                "            throw new Error(`sandboxUploadsDir rejects symlink or non-directory segment: \"${levelDir}\"`);\n"
+                "        }\n"
+            )
+            download_file = dist / "webviewDownloadRouting.js"
+            upload_file = dist / "webviewUploadValidation.js"
+            download_file.write_text(download_anchor, encoding="utf-8")
+            upload_file.write_text(upload_anchor, encoding="utf-8")
+
+            patch_webview_sandbox(root)
+            self.assertIn(
+                "levelDir === hierarchyDirs[0] && require('./lab/history-sync.cjs').isSharedBrainLink(levelDir)",
+                download_file.read_text(encoding="utf-8"),
+            )
+            upload_source = upload_file.read_text(encoding="utf-8")
+            self.assertIn(
+                "levelDir === brainDir && require('./lab/history-sync.cjs').isSharedBrainLink(levelDir)",
+                upload_source,
+            )
+            self.assertIn("else if (st.isSymbolicLink() || !st.isDirectory())", upload_source)
+
+            # Applying twice must fail fast rather than silently accepting stale anchors.
+            with self.assertRaises(RuntimeError):
+                patch_webview_sandbox(root)
+
+            # A present module with an unrecognized anchor must also fail fast.
+            download_file.unlink()
+            upload_file.write_text("// changed upstream\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "shared brain upload validation"):
+                patch_webview_sandbox(root)
 
 
 if __name__ == "__main__":

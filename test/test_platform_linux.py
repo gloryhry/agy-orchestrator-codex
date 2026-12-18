@@ -563,9 +563,12 @@ class LinuxVersionAndArchiveTest(unittest.TestCase):
         for version, digest in LINUX_X64_SERVER_SHA256.items():
             if version in VERSIONS:
                 self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2"})
+
+    def test_registered_app_versions_are_supported_by_the_shared_elf_patch(self):
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2"})
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
-        self.assertEqual({"2.39.0", "2.40.0", "2.41.1"}, set(LINUX_ARM64_APP_SHA256))
+        self.assertEqual({"2.39.0", "2.40.0", "2.41.1", "2.41.2"}, set(LINUX_ARM64_APP_SHA256))
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256) | {"2.35.1", "2.35.2"})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")

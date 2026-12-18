@@ -32,17 +32,15 @@ test('only the native CLI local search is excluded, without granting any new too
 });
 
 test('a cached tool table never restores search after a native client or permission change', () => {
-  for (const sessionOnly of [true, false]) {
-    const cache = new PromptStability();
-    const apply = request => cache.apply('test', request, { sessionId: 'session', sessionOnly, describeUnavailable: true });
-    const names = result => result.request.tools[0].functionDeclarations.map(t => t.name);
-    const full = requestFor(['search_web', 'read_file']);
-    assert.deepEqual(names(apply(full)), ['search_web', 'read_file']);
-    const limited = apply(requestFor(['read_file']));
-    assert.deepEqual(names(limited), ['read_file']);
-    assert.deepEqual([...limited.offered], ['read_file']);
-    const restricted = requestFor(['search_web', 'read_file'], { allowedFunctionNames: ['read_file'] });
-    assert.deepEqual(names(apply(restricted)), ['read_file']);
-    assert.deepEqual(names(apply(full)), ['search_web', 'read_file']);
-  }
+  const cache = new PromptStability();
+  const apply = request => cache.apply('test', request, { sessionId: 'session', describeUnavailable: true });
+  const names = result => result.request.tools[0].functionDeclarations.map(t => t.name);
+  const full = requestFor(['search_web', 'read_file']);
+  assert.deepEqual(names(apply(full)), ['search_web', 'read_file']);
+  const limited = apply(requestFor(['read_file']));
+  assert.deepEqual(names(limited), ['read_file']);
+  assert.deepEqual([...limited.offered], ['read_file']);
+  const restricted = requestFor(['search_web', 'read_file'], { allowedFunctionNames: ['read_file'] });
+  assert.deepEqual(names(apply(restricted)), ['read_file']);
+  assert.deepEqual(names(apply(full)), ['search_web', 'read_file']);
 });

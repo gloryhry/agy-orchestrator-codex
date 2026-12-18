@@ -260,6 +260,30 @@ MACOS_2_41_1 = MacLayout(
     pointers=(MacPointer(0x8895160, "plugin"), MacPointer(0x8895170, "byok")),
 )
 
+MACOS_2_41_2 = MacLayout(
+    cave_offset=0x8883800,
+    native_account_offset=0x3C0FC80,
+    native_fallback_offset=0x3BAF4F1,
+    native_plugin_offset=0x3CBC42A,
+    native_byok_offset=0x3C8401A,
+    native_unified_offset=0x3CBB707,
+    loads=(
+        MacLoad(0x1E22AC8, "60ef00b000003291610180d2", 0, "account"),
+        MacLoad(0x1E22AE4, "60ef00b000003291610180d2", 0, "account"),
+        MacLoad(0x1E22B14, "62ef00b042003291630180d2", 2, "account"),
+        MacLoad(0x1E22C2C, "c8f400b0081d1c91690280d2", 8, "unified"),
+        MacLoad(0xD71E94, "e37401d063003291640180d2", 3, "account"),
+        MacLoad(0xD72374, "e37401b063003291640180d2", 3, "account"),
+        MacLoad(0xD737E8, "e374019063003291640180d2", 3, "account"),
+        MacLoad(0xFF4FF8, "c36001f063003291640180d2", 3, "account"),
+        MacLoad(0x1D9F694, "85f00090a5c41391e60b40b2", 5, "fallback", 6),
+        MacLoad(0x1DDE16C, "85ee00b0a5c41391e60b40b2", 5, "fallback", 6),
+        MacLoad(0x1DE6CB8, "43ee00b063c41391e40b40b2", 3, "fallback", 4),
+        MacLoad(0xD71AE4, "417a01f021a81091620280d2", 1, "plugin"),
+    ),
+    pointers=(MacPointer(0x8895160, "plugin"), MacPointer(0x8895170, "byok")),
+)
+
 MACOS_LAYOUTS = {
     "2.35.1": MACOS_2_35,
     "2.35.2": MACOS_2_35,
@@ -269,6 +293,7 @@ MACOS_LAYOUTS = {
     "2.39.0": MACOS_2_39,
     "2.40.0": MACOS_2_40,
     "2.41.1": MACOS_2_41_1,
+    "2.41.2": MACOS_2_41_2,
 }
 
 
@@ -560,6 +585,35 @@ WINDOWS_X64_LAYOUTS = {
             X64Pointer(0x52A0F40, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.41.2": X64Layout(
+        cave_rva=0x400, account_rva=0x400, fallback_rva=0x40C,
+        plugin_rva=0x415, byok_rva=0x429, unified_rva=0x43A,
+        original_account_rva=0x48AB586, original_fallback_rva=0x484AB09,
+        original_plugin_rva=0x4959A0F, original_byok_rva=0x4920610, original_unified_rva=0x4958CC6,
+        loads=(
+            X64LeaPatch(0x24391AC, "488d05d3234702", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x24391D6, "488d05a9234702", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x243921A, "488d0d65234702", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x24393B8, "488d1507f95102", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0x1025B46, "488d15395a8803", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x1026046, "488d1539558803", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x1027711, "488d156e3e8803", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x12FA911, "488d156e0c5b03", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x23A217A, "488d1588894a02", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x23EEBA5, "488d155dbf4502", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x23F8AC7, "488d153b204502", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0x1025799, "488d1d6f429303", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x23A216E, "48c78424b000000007000000", 8, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x23EEB99, "48c784248000000007000000", 8, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x23F8ABE, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0x52A0ED0, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x52A0EE0, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 
@@ -644,6 +698,32 @@ WINDOWS_ARM64_LAYOUTS = {
             Arm64Pointer(0x49DE6C0, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.41.2": Arm64Layout(
+        cave_rva=0xD439080,
+        native_account_rva=0x3FEA212,
+        native_fallback_rva=0x3F89B2B,
+        native_plugin_rva=0x4097904,
+        native_byok_rva=0x405ED84,
+        native_unified_rva=0x4096BE1,
+        loads=(
+            Arm64Load(0x20BB118, "60f900f000480891610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x20BB134, "60f900f000480891610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x20BB164, "62f900f042480891630180d2", 2, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x20BB27C, "c8fe00f008852f91690280d2", 8, "unified", function="authclient.NewAuthClient"),
+            Arm64Load(0xF6ADF4, "0384019063480891640180d2", 3, "account", function="authstore.pluginFallbackPath"),
+            Arm64Load(0xF6B2D4, "e38301f063480891640180d2", 3, "account", function="authstore.geminiAPIKeyFallbackPath"),
+            Arm64Load(0xF6C748, "e38301d063480891640180d2", 3, "account", function="authstore.scopeFilePath"),
+            Arm64Load(0x11EE4D8, "e36f019063480891640180d2", 3, "account", function="sandboxproxy.defaultNeedsAuthCachePath"),
+            Arm64Load(0x2037CD4, "85fa00d0a5ac2c91e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultKeyringMarkerPath"),
+            Arm64Load(0x20767B0, "85f800f0a5ac2c91e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            Arm64Load(0x207F308, "43f800d063ac2c91e40b40b2", 3, "fallback", 4, "codeassistclient.DefaultTokenFilePath"),
+            Arm64Load(0xF6AA44, "618901b021102491620280d2", 1, "plugin", function="authstore.keychainAvailable"),
+        ),
+        pointers=(
+            Arm64Pointer(0x49DD640, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            Arm64Pointer(0x49DD650, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 
@@ -673,7 +753,9 @@ class PE64Image:
         self.section_count = section_count
         self.section_table_offset = self.optional_offset + optional_size
         self.checksum_offset = self.optional_offset + 64
+        self.size_of_code = struct.unpack_from("<I", optional, 4)[0]
         self.section_alignment = struct.unpack_from("<I", optional, 32)[0] or 0x1000
+        self.file_alignment = struct.unpack_from("<I", optional, 36)[0] or 0x200
         self.size_of_image = struct.unpack_from("<I", optional, 56)[0]
         self.size_of_headers = struct.unpack_from("<I", optional, 60)[0]
         self.image_base = struct.unpack_from("<Q", optional, 24)[0]
@@ -749,6 +831,92 @@ class PE64Image:
                                       for section in self.readonly_sections]
             return
         raise ValueError(f"PE range at {rva:#x} is outside file-backed sections")
+
+    def check_append_executable_section(self, payload_size, *, expected_va=None):
+        """Validate that a new executable section can be appended at the tail of the image."""
+        if payload_size <= 0:
+            raise ValueError("PE appended executable section must be nonempty")
+        for alignment in (self.section_alignment, self.file_alignment):
+            if alignment <= 0 or (alignment & (alignment - 1)) != 0:
+                raise ValueError("invalid PE section or file alignment")
+        if not self.sections:
+            raise ValueError("PE image has no sections")
+        header_slot = self.section_table_offset + self.section_count * 40
+        if header_slot + 40 > self.size_of_headers:
+            raise ValueError("PE section header space is exhausted")
+        self.stream.seek(header_slot)
+        if self.stream.read(40) != bytes(40):
+            raise ValueError("PE section header slot after the section table is occupied")
+
+        self.stream.seek(0, 2)
+        file_size = self.stream.tell()
+        effective_end = file_size
+        strip_cert_offset = None
+        if self.certificate_directory_offset is not None:
+            self.stream.seek(self.certificate_directory_offset)
+            cert_offset, cert_size = struct.unpack("<II", self.stream.read(8))
+            if cert_size:
+                if cert_offset >= file_size or cert_offset + cert_size != file_size:
+                    raise ValueError("PE certificate table does not describe a trailing signature block")
+                effective_end = cert_offset
+                strip_cert_offset = cert_offset
+
+        max_raw_end = max(ro + rs for _, _, _, ro, rs in self.sections)
+        if max_raw_end != effective_end:
+            raise ValueError("PE file has an unexpected overlay after its sections")
+        last_end_va = max(
+            va + ((max(vs, rs) + self.section_alignment - 1) & ~(self.section_alignment - 1))
+            for _, va, vs, _, rs in self.sections
+        )
+        if last_end_va != self.size_of_image:
+            raise ValueError("PE SizeOfImage does not match the aligned end of its final section")
+        if expected_va is not None and self.size_of_image != expected_va:
+            raise ValueError(f"PE SizeOfImage {self.size_of_image:#x} does not match expected {expected_va:#x}")
+
+        raw_offset = (effective_end + self.file_alignment - 1) & ~(self.file_alignment - 1)
+        raw_size = (payload_size + self.file_alignment - 1) & ~(self.file_alignment - 1)
+        new_va = self.size_of_image
+        new_size_of_image = new_va + ((payload_size + self.section_alignment - 1) & ~(self.section_alignment - 1))
+        return raw_offset, raw_size, new_va, new_size_of_image, strip_cert_offset
+
+    def append_executable_section(self, name, payload, *, expected_va=None):
+        """Append a file-backed RX section (characteristics 0x60000020) and update PE headers."""
+        if not isinstance(name, bytes) or not 0 < len(name) <= 8:
+            raise ValueError("PE section name must be 1-8 ASCII bytes")
+        name.decode("ascii")
+        raw_offset, raw_size, new_va, new_size_of_image, strip_cert_offset = (
+            self.check_append_executable_section(len(payload), expected_va=expected_va)
+        )
+        header_slot = self.section_table_offset + self.section_count * 40
+        if strip_cert_offset is not None:
+            self.stream.seek(self.certificate_directory_offset)
+            self.stream.write(bytes(8))
+            self.stream.truncate(strip_cert_offset)
+        self.stream.seek(raw_offset)
+        self.stream.write(payload)
+        padding = raw_size - len(payload)
+        if padding:
+            self.stream.write(bytes(padding))
+        self.stream.seek(header_slot)
+        self.stream.write(struct.pack(
+            "<8sIIIIIIHHI", name.ljust(8, b"\0"), len(payload), new_va, raw_size, raw_offset,
+            0, 0, 0, 0, 0x60000020,
+        ))
+        self.stream.seek(self.pe_offset + 6)
+        self.stream.write(struct.pack("<H", self.section_count + 1))
+        self.stream.seek(self.optional_offset + 4)
+        self.stream.write(struct.pack("<I", self.size_of_code + raw_size))
+        self.stream.seek(self.optional_offset + 56)
+        self.stream.write(struct.pack("<I", new_size_of_image))
+        self.stream.seek(self.checksum_offset)
+        self.stream.write(bytes(4))
+        self.section_count += 1
+        self.size_of_code += raw_size
+        self.size_of_image = new_size_of_image
+        section = (name.decode("ascii"), new_va, len(payload), raw_offset, raw_size)
+        self.sections.append(section)
+        self.executable_sections.append(section)
+        return new_va
 
     def read_rva(self, rva, size):
         self.stream.seek(self.rva_to_offset(rva))

@@ -179,7 +179,7 @@ class RendererRolesTest(unittest.TestCase):
         """)
         self.assertEqual(result, [
             "Trig",
-            {"asChild": True, "openOnHover": True, "delay": 250, "closeDelay": 150},
+            {"asChild": True, "openOnHover": True, "delay": 80, "closeDelay": 150},
             {"className": "ring", "data-testid": "context-usage-indicator"},
             {"asChild": True},
         ])

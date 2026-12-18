@@ -29,3 +29,16 @@ test('keeps workspace headings and tags out of saved prefix descriptions', () =>
   const shape = prefixShape(request('\n\n# Private Milestone\n\n<private_project>', []));
   assert.doesNotMatch(JSON.stringify(shape), /private/i);
 });
+
+test('keeps prefix digests stable across system fragmentation and reordered tool schema keys', () => {
+  const text = '<identity>\nYou are AGY.\n</identity>\n\nKeep edits small.';
+  const first = prefixShape({
+    systemInstruction: { parts: [{ text }] },
+    tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: { b: { type: 'STRING' }, a: { type: 'INTEGER' } } } }] }],
+  });
+  const second = prefixShape({
+    systemInstruction: { parts: [{ text: text.slice(0, 15) }, { text: text.slice(15) }] },
+    tools: [{ functionDeclarations: [{ parameters: { properties: { a: { type: 'INTEGER' }, b: { type: 'STRING' } }, type: 'OBJECT' }, name: 'read_file' }] }],
+  });
+  assert.deepEqual(second, first);
+});

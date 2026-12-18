@@ -73,3 +73,33 @@ test('reports provider errors and rejects unsupported model-list responses', asy
   await assert.rejects(discoverModels({ baseUrl }), /HTTP 401/);
   await assert.rejects(discoverModels({ baseUrl }), /模型列表格式不受支持/);
 });
+
+test('discovers reasoning efforts from Codex and proxy metadata fields', async context => {
+  const baseUrl = await serverFor((_request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ data: [
+      {
+        id: 'gpt-6.3-astra',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'Fast' },
+          { effort: 'High' },
+          { effort: 'auto' },
+        ],
+      },
+      {
+        id: 'proxy-thinking',
+        thinking: { levels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      },
+      {
+        id: 'fallback-levels',
+        supported_reasoning_efforts: [],
+        supported_reasoning_levels: [{ effort: 'medium' }, { effort: 'high' }],
+      },
+    ] }));
+  }, context);
+  assert.deepEqual(await discoverModels({ baseUrl }), [
+    { id: 'fallback-levels', reasoningEfforts: ['medium', 'high'] },
+    { id: 'gpt-6.3-astra', reasoningEfforts: ['low', 'high'] },
+    { id: 'proxy-thinking', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  ]);
+});
