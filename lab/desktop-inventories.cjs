@@ -78,7 +78,10 @@ function listDesktopInventories(userData) {
   if (legacy?.isFile()) {
     runs.push({ id: 'legacy', directory: userData, file: legacyFile, updatedAt: legacy.mtime, completed: true });
   }
-  return runs.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+  // Files written within the same filesystem timestamp tick tie; prefer the current layout
+  // over the migrated legacy summary without hiding a genuinely newer legacy file.
+  return runs.sort((a, b) => b.updatedAt - a.updatedAt ||
+    Number(a.id === 'legacy') - Number(b.id === 'legacy') || b.id.localeCompare(a.id));
 }
 
 function latestDesktopInventory(userData, activeFile) {

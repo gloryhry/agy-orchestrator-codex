@@ -3,7 +3,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
-  latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory } = require('./provider-wire.cjs');
+  latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory, isOpencodeUrl } = require('./provider-wire.cjs');
 const { isOfficialOpenAI } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
@@ -246,8 +246,12 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (openaiStyle) {
     payload.include = ['reasoning.encrypted_content'];
   }
-  if (cache.key && sendsPromptCacheKey(connection, 'responses')) {
-    payload.prompt_cache_key = cache.key;
+  if (sendsPromptCacheKey(connection, 'responses')) {
+    // With OpenCode Go under auto, never substitute a connection-wide key for a missing session.
+    // Explicit cache profiles still take precedence over the automatic provider default.
+    const opencode = isOpencodeUrl(connection.baseUrl);
+    const cacheKey = opencode && profile === 'none' ? cache.session : cache.key || (opencode ? cache.session : undefined);
+    if (cacheKey) payload.prompt_cache_key = cacheKey;
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {

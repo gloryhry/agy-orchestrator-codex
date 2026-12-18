@@ -558,7 +558,8 @@ function isOpenRouterUrl(baseUrl) {
 // `x-session-id` lets gateways keep a conversation on one account and group its usage;
 // when prompt cache keys are enabled, `session-id` is also sent for Codex/Responses relays;
 // xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`;
-// OpenCode Go requires `x-opencode-session` on conversation requests for routing and caching.
+// OpenCode Go requires `x-opencode-session` on conversation requests for routing and caching,
+// and also uses `x-session-affinity` to keep sequential turns on the same upstream worker.
 function clientHeaders(connection, session, { wireApi } = {}) {
   if (connection.authType === 'siwc') return session ? { 'session-id': session } : {};
   const headers = { 'user-agent': USER_AGENT };
@@ -567,7 +568,10 @@ function clientHeaders(connection, session, { wireApi } = {}) {
   if (sendsPromptCacheKey(connection, wireApi ?? connection.wireApi)) headers['session-id'] = session;
   const url = new URL(connection.baseUrl);
   if (cacheProfileFor(connection) === 'xai') headers['x-grok-conv-id'] = session;
-  if (isOpencodeUrl(url)) headers['x-opencode-session'] = session;
+  if (isOpencodeUrl(url)) {
+    headers['x-opencode-session'] = session;
+    if (cacheProfileFor(connection) !== 'off') headers['x-session-affinity'] = session;
+  }
   return headers;
 }
 
@@ -620,7 +624,7 @@ function responseMetadataTracker(fallbackModel) {
 
 module.exports = {
   normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
-  requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, httpError, postStream,
+  requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, isOpencodeUrl, httpError, postStream,
   CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
   modelThoughtKind, plainSystemInstructionText,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory,

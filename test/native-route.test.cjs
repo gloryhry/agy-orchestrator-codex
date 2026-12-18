@@ -710,6 +710,45 @@ test('retains reported usage and keeps private output out of errors for failed R
   assert.doesNotMatch(JSON.stringify(row), /private-output/);
 });
 
+test('recovers pre-output Responses server_error by retry and returns 503 UNAVAILABLE after partial output', async context => {
+  const recovery = await nativeFixture(context, [
+    { events: [{ type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'Network connection lost.' } } }] },
+    { events: [{ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Recovered' }] }] } }] },
+  ]);
+  recovery.connections[0].wireApi = 'responses';
+  const recovered = await generation(recovery.proxy, {
+    model: GROUP,
+    request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+  });
+  assert.equal(recovered.status, 200);
+  const chunks = events(await recovered.text()).map(event => event.response);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0]?.content?.parts ?? []).map(part => part.text), ['Recovered']);
+  assert.equal(recovery.provider.length, 2);
+
+  const partial = await nativeFixture(context, [{
+    events: [
+      { type: 'response.output_text.delta', delta: 'Partial reply' },
+      { type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'Network connection lost.' } } },
+    ],
+  }]);
+  partial.connections[0].wireApi = 'responses';
+  const interrupted = await generation(partial.proxy, {
+    model: GROUP,
+    request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+  });
+  assert.equal(interrupted.status, 200);
+  const [chunk, tail] = (await interrupted.text()).split('\r\n\r\n');
+  assert.match(chunk, /^data: .*Partial reply/);
+  const failure = JSON.parse(tail).error;
+  assert.equal(failure.code, 503);
+  assert.equal(failure.status, 'UNAVAILABLE');
+  assert.match(failure.message, /code=server_error.*Network connection lost/);
+  assert.equal(partial.provider.length, 1);
+  const [callRow] = partial.proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/')).recentCalls;
+  assert.equal(callRow.hostRetryHint, true);
+  assert.equal(callRow.postAttempts, 1);
+});
+
 test('rejects a cached external model locally after its effort or connection is removed', async context => {
   const { proxy, connections, google, provider } = await nativeFixture(context, []);
   connections[0].effortOverride = ['low', 'high'];

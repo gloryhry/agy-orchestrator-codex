@@ -392,9 +392,9 @@ test('names Lab and the conversation to third parties, and keeps the subscriptio
   assert.deepEqual(clientHeaders({ baseUrl: 'https://api.x.ai/v1' }, 'agy-lab-s'),
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-grok-conv-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://opencode.ai/zen/go/v1' }, 'agy-lab-s'),
-    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-opencode-session': 'agy-lab-s' });
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-opencode-session': 'agy-lab-s', 'x-session-affinity': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://zen.opencode.ai/v1' }, 'agy-lab-s'),
-    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-opencode-session': 'agy-lab-s' });
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-opencode-session': 'agy-lab-s', 'x-session-affinity': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://evil-opencode.ai/v1' }, 'agy-lab-s'),
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'http://opencode.ai/zen/go/v1' }, 'agy-lab-s'),
@@ -590,4 +590,69 @@ test('Chat key-only profile sends prompt_cache_key and normalizes tool JSON key 
   assert.equal(autoPayload.prompt_cache_key, undefined);
   assert.equal(keyOnly.prompt_cache_key, 'k-chat');
   assert.deepEqual(autoPayload.messages, keyOnly.messages);
+});
+
+test('retries SSE server_error before output and classifies post-output drops as transient', async context => {
+  let posts = 0;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    posts++;
+    if (posts === 1) {
+      sendEvents(response, [{ error: { code: 'server_error', message: 'Network connection lost.' } }]);
+      return;
+    }
+    sendEvents(response, [streamEvent({ content: 'Recovered' }, 'stop'), '[DONE]']);
+  }, context);
+  const chunks = [];
+  let retry;
+  await generate({
+    connection: { baseUrl, model: 'deepseek-v4.1-flash' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk),
+    onTransportFailure: failure => { retry = failure.retry; },
+  });
+  assert.equal(posts, 2);
+  assert.equal(retry, 'stream_reset');
+  assert.equal(chunks[0].candidates[0].content.parts[0].text, 'Recovered');
+
+  let droppedPosts = 0;
+  const dropUrl = await serverFor((request, response) => {
+    request.resume();
+    droppedPosts++;
+    sendEvents(response, [
+      streamEvent({ content: 'partial' }),
+      { error: { code: 'server_error', message: 'Network connection lost.' } },
+    ]);
+  }, context);
+  const partialChunks = [];
+  await assert.rejects(generate({
+    connection: { baseUrl: dropUrl, model: 'deepseek-v4.1-flash' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    streamRetryDelay: 0,
+    onChunk: chunk => partialChunks.push(chunk),
+  }), error => {
+    assert.equal(error.transientStreamFailure, true);
+    assert.match(error.message, /code=server_error.*Network connection lost/);
+    return true;
+  });
+  assert.equal(droppedPosts, 1);
+  assert.equal(partialChunks[0].candidates[0].content.parts[0].text, 'partial');
+
+  let businessPosts = 0;
+  const businessUrl = await serverFor((request, response) => {
+    request.resume();
+    businessPosts++;
+    sendEvents(response, [{ error: { code: 'invalid_request_error', type: 'invalid_request_error', message: 'bad' } }]);
+  }, context);
+  await assert.rejects(generate({
+    connection: { baseUrl: businessUrl, model: 'deepseek-v4.1-flash' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    streamRetryDelay: 0,
+    onChunk() {},
+  }), error => {
+    assert.notEqual(error.transientStreamFailure, true);
+    return true;
+  });
+  assert.equal(businessPosts, 1);
 });
