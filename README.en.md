@@ -21,7 +21,7 @@ This fork prepares native release packages for Antigravity 2.41.1 on macOS Apple
 
 [Download this fork’s native installers](https://github.com/gloryhry/agy-orchestrator-codex/releases/latest)
 
-Each release includes a basic and an enhanced package for Windows x64, Ubuntu amd64, and macOS Apple Silicon. Both editions use the same installation and profile paths. The enhanced edition bundles [Agy Powertools 2.20.5](https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.20.5) with Chinese localization and the Lab-adapted Context & Speed panel. Branch and tagged builds use the same addon commits pinned in `scripts/release-inputs.json`. Intel Macs are supported by the local builder.
+Each release includes a basic and an enhanced package for Windows x64, Ubuntu amd64, and macOS Apple Silicon. Both editions use the same installation and profile paths. The enhanced edition bundles [Agy Powertools 2.20.9](https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.20.9) with Chinese localization and the Lab-adapted Context & Speed panel. Branch and tagged builds use the same addon commits pinned in `scripts/release-inputs.json`. Intel Macs are supported by the local builder.
 
 | Platform | Basic | Enhanced |
 | --- | --- | --- |
@@ -363,7 +363,7 @@ The one-click installer embeds the localization project's `src/`, `runtime/`, an
 You can opt into integrating the open-source [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) project (MIT license) at install or build time for its built-in interface localization (including Chinese), compact layout, border beams, usage dashboard, session branching, and in-place message editing. Choose Powertools or the separate `--zh` localization patch:
 
 ```sh
-git clone --branch v2.20.5 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.20.9 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 

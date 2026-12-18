@@ -249,6 +249,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
       scheduleRelaunch: () => ({ scheduled: false, reason: 'lab-managed' }),
       verifyRelaunch: async () => ({ scheduled: false, reason: 'lab-managed' }),
       installUpdate: async () => { throw new Error('请通过 AGY Lab 内置更新功能检查和安装更新'); },
+      getUpdateStatus: () => ({ status: 'idle', labManaged: true }),
       onStatus: message => logStatus(message),
     });
     stopHost = stop;

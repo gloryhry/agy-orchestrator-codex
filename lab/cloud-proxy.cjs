@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 const { createNativeCacheObserver } = require('./native-cache-observer.cjs');
 const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
+const { describeUpstreamError } = require('./cloud-error.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 const { readBody, MAX_BODY, MAX_REQUEST_BODY, WSL_GENERATION_CONNECTION } = require('./http-body.cjs');
 const { DEFAULT_SPOOL_THRESHOLD, readGenerationBody, reportSpoolCleanupError } = require('./generation-body.cjs');
@@ -370,7 +371,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
     }
     if (streaming && !request.complete) response.setHeader('connection', 'close');
     response.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
-    response.end(JSON.stringify({ error: { code: 502, message: `Cloud endpoint unreachable: ${error.code || error.message}` } }));
+    response.end(JSON.stringify({ error: { code: 502, message: describeUpstreamError(error) } }));
   }
   if (controller.signal.aborted || response.destroyed || request.aborted) {
     abortUpload();
@@ -687,6 +688,9 @@ async function startCloudProxy({
     inventory,
     // For other entry points (the SSH gate) that authenticate before handing over.
     handle,
+    resetIdleSockets() {
+      transport.resetIdleSockets();
+    },
     close,
   };
 }

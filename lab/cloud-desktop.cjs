@@ -16,6 +16,7 @@ const compactTracker = createCompactTracker();
 
 let shared;
 let activeInventory;
+let activeProxy;
 let gemini;
 let skippedByConnection = new Map();
 
@@ -105,25 +106,37 @@ function sharedProxy(officialEndpoint) {
     const runInventory = desktopInventory(app.getPath('userData'));
     activeInventory = runInventory;
     app.once?.('will-quit', () => { runInventory.close(); });
-    shared = startCloudProxy({
+    const pending = startCloudProxy({
       upstream: officialEndpoint, inventoryFile: runInventory.file, external: nativeRoute(),
       subscriptionDirectory: app.getPath('userData'), observeNativeCache: true,
-    }).then(proxy => ({
-      ...proxy,
-      async close() {
-        try {
-          await proxy.close();
-        } finally {
-          runInventory.close();
-        }
-      },
-    })).catch(error => {
-      shared = undefined;
+    }).then(proxy => {
+      if (shared === pending) activeProxy = proxy;
+      return {
+        ...proxy,
+        async close() {
+          try {
+            await proxy.close();
+          } finally {
+            if (activeProxy === proxy) activeProxy = undefined;
+            runInventory.close();
+          }
+        },
+      };
+    }).catch(error => {
+      if (shared === pending) {
+        shared = undefined;
+        activeProxy = undefined;
+      }
       if (activeInventory === runInventory) activeInventory = undefined;
       throw error;
     });
+    shared = pending;
   }
   return shared;
+}
+
+function resetIdleSockets() {
+  activeProxy?.resetIdleSockets();
 }
 
 async function cloudEndpoint(officialEndpoint) {
@@ -142,6 +155,6 @@ function closeProxyOnQuit(app) {
 }
 
 module.exports = {
-  geminiModels, geminiEnvironment, closeProxyOnQuit,
+  geminiModels, geminiEnvironment, closeProxyOnQuit, resetIdleSockets,
   sharedProxy, cloudEndpoint, inventoryPath, skippedModelLevels, autoReviewController, compactController,
 };

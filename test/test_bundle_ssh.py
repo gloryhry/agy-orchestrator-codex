@@ -132,6 +132,13 @@ const bootstrapProtocol_1 = {
 const sshArgs_1 = {
     usesProxy() { return false; },
     buildControlSshArgs(args) { return args; },
+    classifySshFailure(stderr, exitCode) {
+        const text = String(stderr || '').toLowerCase().replace(/^\\s*channel \\d+: open failed: connect failed:.*$/gm, '');
+        if (/remote port forwarding failed/.test(text)) return { code: 'UNKNOWN', explained: true };
+        if (/permission denied/.test(text)) return { code: 'AUTH_FAILED', explained: true };
+        if (/^connection reset by (?!unknown port)/m.test(text)) return { code: 'CONNECTION_CLOSED', explained: true };
+        return { code: exitCode === 255 ? 'CONNECTION_FAILED' : 'UNKNOWN', explained: false };
+    },
 };
 const MAX_CONFIG_DUMP_CHARS = 1024;
 function getFreeLoopbackPort() { return Promise.resolve(41000); }
@@ -278,8 +285,22 @@ class SshConnection extends EventEmitter {
                 if (child.killed && !step.continueAfterKill) break;
             }
             if (!settled && !(readySeen && step.asyncReady)) {
-                settleReject(this.fatal ?? new types_1.RemoteError('CONNECTION_CLOSED', 'ssh exited'));
+                if (!this.fatal && step.stderr) this.stderrTail = step.stderr;
+                settleReject(this.fatal ?? this.exitError(step.exitCode ?? 255, null));
             }
+        });
+    }
+    exitError(code, signal) {
+        if (this.sessionStarted) {
+            return code === 0
+                ? new types_1.RemoteError('LS_STOPPED', 'stopped', { retryable: true })
+                : new types_1.RemoteError('CONNECTION_CLOSED', `The connection to ${this.label} was lost: ssh exited (code ${code}).`, { retryable: true });
+        }
+        const { code: kind, explained } = (0, sshArgs_1.classifySshFailure)(this.stderrTail, code);
+        const network = kind === 'CONNECTION_FAILED' || kind === 'CONNECTION_CLOSED';
+        return new types_1.RemoteError(kind, `ssh exited (exit code ${code}): ${this.stderrTail}`, {
+            retryable: network && (explained || this.opts.attachOnly === true),
+            couldPrompt: Boolean(this.opts.askpass),
         });
     }
     async attemptWithForwardRetry() {
@@ -533,6 +554,81 @@ const { SshConnection } = require(patchedPath);
         });
         const lateResult = await lateUnavailable.attemptWithForwardRetry();
         assert.equal(lateResult.ok, true);
+
+        // 11. Lab -R warning must not turn a pre-ready network drop into non-retryable UNKNOWN.
+        const prepared = await proxy.prepare('host-classify', 'route-1');
+        const warnLine = `Warning: remote port forwarding failed for listen port ${prepared.port}`;
+        const unknownPortConn = new SshConnection({
+            labHostId: 'host-classify',
+            attachOnly: true,
+            steps: [{
+                stderr: `${warnLine}\nConnection closed by UNKNOWN port 65535`,
+                exitCode: 255,
+            }],
+        });
+        await assert.rejects(() => unknownPortConn.attemptWithForwardRetry(), err => {
+            assert.equal(err.code, 'CONNECTION_FAILED');
+            assert.equal(err.retryable, true);
+            return true;
+        });
+
+        // 12. Lab -R warning + reset by host -> CONNECTION_CLOSED (retryable).
+        const resetConn = new SshConnection({
+            labHostId: 'host-classify',
+            attachOnly: false,
+            steps: [{
+                stderr: `${warnLine}\nConnection reset by 10.0.0.1 port 22`,
+                exitCode: 255,
+            }],
+        });
+        await assert.rejects(() => resetConn.attemptWithForwardRetry(), err => {
+            assert.equal(err.code, 'CONNECTION_CLOSED');
+            assert.equal(err.retryable, true);
+            return true;
+        });
+
+        // 13. Lab -R warning + Permission denied -> AUTH_FAILED (non-retryable).
+        const authConn = new SshConnection({
+            labHostId: 'host-classify',
+            attachOnly: true,
+            steps: [{
+                stderr: `${warnLine}\nPermission denied (publickey).`,
+                exitCode: 255,
+            }],
+        });
+        await assert.rejects(() => authConn.attemptWithForwardRetry(), err => {
+            assert.equal(err.code, 'AUTH_FAILED');
+            assert.equal(err.retryable, false);
+            return true;
+        });
+
+        // 14. Warning for a different port is NOT stripped -> stays UNKNOWN (non-retryable).
+        const foreignWarnConn = new SshConnection({
+            labHostId: 'host-classify',
+            attachOnly: true,
+            steps: [{
+                stderr: 'Warning: remote port forwarding failed for listen port 9999\nConnection closed by UNKNOWN port 65535',
+                exitCode: 255,
+            }],
+        });
+        await assert.rejects(() => foreignWarnConn.attemptWithForwardRetry(), err => {
+            assert.equal(err.code, 'UNKNOWN');
+            assert.equal(err.retryable, false);
+            return true;
+        });
+
+        // 15. Subsequent attempt with labRemote === null resets labRemotePort so stale port never leaks.
+        const staleConn = new SshConnection({
+            labHostId: 'host-classify',
+            attachOnly: true,
+            steps: [
+                { stderr: `${warnLine}\nConnection closed by UNKNOWN port 65535`, exitCode: 255 },
+                { stderr: `${warnLine}\nConnection closed by UNKNOWN port 65535`, exitCode: 255 },
+            ],
+        });
+        await assert.rejects(() => staleConn.attempt(), err => err.code === 'CONNECTION_FAILED' && err.retryable === true);
+        staleConn.opts.labHostId = undefined;
+        await assert.rejects(() => staleConn.attempt(), err => err.code === 'UNKNOWN' && err.retryable === false);
 
         console.log('OK');
     } finally {

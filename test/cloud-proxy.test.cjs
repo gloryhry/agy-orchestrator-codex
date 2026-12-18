@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
@@ -12,6 +13,8 @@ const { Readable } = require('node:stream');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { createGzip, gzipSync, brotliCompressSync, deflateSync } = require('node:zlib');
 const { expectProbe, startCloudProxy } = require('../lab/cloud-proxy.cjs');
+const { describeUpstreamError } = require('../lab/cloud-error.cjs');
+const { proxyFetch } = require('../lab/proxy-transport.cjs');
 
 async function listen(server) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -893,7 +896,232 @@ test('reports an unreachable endpoint without retrying', async context => {
   });
   const response = await fetch(proxy.url + '/v1internal:fetchAvailableModels', { method: 'POST', body: '{}' });
   assert.equal(response.status, 502);
+  const payload = await response.json();
+  assert.equal(payload.error.code, 502);
+  assert.match(payload.error.message, /Cloud endpoint unreachable: .*connection refused.*ECONNREFUSED/);
   assert.deepEqual(proxy.inventory.snapshot()[0].statuses, { 'upstream-error': 1 });
+});
+
+// Exact Go net/http transient error substrings recognized by upstream Antigravity 2.41.1/2.41.2 renderer wBb/tBb.
+const UPSTREAM_TRANSIENT_SUBSTRINGS = (
+  'no such host;dial tcp;connection refused;i/o timeout;network is unreachable;network is down;' +
+  'no route to host;operation timed out;connection timed out;connection reset by peer;broken pipe;' +
+  'software caused connection abort;context deadline exceeded;client.timeout exceeded;' +
+  'timeout awaiting response headers;http2: client connection;tls handshake timeout;wsarecv;wsasend'
+).split(';');
+const matchesUpstreamTransient = message => {
+  const lower = String(message || '').toLowerCase();
+  return UPSTREAM_TRANSIENT_SUBSTRINGS.some(part => lower.includes(part));
+};
+
+test('describeUpstreamError maps transient Node and proxy failures for the renderer classifier without masking permanent failures', async () => {
+  const transientErrors = [
+    ...['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NODATA', 'EAI_NONAME',
+      'ECONNREFUSED', 'ECONNRESET', 'ERR_SOCKET_CLOSED', 'ERR_STREAM_PREMATURE_CLOSE',
+      'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_SOCKET_CONNECTION_TIMEOUT',
+      'ENETUNREACH', 'EADDRNOTAVAIL', 'ENOBUFS', 'ENETDOWN',
+      'EHOSTUNREACH', 'EHOSTDOWN', 'EPIPE', 'ECONNABORTED', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+    ].map(code => Object.assign(new Error(`raw message for ${code}`), { code })),
+    Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }),
+    new Error('socket hang up'),
+  ];
+  for (const error of transientErrors) {
+    const text = describeUpstreamError(error);
+    assert.ok(text.startsWith('Cloud endpoint unreachable: '), text);
+    assert.ok(matchesUpstreamTransient(text), `expected transient match for: ${text}`);
+  }
+
+  // Node autoSelectFamily AggregateError has empty code/message; child errors hold ECONNREFUSED.
+  const aggregate = new AggregateError([
+    Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }),
+  ], '');
+  assert.match(describeUpstreamError(aggregate), /connection refused.*ECONNREFUSED/);
+  assert.ok(matchesUpstreamTransient(describeUpstreamError(aggregate)));
+
+  // Wrapped cause chain.
+  const wrapped = new Error('fetch failed', {
+    cause: Object.assign(new Error('getaddrinfo ENOTFOUND example.invalid'), { code: 'ENOTFOUND' }),
+  });
+  assert.match(describeUpstreamError(wrapped), /no such host.*ENOTFOUND/);
+  assert.ok(matchesUpstreamTransient(describeUpstreamError(wrapped)));
+
+  // Cyclic cause never loops infinitely, and empty AggregateError without transient children fall back safely.
+  const cyclic = new Error('');
+  cyclic.cause = cyclic;
+  assert.equal(describeUpstreamError(cyclic), 'Cloud endpoint unreachable: unknown error');
+  assert.equal(describeUpstreamError(new AggregateError([], '')), 'Cloud endpoint unreachable: unknown error');
+
+  // Real HTTP CONNECT transient proxy failures (502/503/504) through proxy-transport's tunnel agent.
+  for (const status of [502, 503, 504]) {
+    const server = http.createServer();
+    server.on('connect', (_request, socket) => {
+      socket.end(`HTTP/1.1 ${status} Proxy Gateway Error\r\n\r\n`);
+    });
+    const origin = await listen(server);
+    const pool = require('../lab/proxy-transport.cjs').createProxyRequestPool({
+      resolveProxy: () => ({ type: 'http', url: origin }),
+    });
+    try {
+      await assert.rejects(
+        () => proxyFetch('https://proxy-target.invalid/check', {}, {
+          pool, resolver: () => ({ type: 'http', url: origin }), allowLoopback: true,
+        }),
+        error => {
+          assert.equal(error.cause.statusCode, status);
+          const described = describeUpstreamError(error.cause);
+          assert.ok(described.includes(String(status)), `CONNECT ${status} message should contain status: ${described}`);
+          assert.ok(matchesUpstreamTransient(described), `CONNECT ${status} should be transient: ${described}`);
+          return true;
+        },
+      );
+    } finally {
+      pool.destroy();
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+
+  // Real SOCKS5 transient proxy failures (statuses 1/3/4/5/6) through proxy-tunnel.
+  for (const status of [1, 3, 4, 5, 6]) {
+    const server = net.createServer(socket => {
+      socket.once('data', () => {
+        socket.write(Buffer.from([5, 0]));
+        socket.once('data', () => socket.end(Buffer.from([5, status, 0, 1, 127, 0, 0, 1, 0, 80])));
+      });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const proxyUrl = `socks5://127.0.0.1:${server.address().port}`;
+    const pool = require('../lab/proxy-transport.cjs').createProxyRequestPool({
+      resolveProxy: () => ({ type: 'socks5', url: proxyUrl }),
+    });
+    try {
+      await assert.rejects(
+        () => proxyFetch('https://proxy-target.invalid/check', {}, {
+          pool, resolver: () => ({ type: 'socks5', url: proxyUrl }), allowLoopback: true,
+        }),
+        error => {
+          assert.equal(error.cause.socksStatus, status);
+          const described = describeUpstreamError(error.cause);
+          assert.ok(described.includes(`status ${status}`), `SOCKS5 ${status} message should contain status: ${described}`);
+          assert.ok(matchesUpstreamTransient(described), `SOCKS5 ${status} should be transient: ${described}`);
+          return true;
+        },
+      );
+    } finally {
+      pool.destroy();
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+
+  // Non-transient TLS certificate errors, HTTP 407/403, SOCKS5 status 2, and bad proxy config stay unmasked.
+  const nonTransient = [
+    ...['CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID']
+      .map(code => Object.assign(new Error(`certificate failure ${code}`), { code })),
+    new Error('无法确定代理线路。'),
+  ];
+  for (const error of nonTransient) {
+    const text = describeUpstreamError(error);
+    assert.ok(text.startsWith('Cloud endpoint unreachable: '), text);
+    assert.equal(matchesUpstreamTransient(text), false, `must not mask non-transient failure: ${text}`);
+  }
+
+  // HTTP CONNECT 407/403 must remain non-transient.
+  for (const status of [407, 403]) {
+    const server = http.createServer();
+    server.on('connect', (_request, socket) => socket.end(`HTTP/1.1 ${status} Denied\r\n\r\n`));
+    const origin = await listen(server);
+    const pool = require('../lab/proxy-transport.cjs').createProxyRequestPool({
+      resolveProxy: () => ({ type: 'http', url: origin }),
+    });
+    try {
+      await assert.rejects(
+        () => proxyFetch('https://proxy-target.invalid/check', {}, {
+          pool, resolver: () => ({ type: 'http', url: origin }), allowLoopback: true,
+        }),
+        error => {
+          assert.equal(error.cause.statusCode, status);
+          const described = describeUpstreamError(error.cause);
+          assert.equal(matchesUpstreamTransient(described), false, `CONNECT ${status} must not be transient`);
+          return true;
+        },
+      );
+    } finally {
+      pool.destroy();
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+
+  // SOCKS5 status 2 (ruleset denial) must remain non-transient.
+  const socksDenied = net.createServer(socket => {
+    socket.once('data', () => {
+      socket.write(Buffer.from([5, 0]));
+      socket.once('data', () => socket.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0])));
+    });
+  });
+  await new Promise(resolve => socksDenied.listen(0, '127.0.0.1', resolve));
+  const deniedUrl = `socks5://127.0.0.1:${socksDenied.address().port}`;
+  const deniedPool = require('../lab/proxy-transport.cjs').createProxyRequestPool({
+    resolveProxy: () => ({ type: 'socks5', url: deniedUrl }),
+  });
+  try {
+    await assert.rejects(
+      () => proxyFetch('https://proxy-target.invalid/check', {}, {
+        pool: deniedPool, resolver: () => ({ type: 'socks5', url: deniedUrl }), allowLoopback: true,
+      }),
+      error => {
+        assert.equal(error.cause.socksStatus, 2);
+        const described = describeUpstreamError(error.cause);
+        assert.equal(matchesUpstreamTransient(described), false, 'SOCKS5 status 2 must not be transient');
+        return true;
+      },
+    );
+  } finally {
+    deniedPool.destroy();
+    await new Promise(resolve => socksDenied.close(resolve));
+  }
+});
+
+test('resetIdleSockets destroys idle upstream keep-alive sockets while keeping in-flight requests alive', async context => {
+  const slowRelease = Promise.withResolvers();
+  const slowArrived = Promise.withResolvers();
+  let connections = 0;
+  const upstream = http.createServer((request, response) => {
+    if (request.url === '/slow') {
+      slowArrived.resolve();
+      void slowRelease.promise.then(() => response.end('slow-ok'));
+      return;
+    }
+    response.end(`ok:${request.url}`);
+  });
+  upstream.on('connection', () => { connections++; });
+  const origin = await listen(upstream);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-proxy-test-'));
+  const proxy = await startCloudProxy({ upstream: origin, inventoryFile: path.join(directory, 'inventory.json') });
+  context.after(async () => {
+    slowRelease.resolve();
+    await proxy.close();
+    upstream.closeAllConnections();
+    await new Promise(resolve => upstream.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  assert.equal(await (await fetch(proxy.url + '/one')).text(), 'ok:/one');
+  assert.equal(await (await fetch(proxy.url + '/two')).text(), 'ok:/two');
+  assert.equal(connections, 1, 'keep-alive should reuse one connection before reset');
+
+  // Destroying idle sockets before the next request forces a fresh TCP connection.
+  proxy.resetIdleSockets();
+  await nextTurn();
+  assert.equal(await (await fetch(proxy.url + '/after-reset')).text(), 'ok:/after-reset');
+  assert.equal(connections, 2, 'resetIdleSockets should force a fresh connection');
+
+  // An in-flight request on its own connection survives resetIdleSockets().
+  const slowRequest = fetch(proxy.url + '/slow').then(r => r.text());
+  await slowArrived.promise;
+  proxy.resetIdleSockets();
+  slowRelease.resolve();
+  assert.equal(await slowRequest, 'slow-ok');
 });
 
 test('reports a rejected external generation and keeps serving requests', { timeout: 2000 }, async context => {

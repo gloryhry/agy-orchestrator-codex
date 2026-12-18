@@ -162,12 +162,16 @@ function patchHost(src, replaceOnce) {
                 freshGroups,`, 'preserve and order local Lab quota observations');
   src = replaceOnce(src, 'history: quota.allBurnHistory(observeNow),\n                snapshots: quota.snapshots(observeNow)',
     'history: quota.allBurnHistory(hostNow),\n                snapshots: quota.snapshots(hostNow)', 'report local quota freshness at current host time');
-  return replaceOnce(
-    src,
-    '    await wslBridge?.close?.();',
-    '    try { unsubscribeLabChatgptQuota?.(); } catch {}\n    await wslBridge?.close?.();',
-    'native-host.mjs labQuota unsubscribe',
-  );
+  if (src.includes('    await closeWslBridge();')) {
+    src = replaceOnce(src, '    await closeWslBridge();',
+      '    try { unsubscribeLabChatgptQuota?.(); } catch {}\n    await closeWslBridge();',
+      'native-host.mjs labQuota unsubscribe');
+  } else {
+    src = replaceOnce(src, '    await wslBridge?.close?.();',
+      '    try { unsubscribeLabChatgptQuota?.(); } catch {}\n    await wslBridge?.close?.();',
+      'native-host.mjs labQuota unsubscribe');
+  }
+  return src;
 }
 
 // 2.20.0 had two inline fallbacks. 2.20.3 already tags both in readCachedNativeQuotaSummary.
@@ -267,10 +271,12 @@ function patchNativeQuotaSync(src, replaceOnce) {
     `      if (isForce && refreshQuota) refreshCodexQuota(true);
       if (typeof syncNativeStoreQuota === 'function') syncNativeStoreQuota();
       const nowMs = Date.now();`, 'read native quota while loading dashboard');
-  src = replaceOnce(src, '      if (isUserInteracting()) return;\n      void refresh(true);\n    };\n    const timer = setInterval(periodicRefresh, 2000);',
+  const periodicTildeGuard = src.includes('      if (isUserInteracting()) return;\n      if (options.enabled) fixSingleTildeInScope(document);\n      void refresh(true);')
+    ? '      if (options.enabled) fixSingleTildeInScope(document);\n' : '';
+  src = replaceOnce(src, `      if (isUserInteracting()) return;\n${periodicTildeGuard}      void refresh(true);\n    };\n    const timer = setInterval(periodicRefresh, 2000);`,
     `      if (globalThis.__agyLabManaged) watchNativeQuotaStore();
       if (isUserInteracting()) return;
-      syncNativeStoreQuota();
+${periodicTildeGuard}      syncNativeStoreQuota();
       void refresh(true);
     };
     const timer = setInterval(periodicRefresh, 2000);

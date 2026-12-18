@@ -79,9 +79,45 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
       "const nativeLocalized = Boolean(globalThis.__agyI18n?.isNativeLocalized?.());\n      const workedLang = nativeLocalized ? '' : (options.enabled && options.localizeHostUi !== false ? options.language : 'en');",
       'native-ui.js workedLang native yield',
     );
-    src = replaceOnce(
-      src,
-      `              const origRecord = changedLabels.get(label);
+    const restoreModern = src.includes('function restoreLabel(label, original) {');
+    if (restoreModern) {
+      src = replaceOnce(
+        src,
+        `              const origRecord = changedLabels.get(label);
+              const text = formatWorkedLabel(origRecord.combined || origRecord.text, turn.durationMs);
+              origRecord.rendered = text;
+              origRecord.renderedTooltip = tooltipId;
+              if (label.textContent !== text) label.textContent = text;
+              for (const extra of extraUpdateSpans) {
+                if (!changedLabels.has(extra)) changedLabels.set(extra, { response, text: extra.textContent, target: extra, tooltip: null, hideExtra: true, rendered: '' });
+                if (extra.textContent !== '') extra.textContent = '';
+              }
+            }
+            if (nativeWorked.getAttribute?.('data-tooltip-id') !== tooltipId) nativeWorked.setAttribute?.('data-tooltip-id', tooltipId);`,
+        `              const origRecord = changedLabels.get(label);
+              if (!nativeLocalized) {
+                const text = formatWorkedLabel(origRecord.combined || origRecord.text, turn.durationMs);
+                origRecord.rendered = text;
+                if (label.textContent !== text) label.textContent = text;
+                for (const extra of extraUpdateSpans) {
+                  if (!changedLabels.has(extra)) changedLabels.set(extra, { response, text: extra.textContent, target: extra, tooltip: null, hideExtra: true, rendered: '' });
+                  changedLabels.get(extra).rendered = '';
+                  if (extra.textContent !== '') extra.textContent = '';
+                }
+              }
+            }
+            if (nativeWorked.getAttribute?.('data-tooltip-id') !== tooltipId) {
+              if (!label && !changedLabels.has(nativeWorked)) changedLabels.set(nativeWorked, { response, text: '', target: nativeWorked, tooltip: nativeWorked.getAttribute?.('data-tooltip-id') ?? null });
+              const tooltipRecord = changedLabels.get(label ?? nativeWorked);
+              if (tooltipRecord) tooltipRecord.renderedTooltip = tooltipId;
+              nativeWorked.setAttribute?.('data-tooltip-id', tooltipId);
+            }`,
+        'native-ui.js preserve native localized worked label and tooltip tracking',
+      );
+    } else {
+      src = replaceOnce(
+        src,
+        `              const origRecord = changedLabels.get(label);
               const text = formatWorkedLabel(origRecord.combined || origRecord.text, turn.durationMs);
               if (label.textContent !== text) label.textContent = text;
               for (const extra of extraUpdateSpans) {
@@ -90,7 +126,7 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
               }
             }
             if (nativeWorked.getAttribute?.('data-tooltip-id') !== tooltipId) nativeWorked.setAttribute?.('data-tooltip-id', tooltipId);`,
-      `              const origRecord = changedLabels.get(label);
+        `              const origRecord = changedLabels.get(label);
               if (!nativeLocalized) {
                 const text = formatWorkedLabel(origRecord.combined || origRecord.text, turn.durationMs);
                 origRecord.applied = text;
@@ -108,8 +144,9 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
               if (tooltipRecord) tooltipRecord.appliedTooltip = tooltipId;
               nativeWorked.setAttribute?.('data-tooltip-id', tooltipId);
             }`,
-      'native-ui.js preserve native localized worked label and tooltip tracking',
-    );
+        'native-ui.js preserve native localized worked label and tooltip tracking',
+      );
+    }
     src = replaceOnce(
       src,
       "if (enabled && localizeHostUi !== false && language !== 'en') {",
@@ -122,16 +159,32 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
       "if (!options.enabled || options.localizeHostUi === false || options.language === 'en' || globalThis.__agyI18n?.isNativeLocalized?.()) return label;",
       'native-ui.js localizeConvMenuLabel native yield',
     );
-    src = replaceOnce(
-      src,
-      `    function restoreLabels() {
+    if (restoreModern) {
+      src = replaceOnce(
+        src,
+        `    function restoreLabel(label, original) {
+      // Detached nodes can be mounted again. Only undo our own last write.
+      if (label.textContent === original.rendered) label.textContent = original.text;
+      const target = original.target;
+      if (!original.hideExtra && target?.getAttribute?.('data-tooltip-id') === original.renderedTooltip) {`,
+        `    function restoreLabel(label, original) {
+      // Detached nodes can be mounted again. Only undo our own last write.
+      if (original.rendered !== undefined && label.textContent === original.rendered) label.textContent = original.text;
+      const target = original.target;
+      if (!original.hideExtra && original.renderedTooltip !== undefined && target?.getAttribute?.('data-tooltip-id') === original.renderedTooltip) {`,
+        'native-ui.js restore only Lab-written worked labels and tooltips',
+      );
+    } else {
+      src = replaceOnce(
+        src,
+        `    function restoreLabels() {
       for (const [label, original] of changedLabels) {
         if (label.isConnected) label.textContent = original.text;
         if (!original.hideExtra && original.target?.isConnected) original.tooltip == null ? original.target.removeAttribute?.('data-tooltip-id') : original.target.setAttribute?.('data-tooltip-id', original.tooltip);
       }
       changedLabels.clear();
     }`,
-      `    function restoreLabels() {
+        `    function restoreLabels() {
       for (const [label, original] of changedLabels) {
         if (original.applied !== undefined && label.isConnected && label.textContent === original.applied) label.textContent = original.text;
         if (!original.hideExtra && original.target?.isConnected && original.appliedTooltip !== undefined
@@ -141,26 +194,32 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
       }
       changedLabels.clear();
     }`,
-      'native-ui.js restore only Lab-written worked labels and tooltips',
-    );
+        'native-ui.js restore only Lab-written worked labels and tooltips',
+      );
+    }
     src = replaceOnce(
       src,
       'localizer?.dispose();',
       'offNativeLocale?.(); offNativeLocale = null; localizer?.dispose();',
       'native-ui.js dispose native locale subscription',
     );
+    const bootApply = src.includes('try { applyOptions({initialRender:true}); } catch {}')
+      ? 'try { applyOptions({initialRender:true}); } catch {}'
+      : 'try { applyOptions(); } catch {}';
     return replaceOnce(
       src,
-      'try { applyOptions(); } catch {}',
-      "offNativeLocale = localizer?.onNativeLocaleChange?.(nativeActive => {\n      if (disposed) return;\n      if (nativeActive) restoreLabels();\n      try { applyOptions(); } catch {}\n      mount();\n      emit();\n    }) || null;\n    try { applyOptions(); } catch {}",
+      bootApply,
+      "offNativeLocale = localizer?.onNativeLocaleChange?.(nativeActive => {\n      if (disposed) return;\n      if (nativeActive) restoreLabels();\n      try { applyOptions(); } catch {}\n      mount();\n      emit();\n    }) || null;\n    " + bootApply,
       'native-ui.js subscribe native locale changes',
     );
   });
 
-  await patchFile(patchFileIn(libDir, 'native-panels.js'), src => replaceOnce(
-    src,
-    "            {\n              id:'language',\n              search:[t('语言'),text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'Language','language','locale','i18n','语言','中文','英文'],\n              render:()=>[h(UP,{key:'language',label:t('语言'),description:text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'data-testid':'agy-setting-row-language',rightElement:h(Select,{value:options.language,onChange:language=>{void env.change({language});},label:'语言',testId:'agy-language-select',items:Object.entries(globalThis.__agyLanguages || {'zh-CN':'简体中文','zh-TW':'繁體中文',en:'English'})})})]\n            },\n            {\n              id:'localizeHostUi',\n              search:[text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','On by default. Turn off to keep Antigravity native UI in English and apply the selected language only to Powertools itself.'),'Localize Antigravity native UI','localizeHostUi','host','native','language','i18n','english','翻译','翻譯','汉化','漢化','原生界面','原生介面','英文','界面语言'],\n              render:()=>[toggle('localizeHostUi',text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','On by default. Turn off to keep Antigravity native UI in English and apply the selected language only to Powertools itself.'))]\n            },",
-    "            {\n              id:'language',\n              search:[t('语言'),text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'Language','language','locale','i18n','语言','中文','英文'],\n              render:()=>[h(UP,{key:'language',label:t('语言'),description:(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.())?text('切换 Powertools 自身界面的显示语言。','Switch display language for Powertools UI.'):text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'data-testid':'agy-setting-row-language',rightElement:h(Select,{value:options.language,onChange:language=>{void env.change({language});},label:'语言',testId:'agy-language-select',items:Object.entries(globalThis.__agyLanguages || {'zh-CN':'简体中文','zh-TW':'繁體中文',en:'English'})})})]\n            },\n            ...(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.()?[]:[{\n              id:'localizeHostUi',\n              search:[text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','On by default. Turn off to keep Antigravity native UI in English and apply the selected language only to Powertools itself.'),'Localize Antigravity native UI','localizeHostUi','host','native','language','i18n','english','翻译','翻譯','汉化','漢化','原生界面','原生介面','英文','界面语言'],\n              render:()=>[toggle('localizeHostUi',text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','On by default. Turn off to keep Antigravity native UI in English and apply the selected language only to Powertools itself.'))]\n            }]),",
-    'native-panels.js language & localizeHostUi native yield',
-  ));
+  await patchFile(patchFileIn(libDir, 'native-panels.js'), src => {
+    const desc205 = 'On by default. Turn off to keep Antigravity native UI in English and apply the selected language only to Powertools itself.';
+    const desc209 = 'On by default. Turn this off to keep Antigravity in English and use the selected language only in Powertools.';
+    const desc = src.includes(desc205) ? desc205 : desc209;
+    const target = `            {\n              id:'language',\n              search:[t('语言'),text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'Language','language','locale','i18n','语言','中文','英文'],\n              render:()=>[h(UP,{key:'language',label:t('语言'),description:text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'data-testid':'agy-setting-row-language',rightElement:h(Select,{value:options.language,onChange:language=>{void env.change({language});},label:'语言',testId:'agy-language-select',items:Object.entries(globalThis.__agyLanguages || {'zh-CN':'简体中文','zh-TW':'繁體中文',en:'English'})})})]\n            },\n            {\n              id:'localizeHostUi',\n              search:[text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'),'Localize Antigravity native UI','localizeHostUi','host','native','language','i18n','english','翻译','翻譯','汉化','漢化','原生界面','原生介面','英文','界面语言'],\n              render:()=>[toggle('localizeHostUi',text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'))]\n            },`;
+    const replacement = `            {\n              id:'language',\n              search:[t('语言'),text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'Language','language','locale','i18n','语言','中文','英文'],\n              render:()=>[h(UP,{key:'language',label:t('语言'),description:(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.())?text('切换 Powertools 自身界面的显示语言。','Switch display language for Powertools UI.'):text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'data-testid':'agy-setting-row-language',rightElement:h(Select,{value:options.language,onChange:language=>{void env.change({language});},label:'语言',testId:'agy-language-select',items:Object.entries(globalThis.__agyLanguages || {'zh-CN':'简体中文','zh-TW':'繁體中文',en:'English'})})})]\n            },\n            ...(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.()?[]:[{\n              id:'localizeHostUi',\n              search:[text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'),'Localize Antigravity native UI','localizeHostUi','host','native','language','i18n','english','翻译','翻譯','汉化','漢化','原生界面','原生介面','英文','界面语言'],\n              render:()=>[toggle('localizeHostUi',text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'))]\n            }]),`;
+    return replaceOnce(src, target, replacement, 'native-panels.js language & localizeHostUi native yield');
+  });
 }

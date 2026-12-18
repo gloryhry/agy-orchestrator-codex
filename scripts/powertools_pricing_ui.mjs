@@ -191,7 +191,7 @@ export const PRICING_PANEL_BODY = `${PRICING_MATCH_SOURCE}
               const promoActive=Boolean(hasScheduled&&today<rate.until);
               const active=hasScheduled?(pricingMode==='standard'?rate.next:(today>=rate.until?rate.next:rate)):rate;
               const through=promoActive?promoThroughDate(rate.until):'';
-              const efforts=[...(models.get(id)||[])].sort((a,b)=>['none','minimal','low','medium','high','xhigh','max'].indexOf(a)-['none','minimal','low','medium','high','xhigh','max'].indexOf(b));
+              const efforts=[...(models.get(id)||[])].sort((a,b)=>['none','minimal','low','medium','high','xhigh','max','persistent'].indexOf(a)-['none','minimal','low','medium','high','xhigh','max','persistent'].indexOf(b));
               const isOrchestrator=!active&&/orchestrator/i.test(id);
               const promoTagText=text(\`API 优惠至 \${through}\`,\`API promo thru \${through}\`);
               const showPromoTag=promoActive&&pricingMode==='promo';
@@ -205,7 +205,7 @@ export const PRICING_PANEL_BODY = `${PRICING_MATCH_SOURCE}
                 h('td',null,
                   h('div',{className:'pt-price-model'},id),
                   (efforts.length>0||showPromoTag||isCustom||longCtx)&&h('div',{className:'pt-efforts'},
-                    ...efforts.map(effort=>h('span',{key:effort,className:'pt-effort','data-pt-tip':text('思考深度','Reasoning effort')},({none:'None',low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',minimal:'Minimal',thinking:'Thinking'})[effort]||effort)),
+                    ...efforts.map(effort=>h('span',{key:effort,className:'pt-effort','data-pt-tip':text('思考深度','Reasoning effort')},({none:'None',low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',minimal:'Minimal',persistent:'Persistent',thinking:'Thinking'})[effort]||effort)),
                     isCustom&&h('span',{className:'pt-price-custom-tag','data-testid':'agy-price-custom-tag'},text('自定义','Custom')),
                     showPromoTag&&h('span',{className:'pt-price-promo-tag','data-active':'true','data-testid':'agy-price-promo-tag','data-pt-tip':promoTagTip},promoTagText),
                     longCtx&&h('span',{className:'pt-price-tier-tag','data-pt-tip':longCtxTip},\`>\${longThresholdK}K\`))),

@@ -48,11 +48,12 @@ const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath, skippedModelLevels, autoReviewController, compactController, closeProxyOnQuit } = require('./cloud-desktop.cjs');
+const { inventoryPath, skippedModelLevels, autoReviewController, compactController, closeProxyOnQuit, resetIdleSockets } = require('./cloud-desktop.cjs');
 const { probeAutoReview } = require('./auto-review-probe.cjs');
 const { defaultCompactConfig } = require('./compact-config.cjs');
 const { probeCompactModel } = require('./compact-probe.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
+const { resetIdleProxySockets } = require('./proxy-transport.cjs');
 closeProxyOnQuit(app);
 const showErrorExport = require('./error-export.cjs').installErrorExport();
 
@@ -88,6 +89,8 @@ app.once('ready', () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
   const onResume = () => {
+    resetIdleProxySockets();
+    resetIdleSockets();
     renew();
     chatgptQuota.warmUp();
   };

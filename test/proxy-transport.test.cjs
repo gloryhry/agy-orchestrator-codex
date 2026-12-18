@@ -818,3 +818,79 @@ test('subscription retries proxy tunnel establishment timeouts as connect failur
     { stage: 'connect', code: 'ETIMEDOUT' },
   ]);
 });
+
+test('resetIdleSockets destroys idle keep-alive sockets for direct and tunneled proxy pools without touching in-flight requests', TIME_LIMIT, async t => {
+  const slowRelease = Promise.withResolvers();
+  const slowArrived = Promise.withResolvers();
+  let directConnections = 0;
+  let proxyConnections = 0;
+
+  // Direct pool: use a fresh HTTP server with a connection counter.
+  const directServer = http.createServer((request, response) => {
+    if (request.url === '/slow') {
+      slowArrived.resolve();
+      void slowRelease.promise.then(() => response.end('slow-ok'));
+      return;
+    }
+    response.end(`ok:${request.url}`);
+  });
+  directServer.on('connection', () => { directConnections++; });
+  const directOriginUrl = await listening(t, directServer);
+  const directPool = createProxyRequestPool({ allowLoopback: true, resolveProxy: () => ({ type: 'direct' }) });
+  t.after(() => directPool.destroy());
+
+  assert.equal(await (await proxyFetch(`${directOriginUrl.url}/one`, {}, { pool: directPool, allowLoopback: true })).text(), 'ok:/one');
+  assert.equal(await (await proxyFetch(`${directOriginUrl.url}/two`, {}, { pool: directPool, allowLoopback: true })).text(), 'ok:/two');
+  assert.equal(directConnections, 1, 'direct keep-alive should reuse one socket');
+
+  directPool.resetIdleSockets();
+  await nextTurn();
+  assert.equal(await (await proxyFetch(`${directOriginUrl.url}/after`, {}, { pool: directPool, allowLoopback: true })).text(), 'ok:/after');
+  assert.equal(directConnections, 2, 'resetIdleSockets should drop idle direct socket');
+
+  // In-flight request on the direct pool survives resetIdleSockets().
+  const slowPromise = proxyFetch(`${directOriginUrl.url}/slow`, {}, { pool: directPool, allowLoopback: true })
+    .then(response => response.text());
+  await slowArrived.promise;
+  directPool.resetIdleSockets();
+  slowRelease.resolve();
+  assert.equal(await slowPromise, 'slow-ok');
+  directPool.resetIdleSockets();
+  await nextTurn();
+
+  // Tunneled HTTP proxy pool: keep-alive sockets live on the proxy connection.
+  const proxyOrigin = await listening(t, http.createServer((request, response) => response.end(`proxied:${request.url}`)));
+  const httpProxyServer = http.createServer((request, response) => {
+    if (!request.url.startsWith('http://')) {
+      response.writeHead(400).end();
+      return;
+    }
+    const target = new URL(request.url);
+    const upstream = http.request(proxyOrigin.url, {
+      method: request.method, path: target.pathname + target.search, headers: request.rawHeaders, agent: false,
+    }, incoming => {
+      response.writeHead(incoming.statusCode, incoming.statusMessage, incoming.rawHeaders);
+      incoming.pipe(response);
+    });
+    upstream.on('error', () => response.destroy());
+    request.pipe(upstream);
+  });
+  httpProxyServer.on('connection', () => { proxyConnections++; });
+  const proxyUrl = await listening(t, httpProxyServer);
+  const proxyRoute = () => ({ type: 'http', url: proxyUrl.url });
+  const tunneledPool = createProxyRequestPool({
+    allowLoopback: true,
+    resolveProxy: proxyRoute,
+  });
+  t.after(() => tunneledPool.destroy());
+  const tunneledFetch = url => proxyFetch(url, {}, { pool: tunneledPool, resolver: proxyRoute, allowLoopback: true });
+
+  assert.equal(await (await tunneledFetch(`${proxyOrigin.url}/first`)).text(), 'proxied:/first');
+  assert.equal(await (await tunneledFetch(`${proxyOrigin.url}/second`)).text(), 'proxied:/second');
+  assert.equal(proxyConnections, 1, 'forward proxy keep-alive should reuse one tunnel agent socket');
+
+  tunneledPool.resetIdleSockets();
+  await nextTurn();
+  assert.equal(await (await tunneledFetch(`${proxyOrigin.url}/third`)).text(), 'proxied:/third');
+  assert.equal(proxyConnections, 2, 'resetIdleSockets should drop idle tunneled proxy socket');
+});

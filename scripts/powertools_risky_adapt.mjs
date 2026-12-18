@@ -409,7 +409,10 @@ export async function adaptRiskyFrontend(libDir, { patchFile, replaceOnce }) {
     const syncForce = 'globalThis.__agyLabForceQuotaRefresh = options.labForceQuotaRefresh === true;';
     const initialOptions = '    let options = { ...defaults,...globalThis.__agyInitialSettings }, settingsLoaded = false;';
     src = replaceOnce(src, initialOptions, `${initialOptions}\n    ${syncForce}`, 'initialize manual force preference');
-    src = replaceOnce(src, '    const applyOptions=()=>{', `    const applyOptions=()=>{${syncForce}`, 'sync manual force preference');
+    const applyOptionsHead = src.includes('    const applyOptions=({initialRender=false}={})=>{')
+      ? '    const applyOptions=({initialRender=false}={})=>{'
+      : '    const applyOptions=()=>{';
+    src = replaceOnce(src, applyOptionsHead, `${applyOptionsHead}${syncForce}`, 'sync manual force preference');
     src = replaceOnce(src, '    function needsBackgroundQuotaSync() {',
       `    const canSyncBackgroundQuota = () => !globalThis.__agyLabManaged || options.labBackgroundQuotaSync === true;
     function needsBackgroundQuotaSync() {

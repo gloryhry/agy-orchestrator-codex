@@ -181,8 +181,8 @@ async function adaptBackendModules(libDir) {
     );
     src = replaceOnce(
       src,
-      "export function startNativeIntegration({ parseSessionData = defaultParseSessionData, portFile, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady, connect=connectCdp,discover=nativeDeclarations,",
-      "export function startNativeIntegration({ parseSessionData = defaultParseSessionData, portFile, listTargets, labMode = false, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady, connect=connectCdp,discover=nativeDeclarations,",
+      "export function startNativeIntegration({ parseSessionData = defaultParseSessionData, portFile, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady,",
+      "export function startNativeIntegration({ parseSessionData = defaultParseSessionData, portFile, listTargets, labMode = false, dataDir = join(homedir(),'.gemini','antigravity','plugin_data','agy-powertools'), onStatus = console.log, onMissingDebugPort, onDebugPortReady,",
       'native-host.mjs startNativeIntegration signature',
     );
     src = replaceOnce(
@@ -236,26 +236,77 @@ async function adaptBackendModules(libDir) {
     src = replaceOnce(
       src,
       `      const port = Number(readFileSync(activePortFile, 'utf8').split('\\n')[0]);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('调试端口不可用');
-      let targets;
-      let directErr = null;
-      if (!usingWslBridge) {`,
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('调试端口不可用');`,
       `      let targets;
       if (typeof listTargets === 'function') {
         targets = await listTargets();
+        if (stopped) return;
       } else {
       const port = Number(readFileSync(activePortFile, 'utf8').split('\\n')[0]);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('调试端口不可用');
-      let directErr = null;
-      if (!usingWslBridge) {`,
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('调试端口不可用');`,
       'native-host.mjs poll listTargets start',
     );
+    const innerTargets = '      let targets;\n      let directErr = null;\n      if (!usingWslBridge) {';
+    if (src.includes(innerTargets)) {
+      src = replaceOnce(src, innerTargets,
+        '      let directErr = null;\n      if (!usingWslBridge) {',
+        'native-host.mjs poll listTargets inner declaration');
+    }
     src = replaceOnce(
       src,
       "      if (!Array.isArray(targets)) throw new Error('调试接口返回格式异常');",
       "      }\n      if (!Array.isArray(targets)) throw new Error('调试接口返回格式异常');",
       'native-host.mjs poll listTargets end',
     );
+    if (src.includes("request.method === 'native.compatBlocked'")) {
+      src = replaceOnce(
+        src,
+        '  const syncCompatNoticeOnClient = async (client, payload) => {',
+        '  const syncCompatNoticeOnClient = async (client, payload) => {\n    if (labMode) return false;',
+        'native-host.mjs syncCompatNoticeOnClient labMode guard',
+      );
+      src = replaceOnce(
+        src,
+        `        else if (request.method === 'native.compatBlocked') {
+          const error = sanitizeCompatError(request.error);
+          const clientVersion = sanitizeCompatClientVersion(request.clientVersion);
+          client.compatBlockedInfo = { error, clientVersion };
+          reply = { ok: true };`,
+        `        else if (request.method === 'native.compatBlocked') {
+          const error = sanitizeCompatError(request.error);
+          const clientVersion = sanitizeCompatClientVersion(request.clientVersion);
+          client.compatBlockedInfo = { error, clientVersion };
+          reply = labMode ? { ok: true, labManaged: true } : { ok: true };`,
+        'native-host.mjs native.compatBlocked reply guard',
+      );
+      src = replaceOnce(
+        src,
+        `              try { onCompatibilityError?.({ error, clientVersion, targetId: target.id }); } catch {}
+              let noticeUpdateState = null;`,
+        `              try { onCompatibilityError?.({ error, clientVersion, targetId: target.id }); } catch {}
+              if (labMode) return;
+              let noticeUpdateState = null;`,
+        'native-host.mjs native.compatBlocked update guard',
+      );
+      src = replaceOnce(
+        src,
+        '      if (compatBlockedClients.length > 0 && noticeSettings.enabled !== false) {',
+        '      if (!labMode && compatBlockedClients.length > 0 && noticeSettings.enabled !== false) {',
+        'native-host.mjs poll compat notice guard',
+      );
+      src = replaceOnce(
+        src,
+        '      if (!swarm && (client.compatBlockedInfo || client.lastCompatNoticeSignature || client.compatNoticeInstalled)) {',
+        '      if (!labMode && !swarm && (client.compatBlockedInfo || client.lastCompatNoticeSignature || client.compatNoticeInstalled)) {',
+        'native-host.mjs dispose compat notice guard',
+      );
+      src = replaceOnce(
+        src,
+        '  stop.syncCompatNotice = async ({ force = false } = {}) => {\n    if (stopped) return;',
+        '  stop.syncCompatNotice = async ({ force = false } = {}) => {\n    if (stopped || labMode) return;',
+        'native-host.mjs stop.syncCompatNotice guard',
+      );
+    }
     const oldHubs = '      const hubs = targets.filter(t => isHubTarget(t) || (isLoopbackHttpsPage(t) && clients.get(t.id)?.origin === new URL(t.url).origin));';
     if (src.includes(oldHubs)) {
       return replaceOnce(src, oldHubs,
@@ -272,11 +323,16 @@ async function adaptBackendModules(libDir) {
 async function adaptFrontendModules(libDir) {
   // Keep the runtime resolver in step with the build-time scope bridge.
   await patchFile(path.join(libDir, 'native-bindings.js'), src => {
-    src = replaceOnce(src, "v.displayName==='CompactTooltipBaseUi'",
-      "v.displayName==='CompactTooltipBaseUi'||v.displayName==='CompactTooltip'", 'native tooltip name');
-    return replaceOnce(src, "e.source.includes('See all (')",
-      "(e.source.includes('See all (')||(e.source.includes('type:\"show-more\"')&&e.source.includes('chrome.i18n.getMessage(')))",
-      'localized sidebar pagination');
+    if (!src.includes("v.displayName==='CompactTooltip'")) {
+      src = replaceOnce(src, "v.displayName==='CompactTooltipBaseUi'",
+        "v.displayName==='CompactTooltipBaseUi'||v.displayName==='CompactTooltip'", 'native tooltip name');
+    }
+    if (!src.includes('type:"show-more"')) {
+      src = replaceOnce(src, "e.source.includes('See all (')",
+        "(e.source.includes('See all (')||(e.source.includes('type:\"show-more\"')&&e.source.includes('chrome.i18n.getMessage(')))",
+        'localized sidebar pagination');
+    }
+    return src;
   });
   // Gate side-question fork fallback and forced quota refresh behind explicit Lab opt-ins.
   await patchFile(path.join(libDir, 'native-client.js'), src => {

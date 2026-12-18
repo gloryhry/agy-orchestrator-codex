@@ -138,6 +138,12 @@ function proxyRequestOptions(target, route, options) {
     path: target.origin + target.pathname + target.search, headers: withHost };
 }
 
+function destroyFreeSockets(agent) {
+  for (const sockets of Object.values(agent.freeSockets || {})) {
+    for (const socket of [...sockets]) socket.destroy();
+  }
+}
+
 function createProxyRequestPool({ resolveProxy, allowLoopback = false, tlsOptions } = {}) {
   const direct = {
     'http:': new http.Agent({ keepAlive: true }),
@@ -191,6 +197,10 @@ function createProxyRequestPool({ resolveProxy, allowLoopback = false, tlsOption
       const target = new URL(url);
       const routes = await resolveProxyRoutes(target, { resolver: resolveProxy, allowLoopback, signal: options.signal });
       return openRoutedRequest(open, target, routes, options, callback);
+    },
+    resetIdleSockets() {
+      for (const agent of Object.values(direct)) destroyFreeSockets(agent);
+      for (const { agent } of [...tunnels.values(), ...retired]) destroyFreeSockets(agent);
     },
     destroy() {
       closed = true;
@@ -324,4 +334,7 @@ async function proxyFetch(url, init = {}, { pool = sharedPool, ...resolution } =
   }
 }
 
-module.exports = { setProxyResolver, getProxyResolver, resolveProxyForUrl, createProxyRequestPool, proxyFetch };
+module.exports = {
+  setProxyResolver, getProxyResolver, resolveProxyForUrl, createProxyRequestPool,
+  resetIdleProxySockets: () => sharedPool.resetIdleSockets(), proxyFetch,
+};
