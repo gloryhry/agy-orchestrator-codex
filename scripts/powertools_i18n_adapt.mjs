@@ -1,6 +1,6 @@
-// Adapt Agy Powertools localization so host-UI DOM translation automatically yields when
-// Antigravity activates a built-in non-English locale, while keeping Powertools' own panel
-// language active and preserving legacy (English / <= 2.40) behavior.
+// Adapt Agy Powertools localization so host-UI DOM translation yields when Antigravity enables
+// built-in i18n (or activates a non-English locale), and bridge Powertools' own panel language
+// to Antigravity's built-in language controller when available (SSOT).
 import path from 'node:path';
 
 const patchFileIn = (libDir, name) => path.join(libDir, name);
@@ -19,7 +19,7 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
     src = replaceOnce(
       src,
       '  function localizer(){',
-      "  function isNativeLocalized(){if(!globalThis.__agyLabManaged)return false;const apiLocale=globalThis.chrome?.i18n?.getUILanguage?.();const domLocale=typeof document!=='undefined'?(document.documentElement?.lang||document.documentElement?.getAttribute?.('lang')):'';const isNonEnglish=value=>{const locale=String(value||'').trim();return Boolean(locale)&&!/^en(?:$|[-_])/i.test(locale);};return isNonEnglish(apiLocale)||isNonEnglish(domLocale);}\n  function localizer(){",
+      "  function isNativeI18nManaged(){return Boolean(globalThis.__agyLabManaged&&globalThis.__agyLabNativeI18n);}\n  function hasNativeI18nControl(){return isNativeI18nManaged()&&typeof globalThis.__agyLabNativeI18n.setLocale==='function';}\n  function readNativeLocale(){const snap=globalThis.__agyLabNativeI18n?.getLocaleSnapshot?.()?.locale;const api=globalThis.chrome?.i18n?.getUILanguage?.();const dom=typeof document!=='undefined'?(document.documentElement?.lang||document.documentElement?.getAttribute?.('lang')):'';return String(snap||api||dom||'').trim();}\n  function mapNativeLanguage(locale){const raw=String(locale||'').trim();if(!raw)return'en';const lower=raw.toLowerCase();const supported=Object.keys(globalThis.__agyLanguages||{'zh-CN':1,'zh-TW':1,en:1});const exact=supported.find(code=>code.toLowerCase()===lower);if(exact)return exact;if(/^zh[-_](?:tw|hk|mo|hant)(?:$|[-_])/i.test(raw))return supported.includes('zh-TW')?'zh-TW':'en';if(/^zh(?:$|[-_])/i.test(raw))return supported.includes('zh-CN')?'zh-CN':'en';const base=lower.split(/[-_]/)[0];return supported.find(code=>code.toLowerCase()===base)||'en';}\n  function nativePanelLanguage(){return mapNativeLanguage(readNativeLocale());}\n  function isNativeLocalized(){if(!globalThis.__agyLabManaged)return false;if(isNativeI18nManaged())return true;const apiLocale=globalThis.chrome?.i18n?.getUILanguage?.();const domLocale=typeof document!=='undefined'?(document.documentElement?.lang||document.documentElement?.getAttribute?.('lang')):'';const isNonEnglish=value=>{const locale=String(value||'').trim();return Boolean(locale)&&!/^en(?:$|[-_])/i.test(locale);};return isNonEnglish(apiLocale)||isNonEnglish(domLocale);}\n  function localizer(){",
       'native-i18n.js isNativeLocalized helper',
     );
     src = replaceOnce(
@@ -49,7 +49,7 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
     return replaceOnce(
       src,
       'globalThis.__agyI18n={t,tAttr,uiText,localizer};',
-      'globalThis.__agyI18n={t,tAttr,uiText,localizer,isNativeLocalized};',
+      'globalThis.__agyI18n={t,tAttr,uiText,localizer,isNativeLocalized,isNativeI18nManaged,hasNativeI18nControl,mapNativeLanguage,nativePanelLanguage};',
       'native-i18n.js export isNativeLocalized',
     );
   });
@@ -58,8 +58,38 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
     src = replaceOnce(
       src,
       'const localizer = globalThis.__agyLocalization;',
-      'const localizer = globalThis.__agyLocalization; let offNativeLocale = null;',
+      'const localizer = globalThis.__agyLocalization; let offNativeLocale = null; let offNativeI18n = null;',
       'native-ui.js native locale subscription handle',
+    );
+    src = replaceOnce(
+      src,
+      'const nextLang = next?.language ?? defaults.language;',
+      'const bridgedLang = globalThis.__agyI18n?.hasNativeI18nControl?.() ? globalThis.__agyI18n.nativePanelLanguage() : null;\n      const nextLang = bridgedLang || next?.language || defaults.language;',
+      'native-ui.js acceptSettings native i18n bridge language',
+    );
+    src = replaceOnce(
+      src,
+      'options = { ...defaults, ...next };',
+      'options = { ...defaults, ...next };\n      if (bridgedLang) options.language = bridgedLang;',
+      'native-ui.js apply bridged native language to options',
+    );
+    src = replaceOnce(
+      src,
+      'options = { ...defaults, ...res.settings };',
+      'options = { ...defaults, ...res.settings };\n          if (globalThis.__agyI18n?.hasNativeI18nControl?.()) options.language = globalThis.__agyI18n.nativePanelLanguage();',
+      'native-ui.js preserve bridged native language after provider delete',
+    );
+    src = replaceOnce(
+      src,
+      'const merged = { ...defaults, ...mainReply.settings };',
+      'const merged = { ...defaults, ...mainReply.settings };\n            if (globalThis.__agyI18n?.hasNativeI18nControl?.()) merged.language = globalThis.__agyI18n.nativePanelLanguage();',
+      'native-ui.js keep polled settings aligned with native language',
+    );
+    src = replaceOnce(
+      src,
+      'const merged = { ...defaults, ...options, ...patch };',
+      'const merged = { ...defaults, ...options, ...patch };\n        if (globalThis.__agyI18n?.hasNativeI18nControl?.()) merged.language = globalThis.__agyI18n.nativePanelLanguage();',
+      'native-ui.js keep synced settings aligned with native language',
     );
     src = replaceOnce(
       src,
@@ -200,7 +230,7 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
     src = replaceOnce(
       src,
       'localizer?.dispose();',
-      'offNativeLocale?.(); offNativeLocale = null; localizer?.dispose();',
+      'offNativeI18n?.(); offNativeI18n = null; offNativeLocale?.(); offNativeLocale = null; localizer?.dispose();',
       'native-ui.js dispose native locale subscription',
     );
     const bootApply = src.includes('try { applyOptions({initialRender:true}); } catch {}')
@@ -209,7 +239,7 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
     return replaceOnce(
       src,
       bootApply,
-      "offNativeLocale = localizer?.onNativeLocaleChange?.(nativeActive => {\n      if (disposed) return;\n      if (nativeActive) restoreLabels();\n      try { applyOptions(); } catch {}\n      mount();\n      emit();\n    }) || null;\n    " + bootApply,
+      "function syncNativePanelLanguage() {\n      if (disposed || !globalThis.__agyI18n?.hasNativeI18nControl?.()) return;\n      const nextLang = globalThis.__agyI18n.nativePanelLanguage();\n      const needsPack = nextLang !== options.language || (!['en', 'zh-CN', 'zh-TW'].includes(nextLang) && globalThis.__agyLocalePack?.lang !== nextLang);\n      if (!needsPack) return;\n      acceptSettings({ ...options, language: nextLang }).then(() => {\n        if (disposed) return;\n        try { applyOptions(); } catch {}\n        mount();\n        emit();\n      }).catch(() => {});\n    }\n    offNativeLocale = localizer?.onNativeLocaleChange?.(nativeActive => {\n      if (disposed) return;\n      if (nativeActive) restoreLabels();\n      try { applyOptions(); } catch {}\n      syncNativePanelLanguage();\n      mount();\n      emit();\n    }) || null;\n    offNativeI18n = globalThis.__agyI18n?.hasNativeI18nControl?.() ? (globalThis.__agyLabNativeI18n.subscribe?.(() => { syncNativePanelLanguage(); }) || null) : null;\n    syncNativePanelLanguage();\n    " + bootApply,
       'native-ui.js subscribe native locale changes',
     );
   });
@@ -219,7 +249,7 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
     const desc209 = 'On by default. Turn this off to keep Antigravity in English and use the selected language only in Powertools.';
     const desc = src.includes(desc205) ? desc205 : desc209;
     const target = `            {\n              id:'language',\n              search:[t('语言'),text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'Language','language','locale','i18n','语言','中文','英文'],\n              render:()=>[h(UP,{key:'language',label:t('语言'),description:text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'data-testid':'agy-setting-row-language',rightElement:h(Select,{value:options.language,onChange:language=>{void env.change({language});},label:'语言',testId:'agy-language-select',items:Object.entries(globalThis.__agyLanguages || {'zh-CN':'简体中文','zh-TW':'繁體中文',en:'English'})})})]\n            },\n            {\n              id:'localizeHostUi',\n              search:[text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'),'Localize Antigravity native UI','localizeHostUi','host','native','language','i18n','english','翻译','翻譯','汉化','漢化','原生界面','原生介面','英文','界面语言'],\n              render:()=>[toggle('localizeHostUi',text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'))]\n            },`;
-    const replacement = `            {\n              id:'language',\n              search:[t('语言'),text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'Language','language','locale','i18n','语言','中文','英文'],\n              render:()=>[h(UP,{key:'language',label:t('语言'),description:(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.())?text('切换 Powertools 自身界面的显示语言。','Switch display language for Powertools UI.'):text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'data-testid':'agy-setting-row-language',rightElement:h(Select,{value:options.language,onChange:language=>{void env.change({language});},label:'语言',testId:'agy-language-select',items:Object.entries(globalThis.__agyLanguages || {'zh-CN':'简体中文','zh-TW':'繁體中文',en:'English'})})})]\n            },\n            ...(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.()?[]:[{\n              id:'localizeHostUi',\n              search:[text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'),'Localize Antigravity native UI','localizeHostUi','host','native','language','i18n','english','翻译','翻譯','汉化','漢化','原生界面','原生介面','英文','界面语言'],\n              render:()=>[toggle('localizeHostUi',text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'))]\n            }]),`;
+    const replacement = `            {\n              id:'language',\n              search:[t('语言'),text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'Language','language','locale','i18n','语言','中文','英文'],\n              render:()=>[h(UP,{key:'language',label:t('语言'),description:globalThis.__agyI18n?.hasNativeI18nControl?.()?text('已与 Antigravity 官方语言包同步；也可在「外观 → 语言」中切换或设为自动跟随系统。','Synced with Antigravity built-in language pack; you can also switch or set Auto in Appearance → Language.'):(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.())?text('切换 Powertools 自身界面的显示语言。','Switch display language for Powertools UI.'):text('切换插件面板与客户端常用原生菜单的显示语言。','Switch display language for Powertools and common native UI menus.'),'data-testid':'agy-setting-row-language',rightElement:h(Select,{value:options.language,onChange:language=>{if(globalThis.__agyI18n?.hasNativeI18nControl?.()){void globalThis.__agyLabNativeI18n.setLocale(language);return;}void env.change({language});},label:'语言',testId:'agy-language-select',items:Object.entries(globalThis.__agyLanguages || {'zh-CN':'简体中文','zh-TW':'繁體中文',en:'English'})})})]\n            },\n            ...(globalThis.__agyLabManaged&&globalThis.__agyI18n?.isNativeLocalized?.()?[]:[{\n              id:'localizeHostUi',\n              search:[text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'),'Localize Antigravity native UI','localizeHostUi','host','native','language','i18n','english','翻译','翻譯','汉化','漢化','原生界面','原生介面','英文','界面语言'],\n              render:()=>[toggle('localizeHostUi',text('翻译 Antigravity 原生界面','Localize Antigravity native UI'),text('默认开启。关闭后保持 Antigravity 原生界面为英文，仅将所选语言应用于 Powertools 自身界面。','${desc}'))]\n            }]),`;
     return replaceOnce(src, target, replacement, 'native-panels.js language & localizeHostUi native yield');
   });
 }

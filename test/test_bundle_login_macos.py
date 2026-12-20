@@ -79,7 +79,7 @@ class MacLayoutTest(unittest.TestCase):
 
     def test_static_service_and_unified_account_names_point_to_lab_names(self):
         names = {"plugin": b"agy-lab-001.plugins", "byok": b"agy-lab-001.byok"}
-        for version, unified_count in (("2.38.0", 0), ("2.39.0", 1), ("2.41.1", 1), ("2.41.2", 1)):
+        for version, unified_count in (("2.38.0", 0), ("2.39.0", 1), ("2.41.1", 1), ("2.41.2", 1), ("2.42.0", 1)):
             layout = MACOS_LAYOUTS[version]
             with self.subTest(version=version), tempfile.TemporaryFile() as stream:
                 self.assertEqual({pointer.literal for pointer in layout.pointers}, set(names))

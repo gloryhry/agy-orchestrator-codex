@@ -86,8 +86,11 @@ function baseMimeType(mimeType) {
   return base === 'image/jpg' ? 'image/jpeg' : base;
 }
 
-function isTextInlineMime(mime) {
-  return mime.startsWith('text/') || TEXT_INLINE_MIMES.has(mime);
+function classifyInlineAttachment(mimeType) {
+  const mime = baseMimeType(mimeType);
+  if (RASTER_IMAGE_MIMES.has(mime)) return { mime, kind: 'image' };
+  if (mime.startsWith('text/') || TEXT_INLINE_MIMES.has(mime)) return { mime, kind: 'text' };
+  return { mime, kind: 'unsupported' };
 }
 
 function textAttachment(data, mimeType) {
@@ -112,11 +115,11 @@ function contentParts(parts) {
     if (typeof part.text === 'string') return { type: 'text', text: part.text };
     const { data, mimeType, displayName } = part.inlineData ?? {};
     if (typeof data !== 'string') throw new Error('The selected provider does not support this message attachment');
-    const mime = baseMimeType(mimeType);
-    if (RASTER_IMAGE_MIMES.has(mime)) {
+    const { kind, mime } = classifyInlineAttachment(mimeType);
+    if (kind === 'image') {
       return { type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } };
     }
-    if (isTextInlineMime(mime)) {
+    if (kind === 'text') {
       const text = textAttachment(data, mimeType);
       const label = displayName ? `${displayName} (${mime})` : mime;
       return { type: 'text', text: `[${label}]\n${text}`, attachment: true };
@@ -229,6 +232,19 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
   const pendingUserParts = [];
   let pendingAssistant;
   let callNumber = 0;
+  const issuedHistoryIds = new Set();
+  let hasAnonymousCall = false;
+
+  // Allocate in history order so appending a later turn cannot change a cached
+  // prefix. Result matching continues to use the original host ID.
+  function historyCallId(hostId) {
+    if (hostId && !String(hostId).startsWith('call_history_')) return hostId;
+    let id = hostId;
+    while (!id || issuedHistoryIds.has(id)) id = `call_history_${++callNumber}`;
+    issuedHistoryIds.add(id);
+    return id;
+  }
+
   if (request.systemInstruction?.parts?.length) {
     messages.push({ role: 'system', content: systemInstructionText(request.systemInstruction.parts) });
   }
@@ -268,6 +284,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
     }
     if (incomplete) messages.push(unpairedToolHistory(unmatchedCalls, unmatchedResults));
     pendingAssistant = undefined;
+    hasAnonymousCall = false;
     pendingCalls.length = 0;
     pendingResults.length = 0;
   }
@@ -305,21 +322,21 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
         !contents[index + 1]?.parts?.some(part => part.functionResponse)) finishToolBatch();
     if (item.role === 'model') {
       // The provider requires every tool result before a user message with its attachments.
-      if (parts.length) finishToolBatch();
+      // A parallel batch can span consecutive call-only model messages. Never
+      // merge across text, tool results, user input or an instruction update.
+      const extendsBatch = pendingAssistant && !pendingResults.length && !pendingUserParts.length &&
+        !hasAnonymousCall && parts.every(part => part.functionCall?.id);
+      if (parts.length && !extendsBatch) finishToolBatch();
       flushUserParts();
       if (!parts.length) continue;
       const text = [];
       const thought = [];
-      let knownIds;
       for (const part of parts) {
         if (part.functionCall) {
           const { name, args, id } = part.functionCall;
           if (!name) throw new Error('A tool call in the conversation has no name');
-          let callId = id;
-          if (!callId) {
-            knownIds ??= new Set(parts.map(item => item.functionCall?.id).filter(Boolean));
-            do { callId = `call_history_${++callNumber}`; } while (knownIds.has(callId));
-          }
+          if (!id) hasAnonymousCall = true;
+          const callId = historyCallId(id);
           const wireCall = { id: callId, type: 'function', function: { name, arguments: canonicalToolJson(args ?? {}) } };
           if (part.thoughtSignature) toolSignatures.set(wireCall, part.thoughtSignature);
           pendingCalls.push({ id: callId, hostId: id, name, wireCall, record: { id, name, args } });
@@ -329,6 +346,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
         if (kind === 'text') thought.push(part.text);
         else if (!kind) text.push(...contentParts([part]));
       }
+      if (extendsBatch) continue;
       const content = compactContent(text);
       if (!content && !pendingCalls.length && !thought.length) continue;
       // Chat gateways expect split thoughts, text and calls in one turn. Responses
@@ -643,6 +661,6 @@ module.exports = {
   normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, isOpencodeUrl, httpError, postStream,
   CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
-  modelThoughtKind, plainSystemInstructionText, systemInstructionText, isPlainObject, parseDataImageUrl,
+  modelThoughtKind, plainSystemInstructionText, systemInstructionText, isPlainObject, parseDataImageUrl, classifyInlineAttachment,
   latestToolBatchUnpaired, toolCallSignature, toolResultRecord, isUnpairedToolHistory,
 };

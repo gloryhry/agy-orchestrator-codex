@@ -360,3 +360,208 @@ test('Powertools worked labels and tooltips yield to native locale and restore o
   assert.equal(label.textContent, '作業時間 2秒');
   assert.equal(trigger.getAttribute('data-tooltip-id'), 'host-tip');
 });
+
+test('Powertools native-i18n maps built-in locales and bridges 2.41.x vs 2.42.0+ controllers', async t => {
+  const bundled = await bundlePowertoolsForTests(t);
+  if (!bundled) return t.skip('No local Powertools source found');
+  const i18nSource = fs.readFileSync(path.join(bundled.outputDir, 'lib', 'native-i18n.js'), 'utf8');
+  const supported = {
+    'zh-CN': '简体中文', 'zh-TW': '繁體中文', en: 'English', fr: 'Français',
+    ja: '日本語', ko: '한국어', de: 'Deutsch', es: 'Español', ru: 'Русский',
+    vi: 'Tiếng Việt', 'pt-BR': 'Português (Brasil)', tr: 'Türkçe', th: 'ไทย',
+  };
+
+  // 1. 2.41.x mode: controller present without setLocale -> host DOM always yields (even on en), no control bridge.
+  {
+    const sb = makeSandbox({ lang: 'en', apiLanguage: 'en', labManaged: true });
+    sb.win.__agyLanguages = supported;
+    sb.win.__agyLabNativeI18n = { locale: 'en' };
+    vm.runInContext(i18nSource, sb.context);
+    assert.equal(sb.win.__agyI18n.isNativeI18nManaged(), true);
+    assert.equal(sb.win.__agyI18n.hasNativeI18nControl(), false);
+    assert.equal(sb.win.__agyI18n.isNativeLocalized(), true);
+    assert.equal(sb.win.__agyLocalization.language, 'en');
+    assert.equal(sb.textNode.nodeValue, 'Settings');
+    assert.equal(sb.bodyObserver(), null);
+
+    const map = sb.win.__agyI18n.mapNativeLanguage;
+    assert.equal(map('zh'), 'zh-CN');
+    assert.equal(map('zh-CN'), 'zh-CN');
+    assert.equal(map('zh-SG'), 'zh-CN');
+    assert.equal(map('zh-Hans-CN'), 'zh-CN');
+    assert.equal(map('zh-TW'), 'zh-TW');
+    assert.equal(map('zh-HK'), 'zh-TW');
+    assert.equal(map('zh-Hant-MO'), 'zh-TW');
+    assert.equal(map('es-419'), 'es');
+    assert.equal(map('pt-BR'), 'pt-BR');
+    assert.equal(map('pt-PT'), 'en');
+    assert.equal(map('ja-JP'), 'ja');
+    assert.equal(map('en-XA'), 'en');
+    assert.equal(map('pl'), 'en');
+    assert.equal(map(''), 'en');
+  }
+
+  // 2. 2.42.0+ mode: controller exposes setLocale/subscribe/getLocaleSnapshot.
+  {
+    const sb = makeSandbox({ lang: 'en', apiLanguage: 'en', labManaged: true });
+    sb.win.__agyLanguages = supported;
+    sb.win.__agyLabNativeI18n = {
+      getLocaleSnapshot: () => ({ locale: 'zh-TW' }),
+      setLocale: async () => true,
+      subscribe: () => () => {},
+    };
+    vm.runInContext(i18nSource, sb.context);
+    assert.equal(sb.win.__agyI18n.isNativeI18nManaged(), true);
+    assert.equal(sb.win.__agyI18n.hasNativeI18nControl(), true);
+    assert.equal(sb.win.__agyI18n.isNativeLocalized(), true);
+    assert.equal(sb.win.__agyI18n.nativePanelLanguage(), 'zh-TW');
+    assert.equal(sb.textNode.nodeValue, 'Settings');
+    assert.equal(sb.bodyObserver(), null);
+  }
+});
+
+test('Powertools native-panels and native-ui bridge language selection to official controller', async t => {
+  const bundled = await bundlePowertoolsForTests(t);
+  if (!bundled) return t.skip('No local Powertools source found');
+  const panelsSource = fs.readFileSync(path.join(bundled.outputDir, 'lib', 'native-panels.js'), 'utf8');
+  const langStart = panelsSource.indexOf("{\n              id:'language',");
+  const langEnd = panelsSource.indexOf("\n            {\n              id:'fontSize'", langStart);
+  const sectionEnd = langEnd > langStart ? langEnd : panelsSource.indexOf(']),', langStart) + 3;
+  assert.ok(langStart >= 0 && sectionEnd > langStart, 'language rows slice should exist in native-panels.js');
+  const rowSource = panelsSource.slice(langStart, sectionEnd).replace(/\],\s*$/, '').replace(/,\s*$/, '');
+
+  function evalRows({ managed, nativeLocalized, control, setLocale, envChange }) {
+    const ctx = vm.createContext({
+      globalThis: {
+        __agyLabManaged: managed,
+        __agyLanguages: { 'zh-CN': '简体中文', 'zh-TW': '繁體中文', en: 'English' },
+        __agyI18n: {
+          hasNativeI18nControl: () => control,
+          isNativeLocalized: () => nativeLocalized,
+        },
+        __agyLabNativeI18n: control ? { setLocale } : undefined,
+      },
+      t: s => s,
+      text: (zh, en) => en,
+      h: (type, props) => ({ type, props }),
+      UP: 'UP',
+      Select: 'Select',
+      toggle: (id, label) => ({ id, label }),
+      options: { language: 'zh-CN' },
+      env: { change: envChange },
+    });
+    return vm.runInContext(`[${rowSource}]`, ctx);
+  }
+
+  // 2.42.0+ controlled bridge: calls setLocale without env.change, hides localizeHostUi.
+  {
+    const setCalls = [];
+    const envCalls = [];
+    const rows = evalRows({
+      managed: true, nativeLocalized: true, control: true,
+      setLocale: lang => setCalls.push(lang),
+      envChange: patch => envCalls.push(patch),
+    });
+    assert.deepEqual(Array.from(rows, r => r.id), ['language']);
+    const rendered = rows[0].render()[0];
+    assert.match(rendered.props.description, /Appearance → Language/);
+    rendered.props.rightElement.props.onChange('ja');
+    assert.deepEqual(setCalls, ['ja']);
+    assert.deepEqual(envCalls, []);
+  }
+
+  // 2.41.x managed without setLocale: hides localizeHostUi, keeps panel-only env.change.
+  {
+    const envCalls = [];
+    const rows = evalRows({
+      managed: true, nativeLocalized: true, control: false,
+      setLocale: () => {},
+      envChange: patch => envCalls.push(patch),
+    });
+    assert.deepEqual(Array.from(rows, r => r.id), ['language']);
+    const rendered = rows[0].render()[0];
+    assert.equal(rendered.props.description, 'Switch display language for Powertools UI.');
+    rendered.props.rightElement.props.onChange('zh-TW');
+    assert.deepEqual(Array.from(envCalls, item => ({ ...item })), [{ language: 'zh-TW' }]);
+  }
+
+  // Verify native-ui.js acceptSettings + subscribe + polling alignment without feedback loop.
+  const uiSource = fs.readFileSync(path.join(bundled.outputDir, 'lib', 'native-ui.js'), 'utf8');
+  assert.match(uiSource, /if \(globalThis\.__agyI18n\?\.hasNativeI18nControl\?\.\(\)\) merged\.language = globalThis\.__agyI18n\.nativePanelLanguage\(\);/);
+  assert.match(uiSource, /const bridgedLang = globalThis\.__agyI18n\?\.hasNativeI18nControl\?\.\(\) \? globalThis\.__agyI18n\.nativePanelLanguage\(\) : null;/);
+  const bootStart = uiSource.indexOf('function syncNativePanelLanguage()');
+  const bootEnd = uiSource.indexOf('\n    try { applyOptions', bootStart);
+  assert.ok(bootStart >= 0 && bootEnd > bootStart, 'syncNativePanelLanguage block should exist');
+  const bootSnippet = uiSource.slice(bootStart, bootEnd);
+  const acceptStart = uiSource.indexOf('async function acceptSettings(');
+  const acceptEnd = uiSource.indexOf('const safetyChanged =', acceptStart);
+  assert.ok(acceptStart >= 0 && acceptEnd > acceptStart, 'acceptSettings header should exist');
+  const acceptHead = uiSource.slice(acceptStart, acceptEnd);
+
+  let currentLocale = 'zh-CN';
+  const listeners = new Set();
+  const packCalls = [];
+  const setLocaleCalls = [];
+  let mounted = 0;
+  let emitted = 0;
+  let unsubscribed = false;
+  const uiCtx = vm.createContext({
+    disposed: false,
+    settingsRevision: 0,
+    hostCustomCssActiveSeq: 0,
+    hostCustomCssThemeSeq: 0,
+    defaults: { language: 'zh-CN' },
+    options: { language: 'en' },
+    localizer: { onNativeLocaleChange: () => () => {} },
+    offNativeLocale: null,
+    offNativeI18n: null,
+    globalThis: {
+      __agyLocalePack: null,
+      __agyLabNativeI18n: {
+        setLocale: lang => { setLocaleCalls.push(lang); },
+        subscribe: fn => { listeners.add(fn); return () => { unsubscribed = true; listeners.delete(fn); }; },
+      },
+      __agyI18n: {
+        hasNativeI18nControl: () => true,
+        nativePanelLanguage: () => (currentLocale === 'pl' ? 'en' : currentLocale),
+      },
+    },
+    request: async (kind, payload) => {
+      assert.equal(kind, 'i18n.pack');
+      packCalls.push(payload.language);
+      return { pack: { lang: payload.language }, custom: [] };
+    },
+    restoreLabels() {},
+    applyOptions() {},
+    mount() { mounted += 1; },
+    emit() { emitted += 1; },
+  });
+  vm.runInContext(
+    acceptHead + '\noptions = { ...defaults, ...next }; if (bridgedLang) options.language = bridgedLang; }\n' + bootSnippet,
+    uiCtx,
+  );
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+  assert.equal(uiCtx.options.language, 'zh-CN');
+  assert.deepEqual(packCalls, ['zh-CN']);
+  assert.deepEqual(setLocaleCalls, []);
+
+  currentLocale = 'fr';
+  for (const fn of listeners) fn();
+  await flush();
+  assert.equal(uiCtx.options.language, 'fr');
+  assert.equal(uiCtx.globalThis.__agyLocalePack.lang, 'fr');
+  assert.deepEqual(packCalls, ['zh-CN', 'fr']);
+  assert.deepEqual(setLocaleCalls, []);
+
+  // Unsupported official locale falls back to 'en' locally without calling setLocale.
+  currentLocale = 'pl';
+  for (const fn of listeners) fn();
+  await flush();
+  assert.equal(uiCtx.options.language, 'en');
+  assert.deepEqual(packCalls, ['zh-CN', 'fr', 'en']);
+  assert.deepEqual(setLocaleCalls, []);
+  assert.ok(mounted >= 2 && emitted >= 2);
+  uiCtx.offNativeI18n();
+  assert.equal(unsubscribed, true);
+});

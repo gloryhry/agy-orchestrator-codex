@@ -122,3 +122,25 @@ class RendererPatchTest(unittest.TestCase):
             self.assertIn(detail, message)
         self.assertNotIn("\n", message)
         self.assertEqual(self.server.read_bytes(), before)
+
+    def test_patch_native_i18n_enables_modern_and_legacy_controllers(self):
+        modern = (
+            'aa=()=>ca.then(Bb=>Bb.storageService),'
+            'fa=x7e({enabled:b7e(U,aa),storageService:aa(),appConfigLocale:window.__APP_CONFIG__?.locale||void 0}),'
+            'ka=b.getAppVariant(v)'
+        )
+        patched_modern = renderer_patch.patch_native_i18n(modern)
+        self.assertIn(
+            'fa=(globalThis.__agyLabNativeI18n=x7e({enabled:!0,storageService:aa(),appConfigLocale:window.__APP_CONFIG__?.locale||void 0}))',
+            patched_modern,
+        )
+
+        legacy = (
+            'X=dRe({enabled:MQe(T,()=>Y.then(vb=>vb.storageService)),appConfigLocale:window.__APP_CONFIG__?.locale||void 0}),'
+            'W=d(await c(U))'
+        )
+        patched_legacy = renderer_patch.patch_native_i18n(legacy)
+        self.assertIn(
+            'X=(globalThis.__agyLabNativeI18n=dRe({enabled:!0,appConfigLocale:window.__APP_CONFIG__?.locale||void 0}))',
+            patched_legacy,
+        )

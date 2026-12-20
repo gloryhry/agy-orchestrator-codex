@@ -222,8 +222,8 @@ test('Windows x64 2.40.0 source is ready only after the desktop helper is copied
   assert.notEqual(fingerprint(x64), first);
 });
 
-test('Windows 2.41.1/2.41.2 also waits for the matching x64 RTC executable and tracks its replacement', async t => {
-  for (const version of ['2.41.1', '2.41.2']) {
+test('Windows 2.41.1/2.41.2/2.42.0 also waits for the matching x64 RTC executable and tracks its replacement', async t => {
+  for (const version of ['2.41.1', '2.41.2', '2.42.0']) {
     const root = makeTempDir(t);
     const source = path.join(root, 'x64');
     const arm = path.join(root, 'arm64');

@@ -1401,6 +1401,21 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-helium', 'xhigh'), { thinkingConfig: { thinkingLevel: 'XHIGH' } });
   assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-4-helium', 'medium'), { thinkingConfig: { thinkingLevel: 'MEDIUM' } });
 
+  // Tencent Hunyuan Hy4 / Hy4-Flash pricing: TokenHub list rates in standard mode, 50% promo through 2026-12-31 23:59:59 Beijing Time.
+  const shanghaiPromoEnd = Date.parse('2026-12-31T15:59:59Z');
+  const shanghaiAfterPromo = Date.parse('2026-12-31T16:00:00Z');
+  const unitRate = (model, timestampMs, pricingMode, tokens) => estimateCost({ model, timestampMs, ...tokens }, rates, { pricingMode });
+  const totalRate = (model, timestampMs, pricingMode) => Number((
+    unitRate(model, timestampMs, pricingMode, { inputTokens: 1e6 })
+    + unitRate(model, timestampMs, pricingMode, { cacheReadTokens: 1e6 })
+    + unitRate(model, timestampMs, pricingMode, { outputTokens: 1e6 })
+  ).toFixed(6));
+  assert.equal(totalRate('hy4-flash', shanghaiPromoEnd, 'standard'), 0.354);
+  assert.equal(totalRate('hy4-flash', shanghaiPromoEnd, 'promo'), 0.177);
+  assert.equal(totalRate('hy4-flash', shanghaiAfterPromo, 'promo'), 0.354);
+  assert.equal(totalRate('tencent/hy4-preview', shanghaiPromoEnd, 'standard'), 3.377);
+  assert.equal(totalRate('tencent/hy4-preview', shanghaiPromoEnd, 'promo'), 1.6885);
+
   // Manual overrides: persist across reloads & pricing.refresh(), isolate by provider+speed, support custom unpriced models.
   const prevRatesRef = pricingStore.get().rates;
   pricingStore.setOverride({ model: 'gemini-4-neon', input: 3.5, output: 18, cache: 0.2 });

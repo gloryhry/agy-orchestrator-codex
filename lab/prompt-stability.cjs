@@ -148,6 +148,8 @@ class PromptStability {
   } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
+    // Let the wire adapter reject this batch without caching it for subsequent turns.
+    if (offered.some(tool => !tool?.name)) return { request };
     const calling = request.toolConfig?.functionCallingConfig;
     const mode = calling?.mode;
     const requested = new Set(calling?.allowedFunctionNames);

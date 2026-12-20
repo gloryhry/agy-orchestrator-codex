@@ -64,7 +64,7 @@ for (const [wireApi, field, endpoint] of [
       sent.push(JSON.parse(body)[field]);
       return providerReply(wireApi);
     });
-    const route = routeFor({ ...model, wireApi });
+    const route = routeFor({ ...model, wireApi, supportsImages: true });
     const task = 'Review only the staging environment.';
     const older = 'Earlier history: ' + 'older text '.repeat(6500);
     const output = 'Full tool output: ' + 'tool data '.repeat(6500);

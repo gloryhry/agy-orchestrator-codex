@@ -139,3 +139,30 @@ const state={}""").replace("const result=await status", """
         result = subprocess.run(["node", "-"], input=patch_gemini_models(source) + scenario,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_242_preserves_native_scoped_role_catalogue_and_sequence_guard(self):
+        source = SOURCE.replace(
+            "if(!f()){return m}",
+            "if(!(f()&&seq===1)){return m}",
+        ).replace(
+            "function catalog(a,b){return b===void 0?local(a):remote(a,b)}",
+            "function catalog(a,b){return b===void 0?local(a):remote(a,b)}"
+            "function scopedVisible(a,b){return b===void 0?local(a):remote(a,b).visibleModelConfigs}",
+        ).replace(
+            "const m=true,agyReady=pref(\"agyLabRoleSettingsReady\",m),r=read(local),t=flags;",
+            "const m=true,agyReady=pref(\"agyLabRoleSettingsReady\",m),r=scope(a,c),t=read(y=>m?scopedVisible(y, r):empty),u=flags;",
+        ).replace(
+            'const message="Using your Gemini API key";',
+            'let message,manage;true&&(message=chrome.i18n.getMessage("1"), manage=chrome.i18n.getMessage("2"));'
+            'const marker="model-selector-api-key-note";',
+        )
+        scenario = CHECK.replace(
+            "const state={}",
+            'const chrome={i18n:{getMessage:()=>"Using your Gemini API key"}};\n'
+            'const seq=1,empty=[],state={}',
+        )
+        patched = patch_gemini_models(source)
+        self.assertIn("agyLabKeyRequest(agyRoles,t,Dc,I)", patched)
+        result = subprocess.run(["node", "-"], input=patched + scenario,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

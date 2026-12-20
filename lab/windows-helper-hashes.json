@@ -15,5 +15,11 @@
       "agy-desktop-helper.exe": "225daaaeee7eeb320e0395fa020ef3e9ffc69a4ae2504091fadfb57e9910d72e",
       "agy-desktop-rtc.exe": "fd529b64b8af7ddfbcb3540690fdfcee0d599634b2d24705fdc392dd472d85ca"
     }
+  },
+  "2.42.0": {
+    "x64": {
+      "agy-desktop-helper.exe": "012c8d26529e3add2a365bf3f46ee0cd3f66c1989546cef24db5a25e0b002118",
+      "agy-desktop-rtc.exe": "a4b67e180d4923b3a47a46f0c24cd8b13dceb1b73c148f3a89ef903360d1d7d7"
+    }
   }
 }

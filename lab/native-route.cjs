@@ -19,6 +19,7 @@ const { extractConversationId, declaredToolNames } = require('./external-activit
 const { isCompactRequest, isCountableConversationRequest } = require('./compact-config.cjs');
 const { conversationKeyOf } = require('./compact-tracker.cjs');
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
+const { adaptHistoryAttachments } = require('./history-attachments.cjs');
 
 const MAX_HOST_STREAM_RETRIES = 2;
 const HOST_RETRY_WINDOW_MS = 120_000;
@@ -327,6 +328,7 @@ function createNativeRoute({
       signatureContext = await signatures.track({
         connectionId, sessionId: cliReferences ? original.sessionId : sessionId, cliReferences,
       }, original.contents);
+      adaptHistoryAttachments(original.contents, variant.supportsImages === true);
       if (isReview || compactOverride) {
         // Only Auto Review shares a static prompt and tool set across conversations.
         const key = isReview ? `agy-lab-review-${digest(connectionId, connection.model)}`

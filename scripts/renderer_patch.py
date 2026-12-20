@@ -13,7 +13,8 @@ from pathlib import Path
 
 from bundle_gemini_layouts import LAYOUTS as GEMINI_LAYOUTS
 from renderer_gemini import patch_gemini_models
-from renderer_roles import patch_source as patch_orchestrator, replace_one
+from renderer_selection import patch_external_selection
+from renderer_roles import IDENT, patch_source as patch_orchestrator, replace_one
 
 
 def inject_powertools_scope_bridge(source):
@@ -111,7 +112,7 @@ def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_s
         from bundle_gemini_exec import patch_gemini_executor
         patch_gemini_env(binary_path, platform, arch, version)
         patch_gemini_executor(binary_path, platform, arch, version)
-    return patch_renderer(binary_path, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
+    return patch_renderer(binary_path, version=version, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
 
 
 def _deflate(data, mem_level, boundaries=()):
@@ -150,12 +151,37 @@ def compress_renderer(data, capacity):
     raise RuntimeError(f"Patched renderer no longer fits in the language server ({details})")
 
 
-def patch_renderer(binary_path, *, powertools_scope_bridge=False, local_gemini=False):
+def patch_native_i18n(source):
+    # Enable AGY 2.41+ built-in multi-language packs unconditionally (including signed-out
+    # and local Gemini API key sessions) and expose the controller as Powertools' SSOT.
+    modern = (
+        rf'(?<![\w$])({IDENT})=({IDENT})\(\{{enabled:{IDENT}\({IDENT},{IDENT}\),'
+        rf'(storageService:{IDENT}\(\),)appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|void 0\}}\)'
+    )
+    legacy = (
+        rf'(?<![\w$])({IDENT})=({IDENT})\(\{{enabled:{IDENT}\({IDENT},\(\)=>{IDENT}\.then\({IDENT}=>{IDENT}\.storageService\)\),'
+        rf'()appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|void 0\}}\)'
+    )
+    pattern = modern if re.search(modern, source) else legacy
+    return replace_one(
+        source, pattern,
+        lambda m: (
+            f'{m[1]}=(globalThis.__agyLabNativeI18n={m[2]}({{enabled:!0,'
+            f'{m[3]}appConfigLocale:window.__APP_CONFIG__?.locale||void 0}}))'
+        ),
+        "built-in i18n enablement",
+    )
+
+
+def patch_renderer(binary_path, *, version=None, powertools_scope_bridge=False, local_gemini=False):
     """Patch the embedded renderer in place and return the patched source."""
     with Path(binary_path).open("r+b") as stream:
         with mmap.mmap(stream.fileno(), 0) as binary:
             local, central, data_start, size = find_renderer(binary)
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
+            if version in ("2.41.1", "2.41.2", "2.42.0"):
+                source = patch_external_selection(source)
+                source = patch_native_i18n(source)
             patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
             updated = patched.encode("utf-8")
             compressed = compress_renderer(updated, size)

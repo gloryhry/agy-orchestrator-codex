@@ -138,18 +138,71 @@ test('maps common AI providers to authentic light/dark model picker icons', () =
     ['cohere/command-a', PROVIDER_ICONS.cohere],
     ['perplexity/sonar-pro', PROVIDER_ICONS.perplexity],
     ['step-3', PROVIDER_ICONS.stepfun],
+    ['step-r1-v-mini', PROVIDER_ICONS.stepfun],
     ['tencent/hunyuan-turbos', PROVIDER_ICONS.hunyuan],
+    ['hy4-flash', PROVIDER_ICONS.hunyuan],
+    ['hy4', PROVIDER_ICONS.hunyuan],
+    ['hy3', PROVIDER_ICONS.hunyuan],
+    ['hy-2.0-think', PROVIDER_ICONS.hunyuan],
+    ['hy-3d-3.1', PROVIDER_ICONS.hunyuan],
+    ['hy-world2-scene', PROVIDER_ICONS.hunyuan],
+    ['tencent/hy4-flash', PROVIDER_ICONS.hunyuan],
+    ['Tencent-Hunyuan/Hy4-flash', PROVIDER_ICONS.hunyuan],
+    ['hy4-flash:fp8', PROVIDER_ICONS.hunyuan],
+    // Additional official model identifiers, tags/dates, fine-tune prefixes, and variants.
+    ['ft:gpt-4o-mini:org::abc', PROVIDER_ICONS.openai],
+    ['gpt4o', PROVIDER_ICONS.openai],
+    ['o3:high', PROVIDER_ICONS.openai],
+    ['claude4-opus', PROVIDER_ICONS.claude],
+    ['claude-sonnet-4-5@20250929', PROVIDER_ICONS.claude],
+    ['gemini2.5-pro', PROVIDER_ICONS.gemini],
+    ['deepseekv4', PROVIDER_ICONS.deepseek],
+    ['grok4', PROVIDER_ICONS.grok],
+    ['open-mistral-nemo', PROVIDER_ICONS.mistral],
+    ['mistral:latest', PROVIDER_ICONS.mistral],
+    ['codellama-70b-instruct', PROVIDER_ICONS.meta],
+    ['seed-2.0-pro', PROVIDER_ICONS.doubao],
+    ['command-r7b-12-2024', PROVIDER_ICONS.cohere],
+    ['aya-expanse-32b', PROVIDER_ICONS.cohere],
+    ['qwen:14b', PROVIDER_ICONS.qwen],
   ];
   for (const [model, expected] of cases) {
     assert.equal(iconDetailsFor({ model, baseUrl: 'https://openrouter.ai/api/v1' }), expected, model);
   }
+  // Leaf family rules take precedence over vendor namespaces (no cross-vendor prefix misattribution).
+  const precedenceCases = [
+    ['openai/claude-sonnet-4-5', PROVIDER_ICONS.claude],
+    ['google/llama-4-maverick', PROVIDER_ICONS.meta],
+    ['Pro/deepseek-ai/DeepSeek-R1-Distill-Qwen-32B', PROVIDER_ICONS.deepseek],
+    ['accounts/fireworks/models/qwen3-235b', PROVIDER_ICONS.qwen],
+    ['us.meta.llama4-maverick-17b-instruct-v1:0', PROVIDER_ICONS.meta],
+    ['us.deepseek.r1-v1:0', PROVIDER_ICONS.deepseek],
+    ['perplexity/r1-1776', PROVIDER_ICONS.perplexity],
+    ['ZhipuAI/GLM-4.5', PROVIDER_ICONS.zai],
+    ['ZhipuAI/custom-model', PROVIDER_ICONS.zai],
+  ];
+  for (const [model, expected] of precedenceCases) {
+    assert.equal(iconDetailsFor({ model, baseUrl: 'https://openrouter.ai/api/v1' }), expected, model);
+  }
+  // False-positive guards: generic prefixes must not misidentify unknown models.
+  for (const model of [
+    'hybrid-v1', 'hydrogen', 'hyper-7b', 'hy-custom', 'command-line-bot',
+    'step-helper', 'groq-custom', 'autogpt', 'my-local-model',
+  ]) {
+    assert.equal(iconDetailsFor({ model, baseUrl: 'https://api.example.test/v1' }), undefined, model);
+  }
   // Model name takes precedence over gateway host (e.g. DeepSeek via Anthropic wire or Volcengine Ark host).
   assert.equal(iconDetailsFor({ model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/anthropic', wireApi: 'anthropic' }), PROVIDER_ICONS.deepseek);
   assert.equal(iconDetailsFor({ model: 'deepseek-r1', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }), PROVIDER_ICONS.deepseek);
-  // Official host fallback applies when the model ID is opaque.
+  assert.equal(iconDetailsFor({ model: 'hy4-flash', baseUrl: 'https://api.tokenhub.tencentcloudmaas.com/v1' }), PROVIDER_ICONS.hunyuan);
+  // Official single-vendor host fallback applies when the model ID is opaque.
   assert.equal(iconDetailsFor({ model: 'ep-20261218-test', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }), PROVIDER_ICONS.doubao);
   assert.equal(iconDetailsFor({ model: 'custom-alias', baseUrl: 'https://api.anthropic.com/v1' }), PROVIDER_ICONS.claude);
-  assert.equal(iconDetailsFor({ model: 'my-local-model', baseUrl: 'https://api.example.test/v1' }), undefined);
+  assert.equal(iconDetailsFor({ model: 'my-deploy', baseUrl: 'https://myorg.openai.azure.com/openai/deployments/my-deploy' }), PROVIDER_ICONS.openai);
+  assert.equal(iconDetailsFor({ model: 'my-alias', baseUrl: 'https://api.kimi.com/coding/v1' }), PROVIDER_ICONS.kimi);
+  assert.equal(iconDetailsFor({ model: 'my-alias', baseUrl: 'https://dashscope-us.aliyuncs.com/compatible-mode/v1' }), PROVIDER_ICONS.qwen);
+  // Multi-vendor hubs must never guess a vendor from host alone.
+  assert.equal(iconDetailsFor({ model: 'my-alias', baseUrl: 'https://api.tokenhub.tencentcloudmaas.com/v1' }), undefined);
 });
 
 test('advertises images only for opted-in external models and leaves Google models unchanged', () => {

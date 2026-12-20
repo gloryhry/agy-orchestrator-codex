@@ -79,6 +79,21 @@ class GeminiExecutorTest(unittest.TestCase):
             with self.subTest(key=key):
                 arch = key[1]
                 if isinstance(pad, FarAdapter):
+                    if arch == "x64":
+                        self.assertEqual(key[0], "win32")
+                        self.assertIsNone(pad.veneer)
+                        edits = _x64_edits(pad.section, lookup, execution, bytes(size))
+                        load, resume, barrier, switch, cleanup = 0x36, 0x12, 0x17, 0x36, 0x44
+                        code = edits[0][1]
+                        self.assertEqual(edits[1][0], lookup + load)
+                        self.assertEqual(branch_target(*edits[1], arch), pad.section)
+                        self.assertEqual(branch_target(pad.section + resume, code[resume:], arch),
+                                         lookup + load + len(edits[1][1]))
+                        self.assertEqual(branch_target(*edits[-2], arch), pad.section + barrier)
+                        self.assertEqual(branch_target(*edits[-1], arch), pad.section + switch)
+                        self.assertEqual(branch_target(pad.section + 0x114, code[0x114:], arch), execution + cleanup)
+                        self.assertEqual(edits[-1][0] + len(edits[-1][1]), execution + cleanup)
+                        continue
                     self.assertEqual((key[0], arch), ("win32", "arm64"))
                     code, veneer, edits = _arm_far_edits(pad, lookup, execution, bytes(size))
                     load, resume, barrier, switch, cleanup = 0x2C, 0x18, 0x1C, 0x38, 0x50
@@ -153,6 +168,40 @@ class GeminiExecutorTest(unittest.TestCase):
                 self.assertEqual(struct.unpack("<II", stream.read(8)), (0, 0))
             strip_pe_signature(binary)
             self.assertEqual(binary.read_bytes(), patched)
+
+    def test_x64_far_adapter_appends_labexec_and_rejects_veneer(self):
+        payload = make_pe(certificate=True)
+        struct.pack_into("<I", payload, 0x98 + 4, 0x200)     # SizeOfCode
+        struct.pack_into("<I", payload, 0x98 + 32, 0x1000)   # SectionAlignment
+        struct.pack_into("<I", payload, 0x98 + 36, 0x200)    # FileAlignment
+        struct.pack_into("<I", payload, 0x98 + 56, 0x4000)   # SizeOfImage
+        lookup_bytes = bytes(payload[0x200:0x240])
+        execution_bytes = bytes(payload[0x280:0x300])
+        lookup_layout = (0x1000, len(lookup_bytes), hashlib.sha256(lookup_bytes).hexdigest())
+        execution_layout = (0x1080, len(execution_bytes), hashlib.sha256(execution_bytes).hexdigest())
+        key = ("win32", "x64", "fixture")
+        dist = Path(__file__).resolve().parents[1] / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dist) as tmp:
+            binary = Path(tmp) / "language_server.exe"
+            binary.write_bytes(payload)
+            with patch.dict(LAYOUTS, {key: (FarAdapter(0x1100, 0x4000), lookup_layout, execution_layout)}):
+                with self.assertRaisesRegex(ValueError, "must not specify a veneer"):
+                    patch_gemini_executor(binary, *key)
+            self.assertEqual(binary.read_bytes(), bytes(payload))
+            with patch.dict(LAYOUTS, {key: (FarAdapter(None, 0x4000), lookup_layout, execution_layout)}):
+                patch_gemini_executor(binary, *key)
+            with binary.open("rb") as stream:
+                image = PE64Image(stream)
+                self.assertEqual(image.sections[-1][0], ".labexec")
+                self.assertEqual(image.sections[-1][1], 0x4000)
+                self.assertEqual(image.sections[-1][2], len(X64))
+                self.assertEqual(branch_target(0x1000 + 0x36, image.read_rva(0x1000 + 0x36, 5), "x64"), 0x4000)
+                self.assertEqual(branch_target(0x1080 + 0x37, image.read_rva(0x1080 + 0x37, 5), "x64"), 0x4000 + 0x17)
+                self.assertEqual(branch_target(0x1080 + 0x3C, image.read_rva(0x1080 + 0x3C, 5), "x64"), 0x4000 + 0x36)
+                code = image.read_rva(0x4000, len(X64))
+                self.assertEqual(branch_target(0x4000 + 0x12, code[0x12:0x17], "x64"), 0x1000 + 0x36 + 7)
+                self.assertEqual(branch_target(0x4000 + 0x114, code[0x114:], "x64"), 0x1080 + 0x44)
 
     def test_far_adapter_rejects_invalid_layout_before_writing(self):
         def valid_payload(pad_va=0x5000, pdata_entries=None, cert_override=None, header_used=False, occupier=None):

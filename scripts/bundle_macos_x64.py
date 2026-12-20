@@ -206,6 +206,35 @@ MACOS_X64_LAYOUTS = {
             X64Pointer(0x921E040, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.42.0": X64Layout(
+        cave_rva=0x997AC00, account_rva=0x997AC00, fallback_rva=0x997AC0C,
+        plugin_rva=0x997AC15, byok_rva=0x997AC29, unified_rva=0x997AC3A,
+        original_account_rva=0x48F221B, original_fallback_rva=0x48911FB,
+        original_plugin_rva=0x49A111F, original_byok_rva=0x4967AAA, original_unified_rva=0x49A0305,
+        loads=(
+            X64LeaPatch(0x2296571, "488d05a3bc6502", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x229659B, "488d0579bc6502", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x22965DF, "488d0d35bc6502", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x229677B, "488d15839b7002", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0xE66F86, "488d158eb2a803", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0xE67486, "488d158eada803", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0xE68B51, "488d15c396a803", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x113D5D1, "488d15434c7b03", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x21F43A1, "488d1553ce6902", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x224758B, "488d15699c6402", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x22515A7, "488d154dfc6302", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0xE66BD9, "488d1d3fa5b303", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x21F4398, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2247582, "48c744244007000000", 5, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x225159E, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0x998BB00, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x998BB10, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 MACOS_X64_CAP_PATCHES = {
@@ -216,6 +245,7 @@ MACOS_X64_CAP_PATCHES = {
     "2.40.0": X64ContextCapPatch(sequence_rva=0x17AB6FE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x17AB70D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.41.1": X64ContextCapPatch(sequence_rva=0x1819C3E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x1819C4D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.41.2": X64ContextCapPatch(sequence_rva=0x1819C3E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x1819C4D, original_hex=WINDOWS_CAP_ORIGINAL),
+    "2.42.0": X64ContextCapPatch(sequence_rva=0x18653FE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x186540D, original_hex=WINDOWS_CAP_ORIGINAL),
 }
 
 

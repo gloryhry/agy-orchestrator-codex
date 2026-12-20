@@ -13,15 +13,23 @@ def patch_role_catalogue(source):
         rf'var {IDENT}=\(a,b\)=>\{{var c=({IDENT})\(a,b\);return {IDENT}\(\(0,{IDENT}\.useCallback\)'
         rf'\(d=>{IDENT}\(d,a,b,c(?:,!0)?\),\[a,b,c\]\)\)\}}', source)
     catalog = re.search(
-        rf'function ({IDENT})\(a,b\)\{{return b===void 0\?{IDENT}\(a\):{IDENT}\(a,b\)\}}\s*'
+        rf'function ({IDENT})\(a,b\)\{{return b===void 0\?{IDENT}\(a\):{IDENT}\(a,b\)\}}'
+        rf'(?:function {IDENT}\(a,b\)\{{return b===void 0\?{IDENT}\(a\):{IDENT}\(a,b\)\.visibleModelConfigs\}})?\s*'
         rf'function {IDENT}\(\{{visibleModelConfigs:a,customModels:b(?:,modelSorts:c)?\}},{IDENT}\)', source)
     if not scope or not catalog:
         raise RuntimeError("Unsupported runtime: missing Gemini model scope selector")
+    # 2.42 already selects the role catalogue with the conversation scope.
+    scoped = re.search(
+        rf'agyReady={IDENT}\("agyLabRoleSettingsReady",m\),r={scope[1]}\(a,c\),({IDENT})={IDENT}\({IDENT}=>m\?{IDENT}\({IDENT},\s*r\):{IDENT}\),',
+        source,
+    )
+    if scoped:
+        return source, scoped[1]
     return replace_one(
         source, rf'(agyReady={IDENT}\("agyLabRoleSettingsReady",m\),)r=({IDENT})\(({IDENT})\),',
         rf'\1agyScope={scope[1]}(a,c),r=\2(state=>agyScope===void 0?\3(state):'
         rf'{catalog[1]}(state,agyScope).visibleModelConfigs),', "Gemini role catalogue",
-    )
+    ), "r"
 
 
 def patch_gemini_models(source):
@@ -43,15 +51,16 @@ def patch_gemini_models(source):
         rf'\g<0>,agyLabLocalCatalogue:()=>\g<call>(client=>client.getAvailableModels({models[1]}({models[2]},{{forceRefresh:!1}})))',
         "Gemini local catalogue client",
     )
+    # 2.42 checks the fetch sequence numbers alongside the disposal guard.
     hook = (rf'(?:var|let) \{{userStatus:(?P<status>{IDENT})\}}={IDENT}\(await {IDENT}\('
-            rf'(?:{IDENT}\?a\.getUserStatus\(\{{forceRefresh:!0\}}\):)?a\.getUserStatus\(\)\)\);(?=if\(!f\(\)\))')
+            rf'(?:{IDENT}\?a\.getUserStatus\(\{{forceRefresh:!0\}}\):)?a\.getUserStatus\(\)\)\);(?=if\(!(?:\()?f\(\))')
     source = replace_one(source, hook,
                          lambda m: m[0] + f'if({m["status"]}?.isUsingLocalGeminiApiKey)'
                          f'{m["status"]}=await agyLabGeminiStatus({m["status"]},{create},{proto},a);',
                          "Gemini local catalogue")
     source = replace_one(source, r'modelUrl:a\.modelUrl,modelId:a\.modelId\|\|void 0',
                          r'\g<0>,agyLabByok:a.agyLabByok,agyLabKeyNative:a.agyLabKeyNative', "Gemini local model option")
-    source = patch_role_catalogue(source)
+    source, role_catalog = patch_role_catalogue(source)
     source = replace_one(
         source, rf'(for\(let f of b==="orchestrator"\?c\.orchestrators:c\.executors\)'
         rf'if\(b=a\.filter\(g=>g\.modelId!==void 0&&g\.modelId\.replace\({IDENT},""\)===f\),'
@@ -61,8 +70,8 @@ def patch_gemini_models(source):
     # Resolve after validating persistent picks but before either live or cached sends.
     source = replace_one(
         source, rf'const agyRoles=\(0,({IDENT})\.useMemo\)([^;]+);return b===null\?null:agyRoles\}}',
-        r'const agyRoles=(0,\1.useMemo)\2;return (0,\1.useMemo)(()=>'
-        rf'b===null?null:agyLabKeyRequest(agyRoles,r,{create},{proto}),[b,agyRoles,r])}}', "Gemini role request",
+        rf'const agyRoles=(0,\1.useMemo)\2;return (0,\1.useMemo)(()=>'
+        rf'b===null?null:agyLabKeyRequest(agyRoles,{role_catalog},{create},{proto}),[b,agyRoles,{role_catalog}])}}', "Gemini role request",
     )
     source = replace_one(source, r'([,;])l=([\w$]+)\(a,b,c\),(?=m=g\?\.modelAlias)',
                          r'\1agyPair=\2(a,b,c),l=g?.modelId==="gemini-pro-orchestrator-lab"&&!agyPair?null:agyPair,',
@@ -90,7 +99,7 @@ def patch_gemini_models(source):
     source = replace_one(
         source,
         rf'(?:"Using your Gemini API key"|chrome\.i18n\.getMessage\("\d+"\)'
-        rf'(?=,{IDENT}=chrome\.i18n\.getMessage\("\d+"\)\);.{{0,160}}?"model-selector-api-key-note"))'
+        rf'(?=,\s*{IDENT}=chrome\.i18n\.getMessage\("\d+"\)\);.{{0,160}}?"model-selector-api-key-note"))'
         rf'(?=.{{0,1600}}?selectedModel:(?P<selected>{IDENT}),setSelectedModel:)',
         lambda m: f'agyLabKeyBilling({m["selected"]},{m[0]})', "Gemini billing note", flags=re.S,
     )
