@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { effortsFor, usesResponses, wireApiChoosable } = require('../lab/reasoning.cjs');
+const { effortsFor, usesResponses, usesAnthropic, usesGemini, wireApiChoosable, needsGeminiThoughtSignature } = require('../lab/reasoning.cjs');
 
 const efforts = model => effortsFor({ model });
 
@@ -19,6 +19,9 @@ test('recognises the reasoning levels of each vendor by model name', () => {
   assert.deepEqual(efforts('MiniMax/MiniMax-M3.1-Flash'), ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(efforts('grok-4.7'), ['low', 'medium', 'high', 'xhigh']);
   assert.deepEqual(efforts('gemini-4-argon'), ['low', 'medium', 'high']);
+  assert.deepEqual(efforts('gemini-helium'), ['minimal', 'low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(efforts('google/gemini-helium-001'), ['minimal', 'low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(efforts('gemini-4-helium'), ['minimal', 'low', 'medium', 'high', 'xhigh']);
   for (const model of ['gpt-6.3', 'gpt-6.3-astra', 'openai/GPT-6.3-Astra-2026-12-01', 'gpt-6.3-sol', 'gpt-6.3-codex']) {
     assert.deepEqual(efforts(model), ['low', 'medium', 'high', 'xhigh', 'max'], model);
   }
@@ -46,4 +49,25 @@ test('uses Responses for official OpenAI models and for providers the user switc
   assert.equal(wireApiChoosable(glm), true);
   assert.equal(wireApiChoosable({ model: 'gpt-5.4', baseUrl: 'https://api.openai.com/v1' }), false);
   assert.equal(wireApiChoosable({ model: 'gpt-5.4', baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }), false);
+  assert.equal(usesAnthropic({ ...glm, wireApi: 'anthropic' }), true);
+  assert.equal(usesAnthropic({ ...glm, wireApi: 'anthropic', baseUrl: 'https://api.openai.com/v1' }), false);
+  assert.equal(usesGemini({ ...glm, wireApi: 'gemini' }), true);
+  assert.equal(usesGemini({ ...glm, wireApi: 'gemini', authType: 'siwc' }), false);
+  assert.deepEqual(effortsFor({ model: 'claude-sonnet-4-5', wireApi: 'anthropic' }), ['low', 'medium', 'high']);
+  assert.deepEqual(effortsFor({ model: 'claude-opus-4-5', wireApi: 'anthropic' }), ['low', 'medium', 'high']);
+  assert.deepEqual(effortsFor({ model: 'claude-sonnet-4-6', wireApi: 'anthropic' }), ['low', 'medium', 'high', 'max']);
+  assert.deepEqual(effortsFor({ model: 'claude-opus-4-7', wireApi: 'anthropic' }), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(effortsFor({ model: 'claude-sonnet-5-5', wireApi: 'anthropic' }), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(effortsFor({ model: 'gemini-3.1-pro', wireApi: 'gemini' }), ['low', 'medium', 'high']);
+});
+
+test('requires Gemini thought signatures for minor versions but not Gemini 2.5', () => {
+  for (const model of ['gemini-3-flash', 'gemini-3.1-pro', 'gemini-3.0-flash', 'gemini-4.1-neon',
+    'gemini-helium', 'models/gemini-helium', 'gemini-4-helium',
+    'models/gemini-3.1-pro', 'vendor/gemini-3.0-pro-latest', 'GEMINI-10-pro']) {
+    assert.equal(needsGeminiThoughtSignature(model), true, model);
+  }
+  for (const model of ['gemini-2.5-pro', 'models/gemini-2.5-flash', 'gemini-2.9-pro', 'gemini-3x-pro']) {
+    assert.equal(needsGeminiThoughtSignature(model), false, model);
+  }
 });

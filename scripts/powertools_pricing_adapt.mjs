@@ -63,6 +63,12 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
     );
     src = replaceOnce(
       src,
+      "    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';",
+      "    if (/helium/i.test(raw)) return 'gemini-helium';\n    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';",
+      'pricing.mjs pricingKey orchestrator helium',
+    );
+    src = replaceOnce(
+      src,
       `function resolveActiveRate(request, rates, options = {}) {
   if (!request || !Array.isArray(rates) || !rates.length) return null;
   const key = pricingKey(request);
@@ -85,8 +91,12 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
   if (!rate) return null;
   const date = request.timestampMs ? pricingDate(request.timestampMs, rate.timeZone) : options?.date;
   const pricingMode = options?.pricingMode === 'standard' ? 'standard' : 'promo';
-  const active = resolveRate(rate, { pricingMode, date })?.active || null;
+  let active = resolveRate(rate, { pricingMode, date })?.active || null;
   if (!active) return null;
+  if (!rate.custom && active.timeOfDay) {
+    const tod = resolveTimeOfDayRate(active, Number.isFinite(request.timestampMs) ? request.timestampMs : options?.timestampMs);
+    if (tod?.active) active = tod.active;
+  }
   if (!rate.custom && active.longContext && Number.isFinite(active.longContextThreshold)) {
     const promptTokens = (Number.isFinite(request.inputTokens) ? request.inputTokens : 0)
       + (Number.isFinite(request.cacheReadTokens) ? request.cacheReadTokens : 0);
@@ -148,7 +158,7 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
       const ov = byKey.get(r.model);
       if (!ov) return r;
       matched.add(r.model);
-      const { until: _u, next: _n, timeZone: _tz, longContext: _lc, longContextThreshold: _lt, cacheWrite: _cw, cacheWriteTtl: _cwt, ...rest } = r;
+      const { until: _u, next: _n, timeZone: _tz, timeOfDay: _tod, longContext: _lc, longContextThreshold: _lt, cacheWrite: _cw, cacheWriteTtl: _cwt, ...rest } = r;
       return {
         ...rest,
         input: ov.input,

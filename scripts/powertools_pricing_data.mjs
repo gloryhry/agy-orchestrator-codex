@@ -1,9 +1,47 @@
 // Verified official external API pricing baseline (USD per 1M tokens, Standard / Fast / Ultra Fast + >272K).
-// Source verified from https://developers.openai.com/api/docs/pricing on 2026-12-06.
+// OpenAI source verified from https://developers.openai.com/api/docs/pricing on 2026-12-06.
+// DeepSeek V4.1 Flash source verified from https://api-docs.deepseek.com/quick_start/pricing on 2026-12-18.
+// Gemini Helium source verified from https://aistudio.google.com/docs/pricing on 2026-12-18.
 
 export const OPENAI_PRICING_SOURCE = 'https://developers.openai.com/api/docs/pricing';
 export const OPENAI_PRICING_VERIFIED_AT = '2026-12-06';
 export const OPENAI_LONG_CONTEXT_TOKENS = 272000;
+export const DEEPSEEK_PRICING_SOURCE = 'https://api-docs.deepseek.com/quick_start/pricing';
+export const DEEPSEEK_PRICING_VERIFIED_AT = '2026-12-18';
+export const GEMINI_PRICING_SOURCE = 'https://aistudio.google.com/docs/pricing';
+export const GEMINI_PRICING_VERIFIED_AT = '2026-12-18';
+export const DEEPSEEK_FLASH_TIME_OF_DAY = Object.freeze({
+  // Peak: 01:00-04:00 & 06:00-10:00 UTC (09:00-12:00 & 14:00-18:00 UTC+8), Mon-Fri excl. CN public holidays.
+  utcOffsetMinutes: 480,
+  peakDays: Object.freeze([1, 2, 3, 4, 5]),
+  peakWindows: Object.freeze([[9 * 60, 12 * 60], [14 * 60, 18 * 60]]),
+  holidayCalendar: 'CN',
+  peak: Object.freeze({ input: 0.3, cache: 0.006, output: 1.2 }),
+  offPeak: Object.freeze({ input: 0.15, cache: 0.003, output: 0.6 }),
+});
+
+function deepseekFlashRate(model) {
+  return Object.freeze({
+    model,
+    ...DEEPSEEK_FLASH_TIME_OF_DAY.peak,
+    timeOfDay: DEEPSEEK_FLASH_TIME_OF_DAY,
+    source: DEEPSEEK_PRICING_SOURCE,
+    verifiedAt: DEEPSEEK_PRICING_VERIFIED_AT,
+    external: true,
+  });
+}
+
+function geminiRate({ model, input, cache, output }) {
+  return Object.freeze({
+    model,
+    input,
+    cache,
+    output,
+    source: GEMINI_PRICING_SOURCE,
+    verifiedAt: GEMINI_PRICING_VERIFIED_AT,
+    external: true,
+  });
+}
 
 function roundRate(value) {
   return Number(value.toFixed(6));
@@ -95,6 +133,14 @@ export const EXTERNAL_PRICING_BASELINE = Object.freeze([
   }),
   openaiRate({ model: 'gpt-6-astra-ultrafast', input: 60, cache: 6, cacheWrite: 75, output: 300, longContext: true }),
   openaiRate({ model: 'gpt-6.1-sol-ultrafast', input: 12, cache: 0.6, cacheWrite: 15, output: 60, longContext: true }),
+  // DeepSeek V4.1 Flash (deepseek-flash / deepseek-v4.1-flash / routed deepseek-v4-flash),
+  // 50% off-peak outside Mon-Fri peak windows and Chinese public holidays.
+  deepseekFlashRate('deepseek-flash'),
+  deepseekFlashRate('deepseek-v4.1-flash'),
+  deepseekFlashRate('deepseek-v4-flash'),
+  // Google Gemini Helium (official standard paid-tier rate; superseded automatically if live pricing.refresh() publishes it).
+  geminiRate({ model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5 }),
+  geminiRate({ model: 'gemini-4-helium', input: 1.5, cache: 0.075, output: 7.5 }),
 ]);
 
 // The pricing table and usage estimates run in separate processes and use the same model identity.
@@ -126,7 +172,8 @@ function modelKey(label) {
     .replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\//, '')
     .replace(/\s+/g, '-')
     .replace(/(?:-(?:ultra-fast|ultrafast|fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/, '')
-    .replace(/(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)/, '$1-$2');
+    .replace(/(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)/, '$1-$2')
+    .replace(/(^|\/)(deepseek-v\d+)-(\d+)(?=-|$)/, '$1$2.$3');
   return base && speedTier ? base + '-' + speedTier : base;
 }
 
@@ -186,4 +233,43 @@ function pricingDate(timestampMs, timeZone) {
   const parts = Object.fromEntries(pacificPricingDate.formatToParts(timestampMs)
     .map(({ type, value }) => [type, value]));
   return parts.year + '-' + parts.month + '-' + parts.day;
+}
+
+const CN_PUBLIC_HOLIDAYS = new Set([
+  // 2026 State Council notice (国办发明电〔2025〕7号)
+  '2026-01-01', '2026-01-02',
+  '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-23',
+  '2026-04-06',
+  '2026-05-01', '2026-05-04', '2026-05-05',
+  '2026-06-19',
+  '2026-09-25',
+  '2026-10-01', '2026-10-02', '2026-10-05', '2026-10-06', '2026-10-07',
+  // 2027 State Council notice (国办发明电〔2026〕10号)
+  '2027-01-01',
+  '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11', '2027-02-12',
+  '2027-04-05',
+  '2027-05-03', '2027-05-04', '2027-05-05',
+  '2027-06-09',
+  '2027-09-15',
+  '2027-10-01', '2027-10-04', '2027-10-05', '2027-10-06', '2027-10-07',
+]);
+
+function resolveTimeOfDayRate(rate, timestampMs) {
+  const schedule = rate?.timeOfDay;
+  if (!schedule?.peak || !schedule?.offPeak) return null;
+  const ts = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+  const shifted = new Date(ts + (schedule.utcOffsetMinutes || 0) * 60000);
+  const day = shifted.getUTCDay();
+  const dateStr = shifted.toISOString().slice(0, 10);
+  const minuteOfDay = shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+  const isHoliday = schedule.holidayCalendar === 'CN' && CN_PUBLIC_HOLIDAYS.has(dateStr);
+  const isPeakDay = !isHoliday && Array.isArray(schedule.peakDays) && schedule.peakDays.includes(day);
+  const isPeak = isPeakDay && Array.isArray(schedule.peakWindows)
+    && schedule.peakWindows.some(([start, end]) => minuteOfDay >= start && minuteOfDay < end);
+  return {
+    isPeak,
+    active: { ...rate, ...(isPeak ? schedule.peak : schedule.offPeak) },
+    peak: schedule.peak,
+    offPeak: schedule.offPeak,
+  };
 }`;

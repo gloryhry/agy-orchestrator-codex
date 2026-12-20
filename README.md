@@ -4,6 +4,10 @@
 
 AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。本次原生发行目标为 Antigravity 2.41.2；桌面发行包支持 macOS Apple Silicon、Windows x64 和 Linux amd64。项目也包含上游 Windows ARM64 和 Linux ARM64 支持，但这不扩大本 fork 的安装包架构范围。桌面版可在原生模型选择器和 Orchestrator 中使用第三方模型，也可保存、切换多个 Google 和 ChatGPT 账号。桌面 Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录和 `agy-lab://` 登录回调。终端 Lab 也有自己的模型配置、凭据和会话。
 
+- **原生接入第三方模型**：支持 OpenAI 兼容 API（Chat Completions / Responses）、Claude（Anthropic Messages）、Google Gemini REST API 与 ChatGPT 订阅（实验性），可与官方模型同会话交替使用，支持推理档位、Fast / Ultra Fast 加速与单会话编排选择。
+- **多账号与额度**：保存并手动切换多个 Google 和 ChatGPT 账号，在管理页及原生配额圆环查看额度。
+- **隔离运行、按需同步**：桌面版拥有独立标识（`com.local.agy-lab`）、数据目录与 `agy-lab://` 回调，CLI 独立存放配置与会话；全局规则和 Skills 默认共享，对话、项目与全局 MCP 可按需开启同步。
+
 > **云端会话不能使用 Lab 添加的第三方模型。** Antigravity 的 [Remote Agents](https://antigravity.google/docs/remote-agents/) 在 Google 的服务器上运行，无法访问本机的模型连接。
 
 > **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。仓库提供项目源码、本地构建脚本，以及通过 GitHub Actions 生成的实验性安装包；安装包内的上游组件仍受各自许可约束。也可使用自己合法取得的 Antigravity 安装包在本机生成副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。

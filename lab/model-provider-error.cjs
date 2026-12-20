@@ -36,7 +36,7 @@ function modelFailureMessage(error, apiKey) {
 }
 
 function upstreamProblem(body) {
-  let problem = body;
+  let problem = Array.isArray(body) && body.length === 1 ? body[0] : body;
   for (let i = 0; i < 4; i++) {
     const nested = problem?.error ?? problem?.detail ?? problem?.response?.error;
     if (!nested) break;
@@ -67,6 +67,7 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   const fields = [
     ['code', code],
     ['type', identifier(problem?.type, apiKey)],
+    ['status', identifier(problem?.status, apiKey)],
     ['param', identifier(problem?.param, apiKey)],
     ['request_id', requestId],
   ];
@@ -80,6 +81,7 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   if (description && !message.includes(description)) extras.push(description);
   return Object.assign(new ModelProviderError([message, ...extras].join(' · ')), {
     code: error.code,
+    ...(error.syscall && { syscall: error.syscall }),
     ...(error.cause && { cause: error.cause }),
     ...(error.transientStream === true && { transientStream: true }),
     ...(error.transientStreamFailure === true && { transientStreamFailure: true }),
@@ -87,4 +89,4 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   });
 }
 
-module.exports = { emptyModelOutputError, modelFailureMessage, upstreamProblem, isTransientStreamProviderError, withProviderDetails };
+module.exports = { ModelProviderError, emptyModelOutputError, modelFailureMessage, upstreamProblem, isTransientStreamProviderError, withProviderDetails };

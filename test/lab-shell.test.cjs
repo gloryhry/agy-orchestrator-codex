@@ -197,8 +197,9 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   const baseUrl = 'http://127.0.0.1:1234/v1';
   const model = { id: 'example-model' };
   const calls = [];
+  let nextSaved = null;
   const rows = [
-    savedModel('api-saved', 'saved-api-model', baseUrl, 'api'),
+    { ...savedModel('api-saved', 'saved-api-model', baseUrl, 'api'), wireApiChoosable: true },
     savedModel('siwc-saved', 'saved-subscription-model', 'https://api.openai.com/v1', 'siwc'),
   ];
   const api = {
@@ -207,7 +208,7 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
     discover: async input => { calls.push(input); return [model]; },
     saveDiscovered: async input => {
       calls.push(input);
-      const saved = savedModel('new-api', model.id, baseUrl, 'api');
+      const saved = nextSaved ? nextSaved() : savedModel('new-api', model.id, baseUrl, 'api');
       rows.push(saved);
       return [saved];
     },
@@ -270,6 +271,87 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
   assert.match(body.textContent, /Saved 1 model/);
   assert.match(body.textContent, /example-model/);
+
+  // Selecting Claude / Gemini sends wireApi and auto-detects from URL when untouched.
+  const formatSelect = findNode(body, node => node.tagName === 'select' && node.attrs['aria-label'] === 'API Format');
+  assert.ok(formatSelect);
+  assert.deepEqual(formatSelect.children.map(c => c.textContent), ['OpenAI Chat', 'OpenAI Responses', 'Claude (Anthropic)', 'Google Gemini']);
+  assert.equal(formatSelect.value, 'chat');
+  endpoint.value = 'https://api.anthropic.com/v1';
+  endpoint.listeners.get('input')();
+  assert.equal(formatSelect.value, 'anthropic');
+  endpoint.value = 'https://example.test/v1';
+  endpoint.listeners.get('input')();
+  assert.equal(formatSelect.value, 'chat');
+  endpoint.value = 'https://generativelanguage.googleapis.com/v1beta';
+  endpoint.listeners.get('input')();
+  assert.equal(formatSelect.value, 'gemini');
+  endpoint.value = 'https://generativelanguage.googleapis.com/v1beta/openai';
+  endpoint.listeners.get('input')();
+  assert.equal(formatSelect.value, 'chat');
+  endpoint.value = 'https://generativelanguage.googleapis.com/v1beta';
+  endpoint.listeners.get('input')();
+  assert.equal(formatSelect.value, 'gemini');
+  formatSelect.value = 'anthropic';
+  formatSelect.listeners.get('change')();
+  endpoint.value = 'https://proxy.example/v1';
+  endpoint.listeners.get('input')();
+  assert.equal(formatSelect.value, 'anthropic');
+  endpoint.value = 'https://generativelanguage.googleapis.com/v1beta';
+  formatSelect.value = 'gemini';
+  formatSelect.listeners.get('change')();
+  keyInput.value = 'gem-key';
+  calls.length = 0;
+  fetchFromForm();
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...calls.shift() }, { baseUrl: endpoint.value, apiKey: 'gem-key', wireApi: 'gemini' });
+  findButton(picker, 'Close').listeners.get('click')();
+  // Manual model addition sends the current format selection.
+  findButton(body, 'Add manually').listeners.get('click')();
+  const manualId = findNode(body, node => node.attrs['aria-label'] === 'Model ID');
+  const geminiUrl = endpoint.value;
+  manualId.value = 'gemini-2.5-pro';
+  manualId.listeners.get('input')();
+  findButton(body, 'Add').listeners.get('click')();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.shift())), {
+    baseUrl: geminiUrl, apiKey: 'gem-key', wireApi: 'gemini', models: [{ id: 'gemini-2.5-pro' }], manual: true,
+  });
+
+  // Manual row stays reachable on a saved source (not only custom) and sends connectionId.
+  const list = findNode(body, node => node.tagName === 'ul');
+  const fetchSavedBtn = findButton(list, 'Fetch');
+  fetchSavedBtn.listeners.get('click')();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  calls.length = 0;
+  const manualRow = findNode(body, node => node.dataset.testid === 'agy-lab-manual-model');
+  assert.equal(manualRow.hidden, true);
+  findButton(body, 'Add manually').listeners.get('click')();
+  assert.equal(manualRow.hidden, false);
+  manualId.value = 'manual-saved-model';
+  manualId.listeners.get('input')();
+  findButton(body, 'Add').listeners.get('click')();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.shift())), {
+    connectionId: 'api-saved', models: [{ id: 'manual-saved-model' }], manual: true,
+  });
+
+  // Manual addition on a private cleartext HTTP endpoint warns about plaintext transport.
+  nextSaved = () => savedModel('llama-new', 'llama-local', 'http://192.168.1.10:11434/v1', 'api');
+  findButton(body, 'New endpoint').listeners.get('click')();
+  endpoint.value = 'http://192.168.1.10:11434/v1';
+  endpoint.listeners.get('input')();
+  keyInput.value = '';
+  findButton(body, 'Add manually').listeners.get('click')();
+  manualId.value = 'llama-local';
+  manualId.listeners.get('input')();
+  findButton(body, 'Add').listeners.get('click')();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.match(body.textContent, /cleartext/i);
   panel.destroy();
 });
 

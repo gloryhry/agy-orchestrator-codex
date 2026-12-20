@@ -196,10 +196,24 @@
     <form id="form" aria-labelledby="addTitle">
       <h2 id="addTitle">添加模型</h2>
       <div class="card">
+        <label class="row field">接口格式
+          <select id="wireApi" aria-label="接口格式">
+            <option value="chat">OpenAI Chat</option>
+            <option value="responses">OpenAI Responses</option>
+            <option value="anthropic">Claude (Anthropic)</option>
+            <option value="gemini">Google Gemini</option>
+          </select>
+        </label>
         <label class="row field">接口根地址<input id="baseUrl" type="url" required placeholder="http://127.0.0.1:1234/v1"></label>
         <label class="row field">API Key<input id="apiKey" type="password" autocomplete="off" placeholder="本机模型可留空"></label>
+        <div id="manualRow" class="row field" hidden>
+          <span>模型 ID</span>
+          <input id="manualModelId" type="text" autocomplete="off" spellcheck="false" placeholder="例如 claude-sonnet-4-5 / gemini-2.5-pro" aria-label="模型 ID">
+          <button id="manualAdd" type="button">添加</button>
+        </div>
         <div class="row end">
           <button id="newSource" type="button" hidden>使用新服务</button>
+          <button id="manualToggle" type="button" aria-expanded="false" aria-controls="manualRow">手动添加</button>
           <button id="fetchModels" type="button">获取模型</button>
         </div>
       </div>

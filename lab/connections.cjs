@@ -8,7 +8,7 @@ const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey } = require('./provider-wire.cjs');
 const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts, providerContextTokensOf } = require('./model-discovery.cjs');
-const { effortsFor, wireApiChoosable, isOfficialOpenAI } = require('./reasoning.cjs');
+const { effortsFor, WIRE_APIS, wireApiChoosable, isOfficialOpenAI } = require('./reasoning.cjs');
 const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
@@ -30,6 +30,10 @@ function write(rows) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file + '.tmp', JSON.stringify(rows), { mode: 0o600 });
   fs.renameSync(file + '.tmp', file);
+}
+
+function protocolFamily(wireApi) {
+  return wireApi === 'anthropic' || wireApi === 'gemini' ? wireApi : 'openai';
 }
 
 function publicRow(row) {
@@ -119,7 +123,7 @@ function setOrchestratorContextTokens(id, value) {
 function describeConnections() {
   return listConnections().map(row => {
     const speedOptions = speedsFor(row).map(({ id, field, label }) => ({ id, label, enabled: row[field] === true }));
-    const effectiveWire = row.authType === 'siwc' || row.wireApi === 'responses' || isOfficialOpenAI(row) ? 'responses' : 'chat';
+    const effectiveWire = row.authType === 'siwc' || isOfficialOpenAI(row) ? 'responses' : row.wireApi || 'chat';
     return {
       ...row,
       efforts: effortsFor(row),
@@ -151,13 +155,13 @@ function setReasoningEfforts(id, value) {
 // Chooses the request format for a compatible provider; it applies from the next request.
 // The subscription and the official OpenAI API keep their fixed rules.
 function setWireApi(id, value) {
-  if (value !== 'chat' && value !== 'responses') throw new Error('接口格式无效。');
+  if (!WIRE_APIS.includes(value)) throw new Error('接口格式无效。');
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (!wireApiChoosable(row)) throw new Error('该连接的接口格式不可更改。');
-  if (value === 'responses') row.wireApi = value;
-  else delete row.wireApi;
+  if (value === 'chat') delete row.wireApi;
+  else row.wireApi = value;
   write(rows);
   return publicRow(row);
 }
@@ -253,9 +257,16 @@ function discoveryBucket(input) {
 
 async function discoverModels(input, signal) {
   let connection = input;
-  if (input.connectionId) connection = await resolveConnection(input.connectionId, signal);
-  else if (input.authType === 'siwc') {
+  if (input.connectionId) {
+    connection = await resolveConnection(input.connectionId, signal);
+  } else if (input.authType === 'siwc') {
     connection = { authType: 'siwc', baseUrl: siwc.SIWC_RESOURCE_URL, ...await subscriptionCredentials(signal) };
+  } else {
+    if (input.wireApi !== undefined && !WIRE_APIS.includes(input.wireApi)) throw new Error('接口格式无效。');
+    if (input.wireApi && input.wireApi !== 'chat') {
+      const checked = { baseUrl: normalizeBaseUrl((input.baseUrl || '').trim()) };
+      if (!wireApiChoosable(checked)) throw new Error('该连接的接口格式不可更改。');
+    }
   }
   const models = await fetchModels(connection, signal);
   if (connection.authType !== 'siwc') return models;
@@ -305,24 +316,28 @@ async function confirmAndSave({ previous, rows, saved, replacements, baseUrl }, 
   return saved;
 }
 
-function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType, siwcAccountId }, confirmReplacement) {
+function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType, siwcAccountId, wireApi, manual }, confirmReplacement) {
   if (!Array.isArray(models) || !models.length ||
       models.some(model => typeof model?.id !== 'string' || !model.id.trim())) {
     throw new Error('请选择要添加的模型。');
   }
+  if (wireApi !== undefined && !WIRE_APIS.includes(wireApi)) throw new Error('接口格式无效。');
   const previous = records();
   const rows = previous.map(row => ({ ...row }));
   const replacements = [];
   let key;
   let isSiwc = authType === 'siwc';
+  let effectiveWireApi = wireApi && wireApi !== 'chat' ? wireApi : undefined;
   if (connectionId) {
     const source = rows.find(row => row.id === connectionId);
     if (!source) throw new Error('该连接已移除，请重新选择。');
     baseUrl = source.baseUrl;
     isSiwc = source.authType === 'siwc';
     key = source.key;
+    effectiveWireApi = source.wireApi;
   } else if (!isSiwc) {
     baseUrl = normalizeBaseUrl(baseUrl.trim());
+    if (effectiveWireApi && !wireApiChoosable({ baseUrl })) throw new Error('该连接的接口格式不可更改。');
     if (apiKey?.trim()) {
       key = credentials.encrypt(apiKey).toString('base64');
     }
@@ -345,14 +360,21 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     if (!row) {
       // Only initialize a new model. A refetch must also preserve auto-detect and an empty selection.
       row = { id: randomUUID(), baseUrl, model, effortOverride: [...REASONING_EFFORTS] };
+      if (effectiveWireApi) row.wireApi = effectiveWireApi;
       if (key) row.key = key;
       rows.push(row);
-    } else if (!isSiwc && !sameStoredKey(row.key, key, canReplace)) {
-      if (!canReplace) {
-        throw new Error(`模型 ${model} 已使用此地址的另一套 API 凭据。本次未保存。请复用该模型的连接，或在新连接中输入要替换的 API Key。`);
+    } else if (!isSiwc) {
+      const selected = Boolean(connectionId) || wireApi !== undefined;
+      if (manual || (selected && protocolFamily(connectionId ? effectiveWireApi : wireApi) !== protocolFamily(row.wireApi))) {
+        throw new Error(`模型 ${model} 已存在于此地址，请在原连接行修改接口格式或复用该连接。本次未保存。`);
       }
-      replacements.push(model);
-      row.key = key;
+      if (!sameStoredKey(row.key, key, canReplace)) {
+        if (!canReplace) {
+          throw new Error(`模型 ${model} 已使用此地址的另一套 API 凭据。本次未保存。请复用该模型的连接，或在新连接中输入要替换的 API Key。`);
+        }
+        replacements.push(model);
+        row.key = key;
+      }
     }
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.
     const reported = contextTokensOf(details.contextTokens);

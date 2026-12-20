@@ -2,6 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -11,13 +12,15 @@ const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
 const {
-  ORCHESTRATOR_EXEC_PREFIX, SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, resolveVariant, variantsFor,
+  OPENAI_ICON_DETAILS, ORCHESTRATOR_EXEC_PREFIX, SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, resolveVariant, variantsFor,
 } = require('../lab/native-models.cjs');
+const { PROVIDER_ICONS, iconDetailsFor } = require('../lab/native-model-icons.cjs');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
 const { requestFor } = require('../lab/responses.cjs');
 const { formatErrorReport } = require('../lab/error-report.cjs');
+const { normalizeBaseUrl } = require('../lab/provider-wire.cjs');
 
 const CONNECTION_ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 const GROUP = 'agy-ext-0f1e2d3c4b5a';
@@ -84,15 +87,69 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   const gptSvg = Buffer.from(gptIcon.uri.split(',')[1], 'base64').toString('utf8');
   assert.match(gptSvg, /<svg[^>]+viewBox="0 0 24 24"/);
   assert.match(gptSvg, /M22\.2819 9\.8211/);
-  // o3 also matches OpenAI reasoning models; non-GPT custom models do not receive the OpenAI icon.
+  // o3 also matches OpenAI reasoning models; DeepSeek models receive the authentic DeepSeek icon.
   assert.deepEqual(catalogue.models[ids[0]].iconDetails, gptIcon);
-  const nonGpt = { ...connection, id: 'c'.repeat(36), model: 'deepseek-r1', baseUrl: 'https://api.deepseek.com/v1' };
-  const nonGptCatalogue = injectCatalogue(officialCatalogue(), [nonGpt], new SlotTable(file)).catalogue;
-  assert.equal(nonGptCatalogue.models[variantsFor(nonGpt)[0].id].iconDetails, undefined);
+  const deepseek = { ...connection, id: 'c'.repeat(36), model: 'deepseek-r1', baseUrl: 'https://api.deepseek.com/v1' };
+  const deepseekCatalogue = injectCatalogue(officialCatalogue(), [deepseek], new SlotTable(file)).catalogue;
+  assert.deepEqual(deepseekCatalogue.models[variantsFor(deepseek)[0].id].iconDetails, PROVIDER_ICONS.deepseek);
+  // Unrecognized custom models still carry no iconDetails.
+  const custom = { ...connection, id: 'e'.repeat(36), model: 'my-local-model', baseUrl: 'https://api.example.test/v1' };
+  const customCatalogue = injectCatalogue(officialCatalogue(), [custom], new SlotTable(file)).catalogue;
+  assert.equal(customCatalogue.models[variantsFor(custom)[0].id].iconDetails, undefined);
   // ChatGPT subscription connections always carry the OpenAI icon regardless of custom model name.
   const siwcConn = { id: 'd'.repeat(36), model: 'codex-custom', authType: 'siwc' };
   const siwcCatalogue = injectCatalogue(officialCatalogue(), [siwcConn], new SlotTable(file)).catalogue;
   assert.deepEqual(siwcCatalogue.models[variantsFor(siwcConn)[0].id].iconDetails, gptIcon);
+});
+
+test('maps common AI providers to authentic light/dark model picker icons', () => {
+  const adaptiveProviders = new Set(['openai', 'grok', 'zai', 'qwen', 'kimi']);
+  assert.deepEqual(Object.keys(PROVIDER_ICONS).sort(), [
+    'claude', 'cohere', 'deepseek', 'doubao', 'gemini', 'grok', 'hunyuan', 'kimi',
+    'meta', 'minimax', 'mistral', 'openai', 'perplexity', 'qwen', 'stepfun', 'zai',
+  ]);
+  assert.equal(OPENAI_ICON_DETAILS, PROVIDER_ICONS.openai);
+  for (const [provider, icon] of Object.entries(PROVIDER_ICONS)) {
+    for (const key of ['uri', 'darkUri']) {
+      assert.match(icon[key], /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/, `${provider}.${key}`);
+      const svg = Buffer.from(icon[key].split(',')[1], 'base64').toString('utf8');
+      assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 24 24">/, `${provider}.${key} root`);
+      assert.doesNotMatch(svg, /currentColor|<image/i, `${provider}.${key} must not rely on currentColor or embedded raster images`);
+    }
+    if (adaptiveProviders.has(provider)) assert.notEqual(icon.uri, icon.darkUri, `${provider} must adapt to light/dark`);
+    else assert.equal(icon.uri, icon.darkUri, `${provider} brand mark keeps consistent brand colors`);
+  }
+  // Representative model names and aggregator prefixes map to exact provider icons.
+  const cases = [
+    ['gpt-6.2-sol', PROVIDER_ICONS.openai],
+    ['anthropic/claude-opus-4-6', PROVIDER_ICONS.claude],
+    ['us.anthropic.claude-sonnet-4-5-20250929-v1:0', PROVIDER_ICONS.claude],
+    ['google/gemini-3.1-pro', PROVIDER_ICONS.gemini],
+    ['gemini-helium', PROVIDER_ICONS.gemini],
+    ['deepseek/deepseek-v4.1-flash-1214', PROVIDER_ICONS.deepseek],
+    ['x-ai/grok-4.6', PROVIDER_ICONS.grok],
+    ['Qwen/Qwen4-Max', PROVIDER_ICONS.qwen],
+    ['z-ai/glm-5.3', PROVIDER_ICONS.zai],
+    ['moonshotai/kimi-k3', PROVIDER_ICONS.kimi],
+    ['MiniMax-M3.1-Flash', PROVIDER_ICONS.minimax],
+    ['doubao-seed-2-1', PROVIDER_ICONS.doubao],
+    ['meta-llama/llama-4-maverick', PROVIDER_ICONS.meta],
+    ['mistralai/codestral-latest', PROVIDER_ICONS.mistral],
+    ['cohere/command-a', PROVIDER_ICONS.cohere],
+    ['perplexity/sonar-pro', PROVIDER_ICONS.perplexity],
+    ['step-3', PROVIDER_ICONS.stepfun],
+    ['tencent/hunyuan-turbos', PROVIDER_ICONS.hunyuan],
+  ];
+  for (const [model, expected] of cases) {
+    assert.equal(iconDetailsFor({ model, baseUrl: 'https://openrouter.ai/api/v1' }), expected, model);
+  }
+  // Model name takes precedence over gateway host (e.g. DeepSeek via Anthropic wire or Volcengine Ark host).
+  assert.equal(iconDetailsFor({ model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/anthropic', wireApi: 'anthropic' }), PROVIDER_ICONS.deepseek);
+  assert.equal(iconDetailsFor({ model: 'deepseek-r1', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }), PROVIDER_ICONS.deepseek);
+  // Official host fallback applies when the model ID is opaque.
+  assert.equal(iconDetailsFor({ model: 'ep-20261218-test', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }), PROVIDER_ICONS.doubao);
+  assert.equal(iconDetailsFor({ model: 'custom-alias', baseUrl: 'https://api.anthropic.com/v1' }), PROVIDER_ICONS.claude);
+  assert.equal(iconDetailsFor({ model: 'my-local-model', baseUrl: 'https://api.example.test/v1' }), undefined);
 });
 
 test('advertises images only for opted-in external models and leaves Google models unchanged', () => {
@@ -1771,4 +1828,40 @@ test('native route parse checks detect active routing without a request body', (
   autoCompactEnabled = true;
   assert.equal(route.canSkipParse(), false, 'automatic round tracking requires parsed requests');
   assert.equal(route.canSkipParse('{}'), false);
+});
+
+test('keeps legacy API connection scopes and isolates Anthropic and Gemini state', async () => {
+  const baseUrl = 'https://Gateway.Example.test/v1/';
+  const model = 'shared-model';
+  const run = async overrides => {
+    const connection = { id: 'legacy-connection', model, baseUrl, apiKey: 'fixture-key', ...overrides };
+    let tracked;
+    const route = createNativeRoute({
+      listConnections: () => [connection], getConnection: () => connection, generate: async () => {},
+      signatures: { track: async (scope, contents) => {
+        tracked = { scope: scope.connectionId, contents };
+        return { conceal: async () => {} };
+      } },
+    });
+    const response = { on() {}, writeHead() {}, end() {} };
+    const variant = variantsFor(connection)[0];
+    const result = await route.handle({ model: variant.id, request: { contents: [] } }, response);
+    assert.equal(result.failed, undefined);
+    assert.deepEqual(tracked.contents, []);
+    return tracked.scope;
+  };
+  const connection = { id: 'legacy-connection', model, baseUrl, apiKey: 'fixture-key' };
+  const legacyHash = createHash('sha256').update(JSON.stringify([
+    connection.id, normalizeBaseUrl(connection.baseUrl), connection.model, connection.apiKey,
+  ])).digest('hex');
+  const legacy = `api:${legacyHash}`;
+  for (const wireApi of [undefined, 'chat', 'responses']) {
+    assert.equal(await run({ wireApi }), legacy, wireApi || 'default');
+  }
+  const anthropic = await run({ wireApi: 'anthropic' });
+  const gemini = await run({ wireApi: 'gemini' });
+  assert.notEqual(anthropic, legacy);
+  assert.notEqual(gemini, legacy);
+  assert.notEqual(anthropic, gemini);
+  assert.equal(await run({ apiKey: 'different-key', wireApi: 'anthropic' }) === anthropic, false);
 });

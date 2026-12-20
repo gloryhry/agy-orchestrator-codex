@@ -20,6 +20,7 @@ function isGptSpeedConnection(connection) {
 }
 
 function speedsFor(connection) {
+  if (connection?.wireApi === 'anthropic' || connection?.wireApi === 'gemini') return [];
   if (connection?.authType === 'siwc') return SUBSCRIPTION_SPEEDS;
   return isGptSpeedConnection(connection) ? API_SPEEDS : [];
 }

@@ -17,10 +17,10 @@
 
 1. 在主窗口登录 Google 账号，打开上表中的 **账号与模型**（分为 **Google 账号**、**ChatGPT 订阅**、**API 接入** 三个区域）。
 2. 选择接入方式：
-   - **API 接入**：填写 OpenAI 兼容服务的接口根地址与 API Key，点击 **获取模型**（已有连接可复用凭据）。
+   - **API 接入**：选择接口格式（OpenAI Chat、OpenAI Responses、Claude / Anthropic Messages 或 Google Gemini），填写接口根地址与 API Key，点击 **获取模型**（已有连接可复用凭据）；服务未提供模型列表接口时也可点击 **手动添加** 填写模型 ID。
      - **更换 API Key** 时，用原接口根地址和新 Key 重新获取模型，勾选要更新的模型并保存。核对弹窗里的服务地址和模型，点击 **替换并保存**。已有会话和编排从下次请求起使用新 Key，保留原有设置。取消会放弃这批更改。
      - **协议要求**：接口地址须为 HTTPS；明文 HTTP 仅限本机和内网地址（`10.x`、`172.16–31.x`、`192.168.x`、`169.254.x`、IPv6 `fc00::/7` 与 `fe80::/10`、无点主机名及 `.local` / `.internal` / `.home.arpa`），此时 Key 与对话在内网明文传输。
-     - **接口格式与测试**：默认使用 Chat Completions（`/chat/completions`），服务商支持时可在列表中切至 Responses（`/responses`），下次请求生效；官方 OpenAI 与 ChatGPT 订阅由 Lab 自动选择。可用 **测试工具** 检验工具调用兼容性。
+     - **接口格式与测试**：默认使用 Chat Completions（`/chat/completions`），也可在添加或列表中切换至 Responses（`/responses`）、Claude（`/v1/messages`）或 Google Gemini（`/v1beta/models/...:streamGenerateContent`），下次请求生效；输入 Anthropic 或 `generativelanguage.googleapis.com` 根地址时会自动识别格式。官方 OpenAI 与 ChatGPT 订阅由 Lab 自动选择。可用 **测试工具** 检验工具调用兼容性。
      - **仅编排**：勾选后该模型仅出现在 Orchestrator 的规划/执行角色列表中，不出现在普通对话模型选择器里（重启生效）。
    - **ChatGPT 订阅（实验性）**：点击 **Sign in with ChatGPT** 完成浏览器授权并允许订阅共享，再点击 **获取订阅模型**。可用性取决于账号资格、授权与服务端支持；消耗订阅共享额度，达上限后不会自动切到 API 计费。
 3. 勾选需要的模型并点击 **添加所选模型**，**重启 Lab** 后生效（增删连接均需重启刷新目录）。模型及推理档位会出现在原生模型选择器与 **Settings → Models → Orchestrator Settings**。

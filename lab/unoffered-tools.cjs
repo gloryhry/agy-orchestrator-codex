@@ -4,27 +4,67 @@
 // Only the stable tool list's existing correction path can ask the model to continue.
 
 const { signatureFor, signatureFrom } = require('./responses-output.cjs');
+const { anthropicSignatureFor, anthropicSignatureFrom } = require('./anthropic-output.cjs');
+const { geminiSignatureFrom, geminiSignatureFor } = require('./gemini-output.cjs');
 
 function unavailableResult(part) {
   const { id, name } = part.functionCall;
   return { functionResponse: { id, name, response: { error: `Tool ${name} is not available at this step.` } } };
 }
 
+function rebaseSignature(partsValues) {
+  const openai = [];
+  const anthropic = [];
+  let gemini;
+  for (const signature of partsValues) {
+    const openaiMeta = signatureFrom(signature);
+    if (openaiMeta?.prefix?.length) openai.push(...openaiMeta.prefix);
+    const anthropicMeta = anthropicSignatureFrom(signature);
+    if (anthropicMeta?.prefix?.length) anthropic.push(...anthropicMeta.prefix);
+    const geminiSig = geminiSignatureFrom(signature);
+    if (geminiSig) gemini = geminiSig;
+  }
+  return { openai, anthropic, gemini };
+}
+
 // Preserves reasoning/message prefixes from dropped leading calls on the next kept call.
 function filterOfferedParts(parts, permits) {
   const kept = [];
-  let pendingPrefix = [];
+  const pending = { openai: [], anthropic: [], gemini: undefined };
   for (const part of parts) {
     if (part.functionCall && !permits(part.functionCall.name)) {
-      const metadata = signatureFrom(part.thoughtSignature);
-      if (metadata?.prefix.length) pendingPrefix.push(...metadata.prefix);
+      const extra = rebaseSignature([part.thoughtSignature]);
+      pending.openai.push(...extra.openai);
+      pending.anthropic.push(...extra.anthropic);
+      if (extra.gemini) pending.gemini = extra.gemini;
       continue;
     }
-    if (part.functionCall && pendingPrefix.length) {
+    if (part.functionCall && (pending.openai.length || pending.anthropic.length || pending.gemini)) {
       const metadata = signatureFrom(part.thoughtSignature);
-      if (metadata) {
-        kept.push({ ...part, thoughtSignature: signatureFor(metadata.call, [...pendingPrefix, ...metadata.prefix]) });
-        pendingPrefix = [];
+      if (pending.openai.length) {
+        const prefix = [...pending.openai, ...(metadata?.prefix || [])];
+        if (metadata) {
+          kept.push({ ...part, thoughtSignature: signatureFor(metadata.call, prefix) });
+          pending.openai = [];
+          continue;
+        }
+      }
+      if (pending.anthropic.length) {
+        const anthropicMeta = anthropicSignatureFrom(part.thoughtSignature);
+        kept.push({
+          ...part,
+          thoughtSignature: anthropicSignatureFor(
+            [...pending.anthropic, ...(anthropicMeta?.prefix || [])],
+            anthropicMeta?.callId ?? part.functionCall.id,
+          ),
+        });
+        pending.anthropic = [];
+        continue;
+      }
+      if (pending.gemini) {
+        const sig = geminiSignatureFrom(part.thoughtSignature);
+        kept.push({ ...part, thoughtSignature: geminiSignatureFor(sig || pending.gemini) });
+        pending.gemini = undefined;
         continue;
       }
     }

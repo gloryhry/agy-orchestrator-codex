@@ -14,8 +14,12 @@ const USAGE = 'agy-lab discover <连接 ID | chatgpt> [--add <模型>...]';
 const SPEED_COMMANDS = new Map([['fast', 'fast'], ['ultra-fast', 'ultrafast']]);
 
 // Connections that reach the same service with the same credential share one model list.
+function discoveryProtocol(row) {
+  return row.wireApi === 'anthropic' || row.wireApi === 'gemini' ? row.wireApi : 'openai';
+}
+
 function sourceKey(row) {
-  return row.authType === 'siwc' ? CHATGPT : `${row.baseUrl}\n${row.apiKeyEnv ?? ''}`;
+  return row.authType === 'siwc' ? CHATGPT : `${row.baseUrl}\n${row.apiKeyEnv ?? ''}\n${discoveryProtocol(row)}`;
 }
 
 function sourceFields(raw) {

@@ -7,6 +7,37 @@
   const { el, btn, cleanError, makeText } = ui;
 
   const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const API_FORMATS = [
+    ['chat', 'OpenAI Chat'],
+    ['responses', 'OpenAI Responses'],
+    ['anthropic', 'Claude (Anthropic)'],
+    ['gemini', 'Google Gemini'],
+  ];
+  const BASE_URL_PLACEHOLDERS = {
+    chat: 'http://127.0.0.1:1234/v1',
+    responses: 'https://api.example.com/v1',
+    anthropic: 'https://api.anthropic.com/v1',
+    gemini: 'https://generativelanguage.googleapis.com/v1beta',
+  };
+  const FORMAT_DESCRIPTIONS = {
+    chat: 'Chat Completions',
+    responses: 'Responses',
+    anthropic: 'Anthropic Messages',
+    gemini: 'Gemini API',
+  };
+
+  function detectFormat(urlText) {
+    try {
+      const url = new URL(urlText.trim());
+      const host = url.hostname.toLowerCase();
+      if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
+      if (host === 'generativelanguage.googleapis.com') {
+        const path = url.pathname.replace(/\/+$/, '').toLowerCase();
+        if (!/(?:^|\/)openai(?:\/|$)/.test(path)) return 'gemini';
+      }
+    } catch { /* ignore malformed URL while typing */ }
+    return undefined;
+  }
 
   function mountModelsPanel(container, { api = ui.createLabApi(), lang = 'zh-CN', scope = 'all', autoFetchSiwc = false, getSiwcAccountId } = {}) {
     if (!api) return { destroy() {}, refresh() {}, fetchSiwcModels() {} };
@@ -23,6 +54,8 @@
     let discoverSeq = 0;
     let discoveredSiwcAccountId;
     let accountLocked = false;
+    let wireApiTouched = false;
+    let manualOpen = false;
     const selectedModels = new Set();
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-models-panel' } });
@@ -31,11 +64,19 @@
     const listEl = el('ul', { className: subscriptionOnly ? 'agy-lab-list' : 'agy-lab-list agy-lab-divider', hidden: true });
     const titleEl = el('h2', { className: 'agy-lab-section-title' }, txt('API 接入', 'API Access'));
 
+    const wireApiSelect = el('select', {
+      className: 'agy-lab-select',
+      disabled: busy,
+      'aria-label': txt('接口格式', 'API Format'),
+    });
+    for (const [value, label] of API_FORMATS) wireApiSelect.append(new Option(label, value));
+    wireApiSelect.value = 'chat';
+
     const baseUrlInput = el('input', {
       className: 'agy-lab-input',
       type: 'url',
       required: true,
-      placeholder: 'http://127.0.0.1:1234/v1',
+      placeholder: BASE_URL_PLACEHOLDERS.chat,
     });
     const apiKeyInput = el('input', {
       className: 'agy-lab-input',
@@ -43,6 +84,27 @@
       autocomplete: 'off',
       placeholder: txt('本机模型可留空', 'Optional for local servers'),
     });
+    const manualIdInput = el('input', {
+      className: 'agy-lab-input',
+      type: 'text',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: txt('例如 claude-sonnet-4-5 / gemini-2.5-pro', 'e.g. claude-sonnet-4-5 / gemini-2.5-pro'),
+      'aria-label': txt('模型 ID', 'Model ID'),
+    });
+    const manualAddBtn = btn(txt('添加', 'Add'), () => void addManualModel(), '', { disabled: true });
+    const manualRow = el('div', {
+      className: 'agy-lab-row agy-lab-field',
+      hidden: true,
+      dataset: { testid: 'agy-lab-manual-model' },
+    }, el('span', null, txt('模型 ID', 'Model ID')), manualIdInput, manualAddBtn);
+    const manualToggleBtn = btn(txt('手动添加', 'Add manually'), () => {
+      manualOpen = !manualOpen;
+      manualRow.hidden = !manualOpen;
+      manualToggleBtn.setAttribute('aria-expanded', String(manualOpen));
+      if (manualOpen) manualIdInput.focus();
+      syncControls();
+    }, 'ghost', { hidden: scope === 'siwc', 'aria-expanded': 'false' });
     const newSourceBtn = btn(txt('使用新服务', 'New endpoint'), () => resetSource(true), 'ghost', { hidden: true });
     const siwcFetchBtn = btn(txt('获取 ChatGPT 订阅模型', 'Fetch ChatGPT models'), () => void fetchSiwcModels(), '', { hidden: true });
     const closePickerBtn = btn(txt('关闭', 'Close'), () => {
@@ -74,11 +136,14 @@
 
     const fetchForm = el('form', null,
       el('label', { className: 'agy-lab-row agy-lab-field' },
+        el('span', null, txt('接口格式', 'API Format')), wireApiSelect),
+      el('label', { className: 'agy-lab-row agy-lab-field' },
         el('span', null, txt('接口根地址', 'Base URL')), baseUrlInput),
       el('label', { className: 'agy-lab-row agy-lab-field' },
         el('span', null, 'API Key'), apiKeyInput),
+      manualRow,
       el('div', { className: 'agy-lab-row', style: { justifyContent: 'flex-end', flexWrap: 'wrap' } },
-        newSourceBtn, scope === 'all' && siwcFetchBtn, fetchBtn));
+        newSourceBtn, manualToggleBtn, scope === 'all' && siwcFetchBtn, fetchBtn));
     const pickerForm = el('form', { hidden: true }, pickerCard);
     const savedCard = subscriptionOnly ? el('div', { className: 'agy-lab-card', hidden: true }, listEl) : null;
     if (subscriptionOnly) root.append(savedCard, pickerForm);
@@ -455,8 +520,13 @@
       syncVisibility();
     }
 
+    function syncFormatUi() {
+      baseUrlInput.placeholder = BASE_URL_PLACEHOLDERS[wireApiSelect.value] || BASE_URL_PLACEHOLDERS.chat;
+    }
+
     function syncControls() {
       const pickerLocked = busy || (sourceMode === 'siwc' && accountLocked);
+      wireApiSelect.disabled = busy || sourceMode !== 'custom';
       baseUrlInput.disabled = busy || sourceMode !== 'custom';
       apiKeyInput.disabled = busy || sourceMode !== 'custom';
       newSourceBtn.hidden = sourceMode === 'custom';
@@ -464,6 +534,12 @@
       closePickerBtn.disabled = pickerLocked;
       siwcFetchBtn.hidden = !hasSiwcSharing || sourceMode === 'siwc';
       siwcFetchBtn.disabled = busy || accountLocked;
+      manualToggleBtn.hidden = scope === 'siwc' || sourceMode === 'siwc';
+      manualToggleBtn.disabled = busy;
+      manualRow.hidden = !manualOpen || manualToggleBtn.hidden;
+      manualToggleBtn.setAttribute('aria-expanded', String(!manualRow.hidden));
+      manualIdInput.disabled = busy;
+      manualAddBtn.disabled = busy || !manualIdInput.value.trim();
       fetchBtn.disabled = busy || (sourceMode === 'siwc' && (accountLocked || !hasSiwcSharing));
       syncVisibility();
       filterInput.disabled = pickerLocked;
@@ -508,9 +584,14 @@
     function resetSource(focusInput = false, { clearStatus = true } = {}) {
       sourceMode = subscriptionOnly ? 'siwc' : 'custom';
       sourceId = undefined;
+      wireApiTouched = false;
+      manualOpen = false;
+      wireApiSelect.value = 'chat';
       baseUrlInput.value = '';
       apiKeyInput.value = '';
       apiKeyInput.placeholder = txt('本机模型可留空', 'Optional for local servers');
+      manualIdInput.value = '';
+      syncFormatUi();
       if (clearStatus) setStatus('');
       clearModels();
       if (focusInput) baseUrlInput.focus();
@@ -518,7 +599,21 @@
 
     function sourceInput() {
       if (sourceMode === 'siwc') return { authType: 'siwc' };
-      return sourceId ? { connectionId: sourceId } : { baseUrl: baseUrlInput.value, apiKey: apiKeyInput.value };
+      if (sourceId) return { connectionId: sourceId };
+      const wireApi = wireApiSelect.value || 'chat';
+      return {
+        baseUrl: baseUrlInput.value, apiKey: apiKeyInput.value,
+        ...(wireApi !== 'chat' || wireApiTouched ? { wireApi } : {}),
+      };
+    }
+
+    function savedStatusMessage(saved) {
+      const host = new URL(saved[0].baseUrl);
+      const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
+      return txt(
+        `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单。`,
+        `Saved ${saved.length} model(s). Restart Antigravity Lab to refresh the model menu.`,
+      ) + (cleartext ? txt(' 该地址使用未加密 HTTP，凭据与对话在内网明文传输。', ' Unencrypted HTTP sends keys & messages in cleartext.') : '');
     }
 
     async function runBusy(message, fn) {
@@ -558,13 +653,31 @@
       });
     }
 
+    async function addManualModel() {
+      const id = manualIdInput.value.trim();
+      if (busy || destroyed || !id || sourceMode === 'siwc') return;
+      if (sourceMode === 'custom' && !baseUrlInput.reportValidity()) return;
+      await runBusy(txt('正在保存模型…', 'Saving model…'), async () => {
+        const saved = await api.saveDiscovered({ ...sourceInput(), models: [{ id }], manual: true });
+        if (saved === null) return setStatus(txt('已取消，本批更改未保存。', 'Cancelled. No changes saved.'));
+        manualIdInput.value = '';
+        await renderConnections();
+        resetSource(false, { clearStatus: false });
+        setStatus(savedStatusMessage(saved));
+      });
+    }
+
     async function fetchSiwcModels({ scrollIntoView = false } = {}) {
       if (busy || destroyed || accountLocked || scope === 'api') return;
       sourceMode = 'siwc';
       sourceId = undefined;
+      manualOpen = false;
+      wireApiTouched = false;
+      wireApiSelect.value = 'chat';
       baseUrlInput.value = 'https://api.openai.com/v1';
       apiKeyInput.value = '';
       apiKeyInput.placeholder = txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription');
+      syncFormatUi();
       await fetchModels();
       if (!destroyed && scrollIntoView) (pickerCard.hidden ? statusEl : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
@@ -572,9 +685,13 @@
     async function useSavedSource(row) {
       sourceMode = row.authType === 'siwc' ? 'siwc' : 'saved';
       sourceId = row.id;
+      if (sourceMode === 'siwc') manualOpen = false;
+      wireApiTouched = false;
+      wireApiSelect.value = row.wireApi || 'chat';
       baseUrlInput.value = row.baseUrl;
       apiKeyInput.value = '';
       apiKeyInput.placeholder = sourceMode === 'siwc' ? txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription') : txt('使用已保存的密钥', 'Uses saved key');
+      syncFormatUi();
       await fetchModels();
       if (!destroyed) (pickerCard.hidden ? fetchForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
@@ -633,13 +750,16 @@
 
     function wireApiControl(row) {
       const select = el('select', { className: 'agy-lab-select compact', title: txt('接口格式', 'Wire API'), disabled: busy });
-      for (const [val, lbl] of [['chat', 'Chat'], ['responses', 'Responses']]) {
+      for (const [val, lbl] of [['chat', 'Chat'], ['responses', 'Responses'], ['anthropic', 'Claude'], ['gemini', 'Gemini']]) {
         select.append(new Option(lbl, val, false, (row.wireApi || 'chat') === val));
       }
+      select.value = row.wireApi || 'chat';
       select.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
+        const chosen = select.value;
+        const description = FORMAT_DESCRIPTIONS[chosen] ?? chosen;
         try {
-          await api.setWireApi(row.id, select.value);
-          setStatus(txt(`${row.model} 改用 ${select.value === 'responses' ? 'Responses' : 'Chat Completions'} 接口。`, `${row.model} now uses ${select.value === 'responses' ? 'Responses' : 'Chat Completions'}.`));
+          await api.setWireApi(row.id, chosen);
+          setStatus(txt(`${row.model} 改用 ${description} 接口。`, `${row.model} now uses ${description}.`));
         } finally { await renderConnections(); }
       }));
       return select;
@@ -823,8 +943,21 @@
       } catch { /* ignore */ }
     }
 
-    baseUrlInput.addEventListener('input', clearModels);
+    baseUrlInput.addEventListener('input', () => {
+      if (!wireApiTouched && sourceMode === 'custom') {
+        wireApiSelect.value = detectFormat(baseUrlInput.value) || 'chat';
+        syncFormatUi();
+      }
+      clearModels();
+    });
+    wireApiSelect.addEventListener('change', () => {
+      wireApiTouched = true;
+      syncFormatUi();
+      clearModels();
+    });
     apiKeyInput.addEventListener('input', clearModels);
+    manualIdInput.addEventListener('input', syncControls);
+    manualIdInput.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); void addManualModel(); } });
     filterInput.addEventListener('input', renderPicker);
     filterInput.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
     pickerList.addEventListener('change', event => {
@@ -854,12 +987,7 @@
         if (saved === null) return setStatus(txt('已取消，本批更改未保存。', 'Cancelled. No changes saved.'));
         await renderConnections();
         resetSource(false, { clearStatus: false });
-        const host = new URL(saved[0].baseUrl);
-        const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
-        setStatus(txt(
-          `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单。`,
-          `Saved ${saved.length} model(s). Restart Antigravity Lab to refresh the model menu.`,
-        ) + (cleartext ? txt(' 该地址使用未加密 HTTP，凭据与对话在内网明文传输。', ' Unencrypted HTTP sends keys & messages in cleartext.') : ''));
+        setStatus(savedStatusMessage(saved));
       });
     });
 

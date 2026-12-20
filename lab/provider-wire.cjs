@@ -176,11 +176,25 @@ function systemInstructionText(parts) {
   return compactContent(parsed);
 }
 
+function parseDataImageUrl(url) {
+  if (typeof url !== 'string') return;
+  const match = /^data:([^;,]+);base64,(.+)$/i.exec(url);
+  if (!match) return;
+  const mime = baseMimeType(match[1]);
+  if (!RASTER_IMAGE_MIMES.has(mime)) return;
+  return { mimeType: mime, data: match[2] };
+}
+
 const toolSignatures = new WeakMap();
+const toolResults = new WeakMap();
 const unpairedToolNotes = new WeakSet();
 
 function toolCallSignature(call) {
   return toolSignatures.get(call);
+}
+
+function toolResultRecord(message) {
+  return toolResults.get(message);
 }
 
 function isUnpairedToolHistory(message) {
@@ -222,7 +236,9 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
   function addToolResult(result, call) {
     const value = result.response;
     const content = typeof value === 'string' ? value : canonicalToolJson(value ?? {});
-    messages.push({ role: 'tool', tool_call_id: call.id, content });
+    const message = { role: 'tool', tool_call_id: call.id, content };
+    toolResults.set(message, { name: call.name, hostId: call.hostId ?? call.id, response: value ?? {} });
+    messages.push(message);
   }
 
   function collectToolResult(result) {
@@ -457,6 +473,7 @@ function cacheProfileFor(connection) {
 }
 
 function sendsPromptCacheKey(connection, wireApi = 'chat') {
+  if (wireApi === 'anthropic' || wireApi === 'gemini') return false;
   const profile = cacheProfileFor(connection);
   if (profile === 'off') return false;
   if (profile === 'openai' || profile === 'key-only') return true;
@@ -626,6 +643,6 @@ module.exports = {
   normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, isOpencodeUrl, httpError, postStream,
   CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
-  modelThoughtKind, plainSystemInstructionText,
-  latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory,
+  modelThoughtKind, plainSystemInstructionText, systemInstructionText, isPlainObject, parseDataImageUrl,
+  latestToolBatchUnpaired, toolCallSignature, toolResultRecord, isUnpairedToolHistory,
 };
