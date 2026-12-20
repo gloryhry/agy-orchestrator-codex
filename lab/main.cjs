@@ -79,7 +79,17 @@ function broadcastUiEvent(channel, payload) {
   labShell.broadcast(channel, payload);
 }
 app.once('ready', () => {
-  const unsubscribe = google.onRenewalChange(() => {
+  const retryTimers = new Set();
+  const unsubscribe = google.onRenewalChange(retryAt => {
+    // The regular minute sweep can miss a short retry window. Recheck eligibility at the deadline.
+    if (Number.isFinite(retryAt)) {
+      const retry = setTimeout(() => {
+        retryTimers.delete(retry);
+        renew();
+      }, Math.max(0, retryAt - Date.now()));
+      retry.unref();
+      retryTimers.add(retry);
+    }
     broadcastUiEvent('agy-lab:google-renewal-changed');
     googleQuota.notifyChanged();
   });
@@ -99,6 +109,7 @@ app.once('ready', () => {
   powerMonitor.on('resume', onResume);
   app.once('will-quit', () => {
     clearInterval(timer);
+    for (const retry of retryTimers) clearTimeout(retry);
     powerMonitor.off('resume', onResume);
     unsubscribe();
     unsubscribeSiwcQuota();
@@ -211,10 +222,7 @@ register('google-backup-import', async (text, indexes) => {
     const results = [];
     for (const index of [...new Set(indexes)]) {
       try {
-        const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(20000)]);
-        const profile = await googleBackup.verifyBackup(text, index, { signal });
-        signal.throwIfAborted();
-        const saved = await google.restore(profile);
+        const saved = await google.importBackup(text, index, { signal: operation.signal });
         results.push({ index, email: saved.email, current: saved.current });
       } catch (error) {
         if (operation.signal.aborted) throw error;

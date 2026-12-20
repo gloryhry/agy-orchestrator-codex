@@ -575,6 +575,12 @@ test('rejects manual or cross-protocol duplicate saves while preserving existing
   assert.equal(connections.getConnection(existing.id).wireApi, undefined);
   assert.deepEqual(connections.describeConnections().find(row => row.id === existing.id).efforts, ['low', 'high']);
 
+  // Untouched Chat forms omit wireApi, but their model list is still OpenAI's.
+  assert.throws(() => connections.saveDiscoveredModels({
+    baseUrl, apiKey: 'fixture-key', models: [{ id: 'new' }, { id: 'other', supportsImages: true }],
+  }), /已存在于此地址.*修改接口格式/);
+  assert.equal(fs.readFileSync(file, 'utf8'), withOther);
+
   // Refetch without an explicit format, or explicit OpenAI Chat/Responses, retains the row's protocol.
   for (const request of [
     { baseUrl, apiKey: 'fixture-key', models: [{ id: 'shared', reasoningEfforts: ['low', 'high'], contextTokens: 128000 }] },

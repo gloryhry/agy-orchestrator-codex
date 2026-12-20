@@ -79,6 +79,9 @@ jobs:
           ${{ matrix.python }} -c "import platform, sys, sysconfig;
           target = sysconfig.get_platform() if sys.platform == 'win32' else platform.machine().lower();
           assert target in ('arm64', 'aarch64', 'win-arm64'), target"
+      - name: Check installer imports with macOS system Python
+        if: runner.os == 'macOS'
+        run: /usr/bin/python3 scripts/install.py --help
       - name: Test temporary files and remote server selection
         run: >-
           node --test test/generation-body.test.cjs test/cloud-proxy.test.cjs

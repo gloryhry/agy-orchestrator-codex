@@ -78,3 +78,17 @@ test('does not treat a tool result as a new prompt or ignore invalid historical 
   adaptHistoryAttachments(invalid, false);
   assert.throws(() => messagesFor({ contents: invalid }), /invalid encoded bytes/);
 });
+
+test('adapts a previous tool result sharing a user entry with the current prompt', () => {
+  const current = attachment('application/pdf', 'current');
+  const result = { functionResponse: { name: 'read', id: 'a', response: 'ok',
+    parts: [attachment('image/png', 'old')] } };
+  const contents = [
+    user(text('first')), model({ functionCall: { name: 'read', id: 'a' } }),
+    user(result, text('continue'), current),
+  ];
+  adaptHistoryAttachments(contents, false);
+  assert.match(result.functionResponse.parts[0].text, /omitted/);
+  assert.deepEqual(contents[2].parts.slice(1), [text('continue'), current]);
+  assert.throws(() => messagesFor({ contents }), /does not support this message attachment/);
+});

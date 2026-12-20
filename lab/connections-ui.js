@@ -230,6 +230,11 @@ function wireApiField(row) {
     const chosen = select.value;
     try {
       await api.setWireApi(row.id, chosen);
+      if (sourceId === row.id) {
+        $('wireApi').value = chosen;
+        syncFormatUi();
+        clearModels();
+      }
       $('status').textContent = `${row.model} 改用 ${FORMAT_DESCRIPTIONS[chosen] || chosen} 接口。`;
     } finally {
       await renderConnections();

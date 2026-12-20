@@ -165,3 +165,30 @@ test('surfaces revoked grants, missing aicode scope, and network failures distin
     return true;
   });
 });
+
+test('expired access fallback records rotation before email verification fails', async () => {
+  const rotations = [];
+  await assert.rejects(verifyBackup(JSON.stringify(complete), 0, {
+    onRotation: value => rotations.push(value),
+    fetchImpl: async url => {
+      if (url.endsWith('/tokeninfo')) return json({}, 401);
+      if (url.endsWith('/token')) return json({ ...tokenResponse, refresh_token: 'rotated' });
+      return new Response('proxy page');
+    },
+  }), { renewalReason: 'malformed_response', retryableRenewal: true });
+  assert.deepEqual(rotations, ['rotated']);
+});
+
+test('native profile checks distinguish temporary failures from missing permission', async () => {
+  const { verifyRenewedGoogleProfile } = require('../lab/google-backup.cjs');
+  for (const [fetchImpl, reason] of [
+    [async () => json({}, 503), 'unavailable'],
+    [async () => { throw new Error('offline'); }, 'network'],
+    [async () => new Response('proxy page'), 'malformed_response'],
+    [verifier({ ...info, scope: undefined }), 'missing_scope_data'],
+    [verifier({ ...info, scope: 'email' }), 'missing_scope'],
+  ]) {
+    const expected = reason === 'missing_scope' ? { code: 'GOOGLE_REAUTH_REQUIRED' } : { retryableRenewal: true };
+    await assert.rejects(verifyRenewedGoogleProfile(complete, email, { fetchImpl }), { renewalReason: reason, ...expected });
+  }
+});

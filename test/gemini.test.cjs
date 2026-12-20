@@ -476,3 +476,19 @@ test('rejects Gemini candidate payloads after a terminal finish and keeps usage-
   assert.equal(accepted.find(chunk => chunk.usageMetadata)?.usageMetadata.promptTokenCount, 7);
   assert.equal(accepted.filter(chunk => chunk.candidates?.[0]?.finishReason === 'STOP').length, 1);
 });
+
+test('Gemini retains separate reasoning and candidate counts across partial usage updates', async () => {
+  const { readGemini } = require('../lab/gemini-output.cjs');
+  const frames = [
+    { usageMetadata: { thoughtsTokenCount: 12 } },
+    { usageMetadata: { candidatesTokenCount: 4 }, candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] },
+    { usageMetadata: { thoughtsTokenCount: 10 } },
+    { usageMetadata: { candidatesTokenCount: 0 } },
+  ];
+  const chunks = [];
+  const totals = [];
+  await readGemini(sse(frames.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')),
+    chunk => chunks.push(chunk), { onUsage: counts => totals.push(counts.outputTokenCount) });
+  assert.deepEqual(totals, [12, 16, 14, 10]);
+  assert.deepEqual(chunks.filter(chunk => chunk.usageMetadata).map(chunk => chunk.usageMetadata.candidatesTokenCount), [4, 4, 0]);
+});

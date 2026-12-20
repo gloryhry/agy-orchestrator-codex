@@ -39,6 +39,12 @@ function adaptHistoryAttachments(contents, supportsImages) {
   if (!contents?.length) return;
   const end = completedEnd(contents);
   for (let i = 0; i < end; i++) adaptParts(contents[i].parts, supportsImages);
+  // The last result may share a user entry with the new prompt. Its nested
+  // attachments still belong to the preceding call, unlike direct uploads.
+  if (!end) return;
+  for (const part of contents[end].parts || []) {
+    if (part.functionResponse) adaptParts(part.functionResponse.parts, supportsImages);
+  }
 }
 
 module.exports = { adaptHistoryAttachments };

@@ -364,8 +364,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
       if (key) row.key = key;
       rows.push(row);
     } else if (!isSiwc) {
-      const selected = Boolean(connectionId) || wireApi !== undefined;
-      if (manual || (selected && protocolFamily(connectionId ? effectiveWireApi : wireApi) !== protocolFamily(row.wireApi))) {
+      if (manual || protocolFamily(effectiveWireApi) !== protocolFamily(row.wireApi)) {
         throw new Error(`模型 ${model} 已存在于此地址，请在原连接行修改接口格式或复用该连接。本次未保存。`);
       }
       if (!sameStoredKey(row.key, key, canReplace)) {

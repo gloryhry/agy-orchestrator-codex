@@ -1,5 +1,7 @@
 """Verified desktop language server layouts and role adapters. No runtime assembler needed."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 

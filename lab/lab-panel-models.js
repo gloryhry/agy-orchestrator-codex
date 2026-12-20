@@ -759,6 +759,11 @@
         const description = FORMAT_DESCRIPTIONS[chosen] ?? chosen;
         try {
           await api.setWireApi(row.id, chosen);
+          if (sourceId === row.id) {
+            wireApiSelect.value = chosen;
+            syncFormatUi();
+            clearModels();
+          }
           setStatus(txt(`${row.model} 改用 ${description} 接口。`, `${row.model} now uses ${description}.`));
         } finally { await renderConnections(); }
       }));
