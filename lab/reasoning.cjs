@@ -18,12 +18,17 @@ const VENDOR_EFFORTS = [
   [/^minimax-m3\.1-flash/, MAXIMUM],
   [/^grok-4\.[67]/, EXTENDED],
   [/^grok-4\.5/, STANDARD],
+  [/^gemini-(?:4-)?helium(?:-|$)/, ['minimal', ...EXTENDED]],
   [/^gemini-4-(neon|hydrogen)/, EXTENDED],
   [/^gemini-4-(carbon|argon)/, STANDARD],
-  [/^gemini-3(\.\d+)?-flash/, ['minimal', ...STANDARD]],
+  [/^gemini-3\.1-pro/, STANDARD],
+  [/^gemini-3(?:\.0)?-pro/, ['low', 'high']],
+  [/^gemini-3(?:\.\d+)?-flash/, ['minimal', ...STANDARD]],
   [/^gemini-2\.5-flash/, ['none', ...STANDARD]],
   [/^gemini-2\.5-pro/, STANDARD],
 ];
+
+const WIRE_APIS = Object.freeze(['chat', 'responses', 'anthropic', 'gemini']);
 
 function normalizedModelName(model) {
   return typeof model === 'string' ? model.toLowerCase().split('/').pop() : '';
@@ -37,9 +42,36 @@ function isClaudeModel(model) {
   return /^claude(?:[-.]|$)/.test(normalizedModelName(model));
 }
 
+function isClaudeAdaptiveModel(model) {
+  return /^claude-(?:(?:opus|sonnet|haiku)-(?:[5-9]|4[.-][6-9])|(?:[5-9]|4[.-][6-9])[.-](?:opus|sonnet|haiku))/.test(normalizedModelName(model));
+}
+
+function geminiModelName(model) {
+  return normalizedModelName(model).replace(/^models\//, '');
+}
+
+function usesGeminiThinkingBudget(model) {
+  return /^gemini-2\.5(?:-|$)/.test(geminiModelName(model));
+}
+
+function needsGeminiThoughtSignature(model) {
+  return /^gemini-(?:(?:[3-9]|\d{2,})(?:\.\d+)?|helium)(?:-|$)/.test(geminiModelName(model));
+}
+
+function anthropicEfforts(name) {
+  if (/^claude-(?:opus|sonnet)-(?:[5-9]|4[.-][7-9])|^claude-(?:[5-9]|4[.-][7-9])[.-](?:opus|sonnet)/.test(name)) {
+    return MAXIMUM;
+  }
+  if (/^claude-(?:opus|sonnet)-4[.-]6|^claude-4[.-]6[.-](?:opus|sonnet)/.test(name)) {
+    return [...STANDARD, 'max'];
+  }
+  if (/^claude-(?:3[.-]7|(?:opus|sonnet|haiku)-4|4)(?:[.-]|$)/.test(name)) return STANDARD;
+  return [];
+}
+
 // The standard OpenAI model list does not include reasoning capabilities, so levels are
 // recognised by model name. Aggregators prefix the vendor (`zai/glm-5.3`) and vary the case.
-function knownEfforts(model) {
+function knownEfforts(model, wireApi) {
   const name = normalizedModelName(model);
   switch (name.replace(/-\d{4}-\d{2}-\d{2}$/, '')) {
     case 'gpt-6.3':
@@ -66,20 +98,29 @@ function knownEfforts(model) {
     case 'o3':
     case 'o3-mini':
     case 'o4-mini': return STANDARD;
-    default: return VENDOR_EFFORTS.find(([pattern]) => pattern.test(name))?.[1] ?? [];
+    default: {
+      const vendor = VENDOR_EFFORTS.find(([pattern]) => pattern.test(name))?.[1];
+      if (vendor) return vendor;
+      return wireApi === 'anthropic' ? anthropicEfforts(name.replace(/-\d{4,8}$/, '')) : [];
+    }
   }
 }
 
 // The user's own choice wins (an empty list means the plain model), then the levels the
 // service reported, then the ones known for the model name.
 function effortsFor(connection) {
-  return connection.effortOverride ?? connection.reasoningEfforts ?? knownEfforts(connection.model);
+  return connection.effortOverride ?? connection.reasoningEfforts ?? knownEfforts(connection.model, connection.wireApi);
 }
 
 const OPENAI_ORIGIN = 'https://api.openai.com';
 
 function isOfficialOpenAI(connection) {
-  return new URL(connection.baseUrl).origin === OPENAI_ORIGIN;
+  if (!connection?.baseUrl) return false;
+  try {
+    return new URL(connection.baseUrl).origin === OPENAI_ORIGIN;
+  } catch {
+    return false;
+  }
 }
 
 // The subscription only speaks Responses and the official API picks its format per request,
@@ -95,4 +136,15 @@ function usesResponses(connection, request, effort) {
     (effort !== undefined || request.tools?.length > 0);
 }
 
-module.exports = { effortsFor, usesResponses, isOfficialOpenAI, wireApiChoosable, isOpenAIModel, isClaudeModel };
+function usesAnthropic(connection) {
+  return connection?.authType !== 'siwc' && !isOfficialOpenAI(connection) && connection?.wireApi === 'anthropic';
+}
+
+function usesGemini(connection) {
+  return connection?.authType !== 'siwc' && !isOfficialOpenAI(connection) && connection?.wireApi === 'gemini';
+}
+
+module.exports = {
+  WIRE_APIS, effortsFor, usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, wireApiChoosable,
+  isOpenAIModel, isClaudeModel, isClaudeAdaptiveModel, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
+};

@@ -11,6 +11,37 @@ let availableModels = [];
 const selectedModels = new Set();
 const activeAccount = () => accounts.find(account => account.active);
 const accountName = account => account.account?.email || account.account?.name || 'ChatGPT 账号';
+const BASE_URL_PLACEHOLDERS = {
+  chat: 'http://127.0.0.1:1234/v1',
+  responses: 'https://api.example.com/v1',
+  anthropic: 'https://api.anthropic.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta',
+};
+const FORMAT_DESCRIPTIONS = {
+  chat: 'Chat Completions',
+  responses: 'Responses',
+  anthropic: 'Anthropic Messages',
+  gemini: 'Gemini API',
+};
+let wireApiTouched = false;
+let manualOpen = false;
+
+function detectFormat(urlText) {
+  try {
+    const url = new URL(urlText.trim());
+    const host = url.hostname.toLowerCase();
+    if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
+    if (host === 'generativelanguage.googleapis.com') {
+      const path = url.pathname.replace(/\/+$/, '').toLowerCase();
+      if (!/(?:^|\/)openai(?:\/|$)/.test(path)) return 'gemini';
+    }
+  } catch { /* ignore malformed URL while typing */ }
+  return undefined;
+}
+
+function syncFormatUi() {
+  $('baseUrl').placeholder = BASE_URL_PLACEHOLDERS[$('wireApi').value] || BASE_URL_PLACEHOLDERS.chat;
+}
 
 function cleanError(error) {
   return error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -30,8 +61,14 @@ function updateControls() {
   $('historyMode').disabled = busy;
   $('proxySettings').inert = busy;
   $('mcpSettings').inert = busy;
+  $('wireApi').disabled = busy || sourceMode !== 'custom';
   $('baseUrl').disabled = busy || sourceMode !== 'custom';
   $('apiKey').disabled = busy || sourceMode !== 'custom';
+  $('manualToggle').disabled = busy || sourceMode === 'siwc';
+  $('manualRow').hidden = !manualOpen || sourceMode === 'siwc';
+  $('manualToggle').setAttribute('aria-expanded', String(!$('manualRow').hidden));
+  $('manualModelId').disabled = busy;
+  $('manualAdd').disabled = busy || !$('manualModelId').value.trim();
   $('fetchModels').disabled = busy || (sourceMode === 'siwc' && !activeAccount()?.sharing);
   $('siwcAdd').disabled = busy;
   $('siwcCancel').hidden = !signingIn;
@@ -98,9 +135,19 @@ function clearModels() {
 
 function sourceInput() {
   if (sourceMode === 'siwc') return { authType: 'siwc' };
-  return sourceId
-    ? { connectionId: sourceId }
-    : { baseUrl: $('baseUrl').value, apiKey: $('apiKey').value };
+  if (sourceId) return { connectionId: sourceId };
+  const wireApi = $('wireApi').value || 'chat';
+  return {
+    baseUrl: $('baseUrl').value, apiKey: $('apiKey').value,
+    ...(wireApi !== 'chat' || wireApiTouched ? { wireApi } : {}),
+  };
+}
+
+function savedStatusMessage(saved) {
+  const host = new URL(saved[0].baseUrl);
+  const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
+  return `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单和 Orchestrator Settings。` +
+    (cleartext ? '该地址使用未加密的 HTTP，API Key 和对话会在内网中明文传输。' : '');
 }
 
 async function runBusy(message, operation, status = $('status')) {
@@ -175,13 +222,15 @@ function wireApiField(row) {
   select.className = 'choice';
   select.title = '接口格式';
   select.disabled = busy;
-  for (const [value, label] of [['chat', 'Chat'], ['responses', 'Responses']]) {
+  for (const [value, label] of [['chat', 'Chat'], ['responses', 'Responses'], ['anthropic', 'Claude'], ['gemini', 'Gemini']]) {
     select.append(new Option(label, value, false, (row.wireApi || 'chat') === value));
   }
+  select.value = row.wireApi || 'chat';
   select.onchange = () => runBusy('正在保存…', async () => {
+    const chosen = select.value;
     try {
-      await api.setWireApi(row.id, select.value);
-      $('status').textContent = `${row.model} 改用 ${select.value === 'responses' ? 'Responses' : 'Chat Completions'} 接口。`;
+      await api.setWireApi(row.id, chosen);
+      $('status').textContent = `${row.model} 改用 ${FORMAT_DESCRIPTIONS[chosen] || chosen} 接口。`;
     } finally {
       await renderConnections();
     }
@@ -358,12 +407,42 @@ async function fetchModels() {
   });
 }
 
+async function addManualModel() {
+  const id = $('manualModelId').value.trim();
+  if (busy || sourceMode === 'siwc' || !id) return;
+  if (sourceMode === 'custom' && !$('baseUrl').reportValidity()) return;
+  await runBusy('正在保存模型…', async () => {
+    const saved = await api.saveDiscovered({ ...sourceInput(), models: [{ id }], manual: true });
+    if (saved === null) {
+      $('status').textContent = '已取消，本批更改未保存。';
+      return;
+    }
+    $('manualModelId').value = '';
+    sourceMode = saved[0].authType === 'siwc' ? 'siwc' : 'saved';
+    sourceId = saved[0].id;
+    wireApiTouched = false;
+    $('wireApi').value = saved[0].wireApi || 'chat';
+    $('baseUrl').value = saved[0].baseUrl;
+    $('apiKey').value = '';
+    $('apiKey').placeholder = sourceMode === 'siwc' ? '使用 ChatGPT 订阅授权' : '使用已保存的密钥';
+    syncFormatUi();
+    selectedModels.clear();
+    renderModels();
+    await renderConnections();
+    $('status').textContent = savedStatusMessage(saved);
+  });
+}
+
 function useSavedSource(row) {
   sourceMode = row.authType === 'siwc' ? 'siwc' : 'saved';
   sourceId = row.id;
+  if (sourceMode === 'siwc') manualOpen = false;
+  wireApiTouched = false;
+  $('wireApi').value = row.wireApi || 'chat';
   $('baseUrl').value = row.baseUrl;
   $('apiKey').value = '';
   $('apiKey').placeholder = sourceMode === 'siwc' ? '使用 ChatGPT 订阅授权' : '使用已保存的密钥';
+  syncFormatUi();
   clearModels();
   return fetchModels();
 }
@@ -403,6 +482,9 @@ async function renderConnections() {
       if (sourceId === row.id) {
         sourceId = undefined;
         sourceMode = 'custom';
+        wireApiTouched = false;
+        $('wireApi').value = 'chat';
+        syncFormatUi();
         $('apiKey').placeholder = '本机模型可留空';
         clearModels();
       }
@@ -497,9 +579,15 @@ $('siwcCancel').onclick = () => api.siwcCancelSignIn().catch(reportError);
 $('siwcModels').onclick = () => {
   sourceMode = 'siwc';
   sourceId = undefined;
+  manualOpen = false;
+  wireApiTouched = false;
+  $('wireApi').value = 'chat';
   $('baseUrl').value = 'https://api.openai.com/v1';
   $('apiKey').value = '';
   $('apiKey').placeholder = '使用 ChatGPT 订阅授权';
+  $('manualRow').hidden = true;
+  $('manualToggle').setAttribute('aria-expanded', 'false');
+  syncFormatUi();
   return fetchModels();
 };
 document.addEventListener('click', event => {
@@ -508,17 +596,47 @@ document.addEventListener('click', event => {
   }
 });
 $('fetchModels').onclick = fetchModels;
+$('manualToggle').onclick = () => {
+  manualOpen = !manualOpen;
+  if (manualOpen) $('manualModelId').focus();
+  updateControls();
+};
+$('manualAdd').onclick = () => void addManualModel();
+$('manualModelId').oninput = updateControls;
+$('manualModelId').onkeydown = event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    void addManualModel();
+  }
+};
 $('newSource').onclick = () => {
   sourceMode = 'custom';
   sourceId = undefined;
+  manualOpen = false;
+  wireApiTouched = false;
+  $('wireApi').value = 'chat';
   $('baseUrl').value = '';
   $('apiKey').value = '';
   $('apiKey').placeholder = '本机模型可留空';
+  $('manualRow').hidden = true;
+  $('manualToggle').setAttribute('aria-expanded', 'false');
+  syncFormatUi();
   $('status').textContent = '';
   clearModels();
   $('baseUrl').focus();
 };
-$('baseUrl').oninput = clearModels;
+$('wireApi').onchange = () => {
+  wireApiTouched = true;
+  syncFormatUi();
+  clearModels();
+};
+$('baseUrl').oninput = () => {
+  if (!wireApiTouched && sourceMode === 'custom') {
+    $('wireApi').value = detectFormat($('baseUrl').value) || 'chat';
+    syncFormatUi();
+  }
+  clearModels();
+};
 $('apiKey').oninput = clearModels;
 $('filter').oninput = renderModels;
 $('models').onchange = event => {
@@ -545,16 +663,16 @@ $('form').onsubmit = event => {
     }
     sourceMode = saved[0].authType === 'siwc' ? 'siwc' : 'saved';
     sourceId = saved[0].id;
+    wireApiTouched = false;
+    $('wireApi').value = saved[0].wireApi || 'chat';
     $('baseUrl').value = saved[0].baseUrl;
     $('apiKey').value = '';
     $('apiKey').placeholder = sourceMode === 'siwc' ? '使用 ChatGPT 订阅授权' : '使用已保存的密钥';
+    syncFormatUi();
     selectedModels.clear();
     renderModels();
     await renderConnections();
-    const host = new URL(saved[0].baseUrl);
-    const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
-    $('status').textContent = `已保存 ${saved.length} 个模型。重启 Antigravity Lab 后刷新模型菜单和 Orchestrator Settings。` +
-      (cleartext ? '该地址使用未加密的 HTTP，API Key 和对话会在内网中明文传输。' : '');
+    $('status').textContent = savedStatusMessage(saved);
   });
 };
 Promise.all([renderConnections(), api.siwcAccounts().then(renderAccounts)]).catch(reportError);

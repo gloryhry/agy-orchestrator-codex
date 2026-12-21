@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { usesResponses, isOfficialOpenAI, isClaudeModel } = require('./reasoning.cjs');
+const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, isClaudeModel } = require('./reasoning.cjs');
 const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-speed.cjs');
 
 const {
@@ -12,6 +12,8 @@ const {
 const { emptyModelOutputError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
 const { isTransientStreamError } = require('./provider-transport.cjs');
 const { generateResponses } = require('./responses.cjs');
+const { generateAnthropic } = require('./anthropic.cjs');
+const { generateGemini } = require('./gemini.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 const { wirePayloadDescriptor } = require('./cache-diagnostics.cjs');
 
@@ -120,6 +122,12 @@ async function generate(options) {
     connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onUsageDiagnostic, onPhase, reasoningEffort, cache,
     canRetryStream, streamRetries, streamRetryDelay,
   } = options;
+  if (usesAnthropic(connection)) {
+    return generateAnthropic(options);
+  }
+  if (usesGemini(connection)) {
+    return generateGemini(options);
+  }
   if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses(options);
   }

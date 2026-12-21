@@ -19,7 +19,8 @@ export const PRICING_PANEL_CSS = `
       .pt-price-add-row{background:color-mix(in srgb,var(--primary) 5%,transparent)}
       .pt-price-input::-webkit-inner-spin-button,.pt-price-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
       .pt-price-custom-tag{display:inline-flex;align-items:center;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:4px;font-weight:var(--agy-fw-medium,500);white-space:nowrap;border:1px solid color-mix(in srgb,var(--primary) 34%,var(--border));background:color-mix(in srgb,var(--primary) 12%,transparent);color:var(--primary)}
-      .pt-price-tier-tag{display:inline-flex;align-items:center;font-size:10.5px;line-height:16px;padding:0 5px;border-radius:4px;white-space:nowrap;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 55%,transparent);color:var(--muted-foreground);cursor:help}`;
+      .pt-price-tier-tag{display:inline-flex;align-items:center;font-size:10.5px;line-height:16px;padding:0 5px;border-radius:4px;white-space:nowrap;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 55%,transparent);color:var(--muted-foreground);cursor:help}
+      .pt-price-tier-tag[data-window=peak]{background:color-mix(in srgb,var(--warning) 14%,transparent);border-color:color-mix(in srgb,var(--warning) 34%,transparent);color:var(--warning)}`;
 
 export const PRICING_PANEL_BODY = `${PRICING_MATCH_SOURCE}
     function Pricing({dashboard}){
@@ -192,22 +193,27 @@ export const PRICING_PANEL_BODY = `${PRICING_MATCH_SOURCE}
               const active=hasScheduled?(pricingMode==='standard'?rate.next:(today>=rate.until?rate.next:rate)):rate;
               const through=promoActive?promoThroughDate(rate.until):'';
               const efforts=[...(models.get(id)||[])].sort((a,b)=>['none','minimal','low','medium','high','xhigh','max','persistent'].indexOf(a)-['none','minimal','low','medium','high','xhigh','max','persistent'].indexOf(b));
-              const isOrchestrator=!active&&/orchestrator/i.test(id);
+              const tod=!isCustom&&active?.timeOfDay?resolveTimeOfDayRate(active,Date.now()):null;
+              const displayRate=tod?.active||active;
+              const isOrchestrator=!displayRate&&/orchestrator/i.test(id);
               const promoTagText=text(\`API 优惠至 \${through}\`,\`API promo thru \${through}\`);
               const showPromoTag=promoActive&&pricingMode==='promo';
               const promoTagTip=showPromoTag?text(\`\${rate.until} 起恢复正式标准价（输入 \${formatUnitRate(rate.next.input)} / 输出 \${formatUnitRate(rate.next.output)}）\`,\`Standard list pricing (\${formatUnitRate(rate.next.input)} in / \${formatUnitRate(rate.next.output)} out) starts \${rate.until}\`):undefined;
-              const longCtx=active?.longContext;
-              const longThresholdK=active?.longContextThreshold?Math.round(active.longContextThreshold/1000):272;
+              const todTagText=tod?(tod.isPeak?text('当前高峰','Peak'):text('当前空闲','Off-peak')):'';
+              const todTagTip=tod?text(\`高峰（北京时间周一至周五 9:00-12:00、14:00-18:00，法定节假日除外）：输入 \${formatUnitRate(tod.peak.input)} / 输出 \${formatUnitRate(tod.peak.output)} / 缓存 \${formatUnitRate(tod.peak.cache)}；空闲（其余时段，半价）：输入 \${formatUnitRate(tod.offPeak.input)} / 输出 \${formatUnitRate(tod.offPeak.output)} / 缓存 \${formatUnitRate(tod.offPeak.cache)}\`,\`Peak (Mon-Fri 09:00-12:00 & 14:00-18:00 Beijing Time, excl. CN public holidays): \${formatUnitRate(tod.peak.input)} in / \${formatUnitRate(tod.peak.output)} out / \${formatUnitRate(tod.peak.cache)} cached; Off-peak (half price): \${formatUnitRate(tod.offPeak.input)} in / \${formatUnitRate(tod.offPeak.output)} out / \${formatUnitRate(tod.offPeak.cache)} cached\`):undefined;
+              const longCtx=displayRate?.longContext;
+              const longThresholdK=displayRate?.longContextThreshold?Math.round(displayRate.longContextThreshold/1000):272;
               const longCtxTip=longCtx?text(\`单次输入超过 \${longThresholdK}K 按长上下文阶梯：输入 \${formatUnitRate(longCtx.input)} / 输出 \${formatUnitRate(longCtx.output)}\${longCtx.cache!=null?\` / 缓存 \${formatUnitRate(longCtx.cache)}\`:''}\`,\`Prompts >\${longThresholdK}K use long-context tier: \${formatUnitRate(longCtx.input)} in / \${formatUnitRate(longCtx.output)} out\${longCtx.cache!=null?\` / \${formatUnitRate(longCtx.cache)} cached\`:''}\`):undefined;
               const isEditing=editingId===id;
-              const cacheWriteTip=active?.cacheWriteTtl==='30m'?text('30 分钟缓存写入','30-minute cache write'):(active?.cacheWriteTtl?text('5 分钟缓存写入','5-minute cache write'):undefined);
+              const cacheWriteTip=displayRate?.cacheWriteTtl==='30m'?text('30 分钟缓存写入','30-minute cache write'):(displayRate?.cacheWriteTtl?text('5 分钟缓存写入','5-minute cache write'):undefined);
               return h('tr',{key:id,'data-model':id,'data-custom':isCustom?'true':undefined},
                 h('td',null,
                   h('div',{className:'pt-price-model'},id),
-                  (efforts.length>0||showPromoTag||isCustom||longCtx)&&h('div',{className:'pt-efforts'},
+                  (efforts.length>0||showPromoTag||isCustom||longCtx||tod)&&h('div',{className:'pt-efforts'},
                     ...efforts.map(effort=>h('span',{key:effort,className:'pt-effort','data-pt-tip':text('思考深度','Reasoning effort')},({none:'None',low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',minimal:'Minimal',persistent:'Persistent',thinking:'Thinking'})[effort]||effort)),
                     isCustom&&h('span',{className:'pt-price-custom-tag','data-testid':'agy-price-custom-tag'},text('自定义','Custom')),
                     showPromoTag&&h('span',{className:'pt-price-promo-tag','data-active':'true','data-testid':'agy-price-promo-tag','data-pt-tip':promoTagTip},promoTagText),
+                    tod&&h('span',{className:'pt-price-tier-tag','data-testid':'agy-price-tod-tag','data-window':tod.isPeak?'peak':'offpeak','data-pt-tip':todTagTip},todTagText),
                     longCtx&&h('span',{className:'pt-price-tier-tag','data-pt-tip':longCtxTip},\`>\${longThresholdK}K\`))),
                 isOrchestrator
                   ?h('td',{colSpan:5,className:'numeric pt-muted'},text('按实际规划 / 执行模型计价','Priced by underlying planner / execution model'))
@@ -222,10 +228,10 @@ export const PRICING_PANEL_BODY = `${PRICING_MATCH_SOURCE}
                           h('button',{type:'button',className:'pt-price-act','data-tone':'primary','data-testid':'agy-price-save','aria-label':text('保存','Save'),'data-pt-tip':text('保存 (USD)','Save (USD)'),disabled:saving,onClick:()=>{void saveEdit(id);}},checkSvg),
                           h('button',{type:'button',className:'pt-price-act','data-testid':'agy-price-cancel','aria-label':text('取消','Cancel'),'data-pt-tip':text('取消','Cancel'),disabled:saving,onClick:cancelEdit},closeSvg))))
                     :h(R.Fragment,null,
-                      ...[active?.input,active?.output,active?.cache,active?.cacheWrite].map((value,index)=>h('td',{key:index,className:'numeric','data-pt-tip':index===3?cacheWriteTip:undefined},formatUnitRate(value))),
+                      ...[displayRate?.input,displayRate?.output,displayRate?.cache,displayRate?.cacheWrite].map((value,index)=>h('td',{key:index,className:'numeric','data-pt-tip':index===3?cacheWriteTip:undefined},formatUnitRate(value))),
                       h('td',{className:'numeric'},
                         h('div',{className:'pt-price-actions'},
-                          h('button',{type:'button',className:'pt-price-act','data-testid':'agy-price-edit','aria-label':text('编辑价格','Edit price'),'data-pt-tip':text('编辑单价 (USD / 1M)','Edit price (USD / 1M)'),disabled:busy||saving,onClick:()=>startEdit(id,active)},editSvg),
+                          h('button',{type:'button',className:'pt-price-act','data-testid':'agy-price-edit','aria-label':text('编辑价格','Edit price'),'data-pt-tip':text('编辑单价 (USD / 1M)','Edit price (USD / 1M)'),disabled:busy||saving,onClick:()=>startEdit(id,displayRate)},editSvg),
                           isDirectCustom&&h('button',{type:'button',className:'pt-price-act','data-tone':isRemovableOnly?'danger':undefined,'data-testid':isRemovableOnly?'agy-price-delete':'agy-price-reset','aria-label':isRemovableOnly?text('删除','Delete'):text('恢复默认','Reset default'),'data-pt-tip':isRemovableOnly?text('删除自定义价格','Delete custom price'):text('恢复默认价格','Reset to default'),disabled:busy||saving,onClick:()=>{void resetRow(id,rate?.overrideKey);}},isRemovableOnly?trashSvg:resetSvg),
                           rate?.source&&h('a',{href:rate.source,target:'_blank',rel:'noopener noreferrer','aria-label':t('官方价格'),'data-pt-tip':t('官方价格'),className:'pt-price-act'},icon('open_in_new',14))))));
             })))));

@@ -103,3 +103,67 @@ test('discovers reasoning efforts from Codex and proxy metadata fields', async c
     { id: 'proxy-thinking', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
   ]);
 });
+
+test('discovers Anthropic and Gemini models with protocol headers, pagination, and filtering', async context => {
+  const anthropicRequests = [];
+  const anthropicUrl = await serverFor((request, response) => {
+    anthropicRequests.push({ url: request.url, headers: request.headers });
+    response.setHeader('content-type', 'application/json');
+    if (!request.url.includes('after_id=')) {
+      response.end(JSON.stringify({
+        data: [{
+          id: 'claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5', max_input_tokens: 200000,
+          capabilities: { image_input: { supported: true } },
+        }],
+        has_more: true, last_id: 'claude-sonnet-4-5',
+      }));
+    } else {
+      response.end(JSON.stringify({
+        data: [{ id: 'claude-opus-4-7', display_name: 'Claude Opus 4.7', max_input_tokens: 1000000 }],
+        has_more: false,
+      }));
+    }
+  }, context);
+  const anthropicModels = await discoverModels({ baseUrl: anthropicUrl, apiKey: 'sk-ant-key', wireApi: 'anthropic' });
+  assert.equal(anthropicRequests[0].url, '/v1/models?limit=1000');
+  assert.equal(anthropicRequests[1].url, '/v1/models?limit=1000&after_id=claude-sonnet-4-5');
+  assert.equal(anthropicRequests[0].headers['x-api-key'], 'sk-ant-key');
+  assert.equal(anthropicRequests[0].headers['anthropic-version'], '2023-06-01');
+  assert.equal(anthropicRequests[0].headers.authorization, undefined);
+  assert.deepEqual(anthropicModels, [
+    { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7', contextTokens: 1000000, providerContextTokens: 1000000 },
+    { id: 'claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5', contextTokens: 200000, providerContextTokens: 200000, supportsImages: true },
+  ]);
+
+  const geminiRequests = [];
+  const geminiUrl = await serverFor((request, response) => {
+    geminiRequests.push({ url: request.url, headers: request.headers });
+    response.setHeader('content-type', 'application/json');
+    if (!request.url.includes('pageToken=page2')) {
+      response.end(JSON.stringify({
+        models: [
+          { name: 'models/gemini-3-flash', displayName: 'Gemini 3 Flash', inputTokenLimit: 1048576, supportedGenerationMethods: ['generateContent', 'countTokens'] },
+          { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+        ],
+        nextPageToken: 'page2',
+      }));
+    } else {
+      response.end(JSON.stringify({
+        models: [
+          { name: 'models/gemini-4-neon', displayName: 'Gemini 4 Neon', inputTokenLimit: 1048576, supportedGenerationMethods: ['streamGenerateContent'] },
+        ],
+      }));
+    }
+  }, context);
+  const geminiModels = await discoverModels({
+    baseUrl: geminiUrl.replace(/\/v1$/, ''), apiKey: 'AIza-key', wireApi: 'gemini',
+  });
+  assert.equal(geminiRequests[0].url, '/v1beta/models?pageSize=1000');
+  assert.equal(geminiRequests[1].url, '/v1beta/models?pageSize=1000&pageToken=page2');
+  assert.equal(geminiRequests[0].headers['x-goog-api-key'], 'AIza-key');
+  assert.equal(geminiRequests[0].headers.authorization, undefined);
+  assert.deepEqual(geminiModels, [
+    { id: 'gemini-3-flash', displayName: 'Gemini 3 Flash', contextTokens: 1048576, providerContextTokens: 1048576 },
+    { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', contextTokens: 1048576, providerContextTokens: 1048576 },
+  ]);
+});

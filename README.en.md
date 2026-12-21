@@ -4,6 +4,10 @@
 
 This fork prepares native release packages for Antigravity 2.41.1 on macOS Apple Silicon, Windows x64, and Linux amd64. It also carries upstream Windows ARM64 and Linux ARM64 support; that does not expand the fork installer architectures. The desktop app integrates third-party models in the native model picker and Orchestrator and can switch between saved Google and ChatGPT accounts. The desktop app has its own identifier (`com.local.agy-lab`), data directory, and `agy-lab://` sign-in callback. The CLI keeps its own model configuration, credentials, and sessions.
 
+- **Native Third-Party Models**: Connect OpenAI-compatible APIs (Chat Completions / Responses), Claude (Anthropic Messages), Google Gemini REST API, and ChatGPT subscriptions (experimental) alongside official models in the same session, with reasoning levels, Fast / Ultra Fast speed variants, and per-conversation Orchestrator picks.
+- **Multi-Account & Quotas**: Save and manually switch between multiple Google and ChatGPT accounts, with quota views in settings and the native indicator.
+- **Isolated by Default, Optional Sync**: Desktop Lab uses its own app ID (`com.local.agy-lab`), data directory, and `agy-lab://` callback; the CLI keeps its own config and sessions. Global rules and Skills are shared automatically, while conversations, projects, and global MCP can be synced optionally.
+
 > **Third-party models added in Lab are unavailable in Antigravity cloud sessions.** [Remote Agents](https://antigravity.google/docs/remote-agents/) run on Google's servers and cannot access the model connections on your computer.
 
 > **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. The repository provides source code, local build scripts, and experimental installers built by GitHub Actions. Bundled components remain subject to their respective licenses. You can also build your own copy using an Antigravity package you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility.

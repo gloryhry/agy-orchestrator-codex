@@ -23,7 +23,7 @@ Configuration, conversations, and tool state live under `~/.agy-lab-cli/` (overr
 
 1. Run `agy-lab init` to create a sample config and print its path (if `agy-lab` is not on `PATH`, use the full path printed by the installer). The default `local` mode uses Lab models and requires no Google sign-in.
 2. Edit `connections.json` with your provider's `baseUrl`, `model`, and API key env var name `apiKeyEnv` (omit for keyless local services). Each connection has a unique ID and optional fields:
-   - `wireApi`: `chat` or `responses`
+   - `wireApi`: `chat` (OpenAI Chat Completions, default), `responses` (OpenAI Responses), `anthropic` (Claude Anthropic Messages), or `gemini` (Google Gemini REST API)
    - `contextTokens`: context window size
    - `effortOverride`: reasoning effort override
    - `supportsImages: true` (in Google mode, set only for models that accept images)

@@ -217,7 +217,7 @@ test('discover adds provider models with their reported settings and refresh kee
   fs.writeFileSync(file, JSON.stringify(rows));
   const requests = service.requests.length;
   assert.deepEqual(await createModelCatalog(dir, open()).refresh(), ['gone：服务未列出模型 retired']);
-  // Connections with the same address and key share a single request.
+  // Connections with the same address, key, and protocol share a single request.
   assert.equal(service.requests.length, requests + 1);
   assert.ok(service.requests.every(request => request.authorization === 'Bearer local-test-key'));
   const refreshed = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -288,6 +288,39 @@ test('a pending refresh preserves concurrent adds, edits, deletions and source c
   respond(2);
   assert.deepEqual(await repeat, ['newmodel']);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).length, 4);
+});
+
+test('refresh separates OpenAI, Anthropic, and Gemini discovery endpoints on the same address', async t => {
+  const dir = directory(t);
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ url: req.url, headers: req.headers });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.headers['x-goog-api-key']) {
+      res.end(JSON.stringify({ models: [{ name: 'models/gemini-2.5-pro', inputTokenLimit: 1048576 }] }));
+    } else if (req.headers['x-api-key']) {
+      res.end(JSON.stringify({ data: [{ id: 'claude-sonnet-4-5', max_input_tokens: 200000 }], has_more: false }));
+    } else {
+      res.end(JSON.stringify({ data: [{ id: 'gpt-4o', context_length: 128000 }] }));
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}/v1`;
+  const file = path.join(dir, 'connections.json');
+  fs.writeFileSync(file, JSON.stringify([
+    { id: 'oa', model: 'gpt-4o', baseUrl: base, apiKeyEnv: 'MULTI_KEY' },
+    { id: 'cl', model: 'claude-sonnet-4-5', baseUrl: base, apiKeyEnv: 'MULTI_KEY', wireApi: 'anthropic' },
+    { id: 'gm', model: 'gemini-2.5-pro', baseUrl: base, apiKeyEnv: 'MULTI_KEY', wireApi: 'gemini' },
+  ]));
+  const report = await createModelCatalog(dir, openCliConnections(dir, { MULTI_KEY: 'key' })).refresh();
+  assert.deepEqual(report, []);
+  assert.equal(requests.length, 3);
+  const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(rows[0].contextTokens, 128000);
+  assert.equal(rows[1].contextTokens, 200000);
+  assert.equal(rows[2].contextTokens, 1048576);
 });
 
 test('discover refuses to add results if the source changed while fetching', async t => {

@@ -26,6 +26,12 @@ function computeModelIdentity(raw) {
     );
     src = replaceOnce(
       src,
+      "    const g4=tail.match(/(?:gemini[\\s-]*4[\\s-]*)?(neon|carbon|argon|hydrogen)$/);",
+      "    const g4=tail.match(/(?:gemini[\\s-]*(?:4[\\s-]*)?)?(neon|carbon|argon|hydrogen|helium)$/);",
+      'dashboard.mjs computeModelIdentity orchestrator helium',
+    );
+    src = replaceOnce(
+      src,
       `function requestQuotaPoolKey(modelLabel = '', hasArgonPool = false) {
   const raw = String(modelLabel || '');`,
       `function requestQuotaPoolKey(modelLabel = '', hasArgonPool = false) {
@@ -153,7 +159,8 @@ function computeModelIdentity(raw) {
     const speedTag = speedMatch ? speedMatch[1].replace(/\\s+/g, ' ').replace(/\\b\\w/g, ch => ch.toUpperCase()) : '';
     const suffix = speedTag && !new RegExp(\`\\\\b\${speedTag.replace(/\\s+/g, '\\\\s+')}$\`, 'i').test(base) ? \` \${speedTag}\` : '';
     if (base) return \`\${base}\${suffix}\`;
-  }`,
+  }
+  if (/^gemini[\\s-]+(?:4[\\s-]+)?helium(?:$|[\\s-])/i.test(clean)) return 'Helium';`,
       'context.mjs shortModelName external models',
     );
     src = replaceOnce(
@@ -198,8 +205,18 @@ function computeModelIdentity(raw) {
     const speedTag = speedMatch ? speedMatch[1].replace(/\\s+/g, ' ').replace(/\\b\\w/g, ch => ch.toUpperCase()) : '';
     const suffix = speedTag && !new RegExp(\`\\\\b\${speedTag.replace(/\\s+/g, '\\\\s+')}$\`, 'i').test(base) ? \` \${speedTag}\` : '';
     if (base) stripped = \`\${base}\${suffix}\`;
-  }`,
+  }
+  if (/^gemini[\\s-]+(?:4[\\s-]+)?helium(?:$|[\\s-])/i.test(stripped)) return 'Helium';`,
     'subagents.mjs shortSubagentModel external models',
+  ));
+
+  await patchFile(path.join(libDir, 'ai-provider.mjs'), src => replaceOnce(
+    src,
+    `const GEMINI_THINKING_LEVEL_MODEL_RE = /(?:^|\\/)gemini-(?:[3-9]|\\d{2,}|neon|carbon|hydrogen|argon)(?:$|[._-])/i;
+const GEMINI_XHIGH_MODEL_RE = /(?:^|\\/)gemini-(?:[4-9]|\\d{2,}|neon|carbon|hydrogen|argon)(?:$|[._-])/i;`,
+    `const GEMINI_THINKING_LEVEL_MODEL_RE = /(?:^|\\/)gemini-(?:[3-9]|\\d{2,}|neon|carbon|hydrogen|argon|helium)(?:$|[._-])/i;
+const GEMINI_XHIGH_MODEL_RE = /(?:^|\\/)gemini-(?:[4-9]|\\d{2,}|neon|carbon|hydrogen|argon|helium)(?:$|[._-])/i;`,
+    'ai-provider.mjs gemini helium thinking level',
   ));
 
   await patchFile(path.join(libDir, 'analytics.mjs'), src => {
@@ -271,7 +288,8 @@ export async function adaptExternalModelFrontend(libDir, { patchFile, replaceOnc
           const speedTag = speedMatch ? speedMatch[1].replace(/\\s+/g, ' ').replace(/\\b\\w/g, ch => ch.toUpperCase()) : '';
           const suffix = speedTag && !new RegExp(\`\\\\b\${speedTag.replace(/\\s+/g, '\\\\s+')}$\`, 'i').test(base) ? \` \${speedTag}\` : '';
           if (base) return \`\${base}\${suffix}\`;
-        }`,
+        }
+        if (/^gemini[\\s-]+(?:4[\\s-]+)?helium(?:$|[\\s-])/i.test(clean)) return 'Helium';`,
       'native-ui.js shortModelFallback external models',
     );
     src = replaceOnce(
@@ -290,4 +308,11 @@ export async function adaptExternalModelFrontend(libDir, { patchFile, replaceOnc
       'native-ui.js resolveComposerQuotaBuckets external exclusion',
     );
   });
+
+  await patchFile(path.join(libDir, 'native-panels.js'), src => replaceOnce(
+    src,
+    "      if(/^gemini-(?:4[-_.])?hydrogen(?:$|[-_.])/i.test(base))return ['low','medium','high','xhigh'];",
+    "      if(/^gemini-(?:4[-_.])?helium(?:$|[-_.])/i.test(base))return ['minimal','low','medium','high','xhigh'];\n      if(/^gemini-(?:4[-_.])?hydrogen(?:$|[-_.])/i.test(base))return ['low','medium','high','xhigh'];",
+    'native-panels.js helium reasoning efforts',
+  ));
 }

@@ -1335,6 +1335,72 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   assert.equal(estimateCost({ model: 'gpt-5.4-ultra · api.openai.com (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
   assert.equal(estimateCost({ model: 'gpt-6.2-sol-spark · api.openai.com (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
 
+  // DeepSeek V4.1 Flash time-of-day pricing: peak ($0.30/$0.006/$1.20) Mon-Fri 01:00-04:00 & 06:00-10:00 UTC, off-peak half-price.
+  for (const iso of ['2026-12-18T01:00:00Z', '2026-12-18T03:59:59Z', '2026-12-18T06:00:00Z', '2026-12-18T09:59:59Z']) {
+    const ts = Date.parse(iso);
+    for (const pricingMode of ['standard', 'promo']) {
+      assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: ts, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 1e6 }, rates, { pricingMode }), 1.5, `deepseek peak ${iso} ${pricingMode}`);
+      assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: ts, inputTokens: 0, cacheReadTokens: 1e6, outputTokens: 0 }, rates, { pricingMode }), 0.006, `deepseek peak cache ${iso} ${pricingMode}`);
+    }
+  }
+  for (const iso of ['2026-12-18T00:59:59Z', '2026-12-18T04:00:00Z', '2026-12-18T05:59:59Z', '2026-12-18T10:00:00Z', '2026-12-18T18:00:00Z']) {
+    const ts = Date.parse(iso);
+    for (const pricingMode of ['standard', 'promo']) {
+      assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: ts, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 1e6 }, rates, { pricingMode }), 0.75, `deepseek offpeak ${iso} ${pricingMode}`);
+      assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: ts, inputTokens: 0, cacheReadTokens: 1e6, outputTokens: 0 }, rates, { pricingMode }), 0.003, `deepseek offpeak cache ${iso} ${pricingMode}`);
+    }
+  }
+  const offPeakWeekendSat = Date.parse('2026-12-19T02:00:00Z');
+  const offPeakWeekendSun = Date.parse('2026-12-20T07:00:00Z');
+  const offPeakHolidayNewYear = Date.parse('2027-01-01T02:00:00Z');
+  const offPeakHolidaySpring = Date.parse('2027-02-08T07:00:00Z');
+  const offPeakHolidayNational = Date.parse('2027-10-01T02:00:00Z');
+  const peakNormalMonday = Date.parse('2027-01-04T02:00:00Z');
+  for (const ts of [offPeakWeekendSat, offPeakWeekendSun, offPeakHolidayNewYear, offPeakHolidaySpring, offPeakHolidayNational]) {
+    assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: ts, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 0.15);
+  }
+  assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: peakNormalMonday, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 0.3);
+  for (const model of [
+    'deepseek/deepseek-v4.1-flash-1214 · openrouter.ai (High)',
+    'deepseek-ai/DeepSeek-V4.1-Flash · siliconflow.cn (Low)',
+    'deepseek-v4-1-flash · relay.example (Max)',
+    'deepseek-v4-flash · api.deepseek.com (High)',
+  ]) {
+    assert.equal(estimateCost({ model, timestampMs: peakNormalMonday, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 1e6 }, rates, { pricingMode: 'standard' }), 1.5, model);
+  }
+  for (const model of ['deepseek-v4.1 · api.deepseek.com (High)', 'deepseek-chat · api.deepseek.com (High)', 'deepseek-flash-fast · api.deepseek.com (High)']) {
+    assert.equal(estimateCost({ model, timestampMs: peakNormalMonday, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null, model);
+  }
+  const { estimateCacheSavingsUsd } = await importLib('pricing.mjs');
+  assert.equal(estimateCacheSavingsUsd([{ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: peakNormalMonday, cacheReadTokens: 1e6 }], rates, { pricingMode: 'standard' }), 0.3 - 0.006);
+  assert.equal(estimateCacheSavingsUsd([{ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: offPeakWeekendSat, cacheReadTokens: 1e6 }], rates, { pricingMode: 'standard' }), 0.15 - 0.003);
+  pricingStore.setOverride({ model: 'deepseek-flash', input: 0.9, output: 2.1, cache: 0.09 });
+  for (const ts of [peakNormalMonday, offPeakWeekendSat]) {
+    assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: ts, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 1e6 }, pricingStore.get().rates, { pricingMode: 'standard' }), 3);
+  }
+  pricingStore.resetOverride({ model: 'deepseek-flash' });
+  assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: peakNormalMonday, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, pricingStore.get().rates, { pricingMode: 'standard' }), 0.3);
+
+  // Gemini Helium pricing, naming, identity, and 5-level thinkingConfig support.
+  for (const model of [
+    'Gemini Helium (Minimal)',
+    'Gemini Helium (XHigh)',
+    'google/gemini-helium · openrouter.ai (High)',
+    'gemini-helium-001 · generativelanguage.googleapis.com (Minimal)',
+    'gemini-4-helium',
+    'Orchestrator (Gemini Helium)',
+  ]) {
+    assert.equal(estimateCost({ model, inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, rates, { pricingMode: 'standard' }), 1.5 + 0.075 + 7.5, model);
+  }
+  assert.equal(shortModelName('Gemini Helium (High)'), 'Helium');
+  assert.equal(shortSubagentModel('Gemini Helium (Minimal)'), 'Helium');
+  assert.equal(shortModelName('gemini-helium · generativelanguage.googleapis.com (Minimal)'), 'gemini-helium');
+  assert.equal(modelIdentity('Orchestrator (Gemini Helium)').id, 'gemini-pro-orchestrator-helium');
+  const { resolveProtocolReasoningParams } = await importLib('ai-provider.mjs');
+  assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-helium', 'minimal'), { thinkingConfig: { thinkingLevel: 'MINIMAL' } });
+  assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-helium', 'xhigh'), { thinkingConfig: { thinkingLevel: 'XHIGH' } });
+  assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-4-helium', 'medium'), { thinkingConfig: { thinkingLevel: 'MEDIUM' } });
+
   // Manual overrides: persist across reloads & pricing.refresh(), isolate by provider+speed, support custom unpriced models.
   const prevRatesRef = pricingStore.get().rates;
   pricingStore.setOverride({ model: 'gemini-4-neon', input: 3.5, output: 18, cache: 0.2 });
@@ -1431,6 +1497,8 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   assert.equal(allUnstarted.match(remoteGemini), true, 'an untouched local quota cannot exclude remote Google usage');
   assert.equal(allUnstarted.match({ ...remoteGemini, timestampMs: now - 8 * 86400000 }), false);
   const panels = fs.readFileSync(path.join(bundledDir, 'lib', 'native-panels.js'), 'utf8');
+  assert.ok(panels.includes('agy-price-tod-tag') && panels.includes('resolveTimeOfDayRate'), 'bundled Pricing UI must render peak/off-peak tags');
+  assert.ok(panels.includes("helium(?:$|[-_.])/i.test(base))return ['minimal','low','medium','high','xhigh']"), 'bundled native-panels must recognise Gemini Helium 5 efforts');
   const eventDefault = panels.slice(panels.indexOf('const hasActiveRows=Boolean(activeEmail&&raw.some'),
     panels.indexOf('const [userPickedAccount,setUserPickedAccount]=R.useState(()=>hasInitAccount)'));
   const initialAccount = (raw, initialFilter) => vm.runInNewContext(eventDefault + '\naccountFilter', {

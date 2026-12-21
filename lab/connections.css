@@ -68,7 +68,7 @@ section, form { margin-bottom: 20px; }
 .field input { flex: 0 1 300px; }
 .field select { font: inherit; color: inherit; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--field); outline: none; }
 .field select:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
-input[type="url"], input[type="password"], input[type="email"], input[type="search"], input[type="number"] {
+input[type="url"], input[type="password"], input[type="email"], input[type="search"], input[type="number"], input[type="text"] {
   font: inherit; color: inherit; min-width: 0; height: 26px; padding: 0 8px;
   border: 0; border-radius: 6px; background: var(--field); outline: none;
 }

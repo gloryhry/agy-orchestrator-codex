@@ -147,7 +147,7 @@ test('execution overrides stay independent and clearing them leaves the window u
   assert.deepEqual(settings(), [[640000, 1000000], [128000, undefined]]);
 });
 
-test('adds discovered models with an existing connection credential', context => {
+test('adds discovered models with an existing connection credential', async context => {
   const { connections, directory, electron } = desktopConnections(context);
 
   const source = { id: 'existing-connection', baseUrl: 'https://example.test/v1', model: 'existing' };
@@ -204,8 +204,31 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(connections.setWireApi(same.id, 'responses').wireApi, 'responses');
   connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model' }] });
   assert.equal(connections.getConnection(same.id).wireApi, 'responses');
+  assert.equal(connections.setWireApi(same.id, 'anthropic').wireApi, 'anthropic');
+  assert.equal(connections.setWireApi(same.id, 'gemini').wireApi, 'gemini');
   assert.equal(connections.setWireApi(same.id, 'chat').wireApi, undefined);
   assert.throws(() => connections.setWireApi(same.id, 'messages'), /接口格式无效/);
+  const customSaved = connections.saveDiscoveredModels({
+    baseUrl: 'https://api.anthropic.com/v1', apiKey: 'key-1', wireApi: 'anthropic', models: [{ id: 'claude-sonnet-4-5' }],
+  })[0];
+  assert.equal(customSaved.wireApi, 'anthropic');
+  assert.equal(connections.getConnection(customSaved.id).wireApi, 'anthropic');
+  const sameHostModel = connections.saveDiscoveredModels({ connectionId: customSaved.id, models: [{ id: 'claude-opus-4-7' }] })[0];
+  assert.equal(sameHostModel.wireApi, 'anthropic');
+  assert.equal(connections.saveDiscoveredModels({
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: 'key-2', wireApi: 'gemini', models: [{ id: 'gemini-2.5-pro' }],
+  })[0].wireApi, 'gemini');
+  const officialSaved = connections.saveDiscoveredModels({
+    baseUrl: 'https://api.openai.com/v1', apiKey: 'key-3', models: [{ id: 'gpt-5.4' }],
+  })[0];
+  assert.throws(() => connections.setWireApi(officialSaved.id, 'gemini'), /接口格式不可更改/);
+  assert.throws(() => connections.saveDiscoveredModels({
+    baseUrl: 'https://api.openai.com/v1', wireApi: 'anthropic', models: [{ id: 'gpt-5.4' }],
+  }), /接口格式不可更改/);
+  await assert.rejects(
+    connections.discoverModels({ baseUrl: 'https://api.openai.com/v1', wireApi: 'gemini' }),
+    /接口格式不可更改/,
+  );
   // Where a model is listed is the user's choice and survives a refetch.
   assert.equal(connections.setOrchestratorOnly(same.id, true).orchestratorOnly, true);
   connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model' }] });
@@ -503,4 +526,66 @@ test('keeps SIWC and API key connections separate for the same model', async con
 
   assert.equal(connections.setCacheProfile(compatible.id, 'auto').cacheProfile, undefined);
   assert.equal(describe(compatible.id).sendsPromptCacheKey, true);
+});
+
+test('rejects manual or cross-protocol duplicate saves while preserving existing protocol and settings', context => {
+  const { connections, directory } = desktopConnections(context);
+  const baseUrl = 'https://gateway.test/v1';
+  const file = path.join(directory, 'model-connections.json');
+  const models = [{ id: 'shared', contextTokens: 128000, reasoningEfforts: ['medium', 'high'] }];
+  const [existing] = connections.saveDiscoveredModels({ baseUrl, apiKey: 'fixture-key', models });
+  connections.setReasoningEfforts(existing.id, ['low', 'high']);
+  connections.setContextTokens(existing.id, 256000);
+  connections.setImageSupport(existing.id, false);
+  const original = fs.readFileSync(file, 'utf8');
+  const unchanged = () => {
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+    assert.equal(connections.listConnections().length, 1);
+    assert.deepEqual(connections.describeConnections()[0].efforts, ['low', 'high']);
+    assert.equal(connections.getConnection(existing.id).wireApi, undefined);
+  };
+
+  // A manual save must not silently inherit a row of another protocol or erase its reasoning levels.
+  assert.throws(() => connections.saveDiscoveredModels({
+    baseUrl, apiKey: 'fixture-key', wireApi: 'gemini', manual: true,
+    models: [{ id: 'shared', supportsImages: true }],
+  }), /已存在于此地址.*修改接口格式/);
+  unchanged();
+  assert.throws(() => connections.saveDiscoveredModels({
+    connectionId: existing.id, manual: true, models: [{ id: 'shared' }],
+  }), /已存在于此地址.*修改接口格式/);
+  unchanged();
+
+  // Explicit format or a source connection from another protocol family cannot be saved onto the existing row.
+  for (const request of [
+    { baseUrl, apiKey: 'fixture-key', wireApi: 'anthropic', models: [{ id: 'shared' }] },
+    { baseUrl, apiKey: 'fixture-key', wireApi: 'gemini', models: [{ id: 'shared' }] },
+  ]) {
+    assert.throws(() => connections.saveDiscoveredModels(request), /已存在于此地址.*修改接口格式/);
+    unchanged();
+  }
+  const [claude] = connections.saveDiscoveredModels({
+    baseUrl, apiKey: 'fixture-key', wireApi: 'anthropic', models: [{ id: 'other' }],
+  });
+  const withOther = fs.readFileSync(file, 'utf8');
+  assert.throws(() => connections.saveDiscoveredModels({
+    connectionId: claude.id, models: [{ id: 'shared' }],
+  }), /已存在于此地址.*修改接口格式/);
+  assert.equal(fs.readFileSync(file, 'utf8'), withOther);
+  assert.equal(connections.getConnection(existing.id).wireApi, undefined);
+  assert.deepEqual(connections.describeConnections().find(row => row.id === existing.id).efforts, ['low', 'high']);
+
+  // Refetch without an explicit format, or explicit OpenAI Chat/Responses, retains the row's protocol.
+  for (const request of [
+    { baseUrl, apiKey: 'fixture-key', models: [{ id: 'shared', reasoningEfforts: ['low', 'high'], contextTokens: 128000 }] },
+    { baseUrl, apiKey: 'fixture-key', wireApi: 'chat', models: [{ id: 'shared', reasoningEfforts: ['low', 'high'] }] },
+    { baseUrl, apiKey: 'fixture-key', wireApi: 'responses', models: [{ id: 'shared', reasoningEfforts: ['low', 'high'] }] },
+  ]) {
+    const [refreshed] = connections.saveDiscoveredModels(request);
+    assert.equal(refreshed.id, existing.id);
+    assert.equal(connections.getConnection(existing.id).wireApi, undefined);
+    assert.equal(connections.getConnection(existing.id).contextTokens, 256000);
+    assert.deepEqual(connections.describeConnections().find(row => row.id === existing.id).efforts, ['low', 'high']);
+    assert.equal(connections.getConnection(existing.id).supportsImages, false);
+  }
 });

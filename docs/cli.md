@@ -23,7 +23,7 @@
 
 1. 运行 `agy-lab init` 创建示例配置并打印路径（若终端找不到命令，请使用安装器打印的完整路径）。默认 `local` 模式使用 Lab 模型，无需登录 Google。
 2. 编辑 `connections.json`，填入 `baseUrl`、`model` 与存放 API Key 的环境变量名 `apiKeyEnv`（本机免密钥服务可省略）。每个连接有独立 ID，支持以下可选字段：
-   - `wireApi`：`chat` 或 `responses`
+   - `wireApi`：`chat`（OpenAI Chat Completions，默认）、`responses`（OpenAI Responses）、`anthropic`（Claude Anthropic Messages）或 `gemini`（Google Gemini REST API）
    - `contextTokens`：上下文上限
    - `effortOverride`：推理档位覆盖
    - `supportsImages: true`（Google 模式下仅对确认支持图片的模型设置）

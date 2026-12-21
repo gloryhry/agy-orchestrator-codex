@@ -159,6 +159,12 @@ for (const [label, connection, run, path, expectedFailures] of [
   ['Chat Completions API', { baseUrl: 'https://provider.example/v1', model: 'fixture', wireApi: 'chat' }, generate, '/v1/chat/completions', [
     { ...bodyReset, retry: 'stream_reset' }, { ...headerReset, retry: 'before_response' }, bodyReset,
   ]],
+  ['Anthropic Messages API', { baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', wireApi: 'anthropic' }, generate, '/v1/messages', [
+    { ...bodyReset, retry: 'stream_reset' }, { ...headerReset, retry: 'before_response' }, bodyReset,
+  ]],
+  ['Gemini REST API', { baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-pro', wireApi: 'gemini' }, generate, '/v1beta/models/gemini-2.5-pro:streamGenerateContent', [
+    { ...bodyReset, retry: 'stream_reset' }, { ...headerReset, retry: 'before_response' }, bodyReset,
+  ]],
 ]) {
   test(`${label} shares two retries between pre-header and body resets`, async t => {
     const failures = [];
