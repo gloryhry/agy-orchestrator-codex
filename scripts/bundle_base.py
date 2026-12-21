@@ -54,6 +54,15 @@ TEAM_BOUND_ENTITLEMENTS = {
 }
 
 
+LINUX_SOURCE_LAUNCHERS = ("antigravity", "antigravity-app")
+
+
+def has_linux_source_launcher(source):
+    """Recognize official extracted Linux directory layouts without running the launcher."""
+    return any(path.is_file() and not path.is_symlink()
+               for path in (Path(source) / name for name in LINUX_SOURCE_LAUNCHERS))
+
+
 def run(*args):
     subprocess.run([str(value) for value in args], check=True)
 
