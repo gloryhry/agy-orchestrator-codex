@@ -99,7 +99,8 @@ def patch_connection(remote):
             source,
             "        this.socksPort = await getFreeLoopbackPort();\n",
             "        this.socksPort = await getFreeLoopbackPort();\n"
-            "        let labRemote;\n",
+            "        let labRemote;\n"
+            "        this.labRemotePort = undefined;\n",
             "SSH connection attempt",
         )
         source = replace_once(
@@ -122,10 +123,17 @@ def patch_connection(remote):
             f"        labRemote = await {SSH_PROXY}.prepare(this.opts.labHostId, labRoute, this.labExistingForward);\n"
             "        if (labRemote) {\n"
             "            if (labRemote.token) this.secrets.add(labRemote.token);\n"
+            "            this.labRemotePort = labRemote.port;\n"
             "            this.exitOnForwardFailure = false;\n"
             "        }\n"
             "        const script = buildLabScript();\n",
             "SSH forward after route resolution",
+        )
+        source = replace_once(
+            source,
+            "        const { code: kind, explained } = (0, sshArgs_1.classifySshFailure)(this.stderrTail, code);\n",
+            f"        const {{ code: kind, explained }} = (0, sshArgs_1.classifySshFailure)({SSH_PROXY}.stderrForClassification(this.stderrTail, this.labRemotePort), code);\n",
+            "SSH failure classification with Lab forward warning",
         )
         source = replace_once(
             source,

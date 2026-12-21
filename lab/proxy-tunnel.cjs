@@ -221,7 +221,7 @@ async function openSocks5Tunnel(socket, guard, target, signal) {
   else if (type === 3) [boundSize] = await read(1);
   if (!boundSize) throw connectionError('Invalid SOCKS5 proxy bound address');
   await read(boundSize + 2);
-  if (status !== 0) throw connectionError(`SOCKS5 proxy refused CONNECT (status ${status})`);
+  if (status !== 0) throw Object.assign(connectionError(`SOCKS5 proxy refused CONNECT (status ${status})`), { socksStatus: status });
 }
 
 function connectTls({ host, port, family }, socket, { ca } = {}) {

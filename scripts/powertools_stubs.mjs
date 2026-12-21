@@ -224,6 +224,11 @@ export function createExternalAgentService() {
   return { ok: false, labManaged: true };
 }
 `,
+  'native-compat-notice.mjs': `export function buildCompatNoticeCopy() { return {}; }
+export function compatNoticeExpression() { return 'false'; }
+export function compatNoticeSyncExpression() { return 'false'; }
+export function disposeCompatNoticeExpression() { return 'false'; }
+`,
   'relaunch-worker.mjs': `import { resolve } from 'node:path';
 export function samePath(a, b) {
   if (!a || !b) return false;
@@ -233,5 +238,6 @@ export function samePath(a, b) {
 }
 export function verifiedSwitchProfileDir() { return ''; }
 export function resolveSwitchScopePath() { return ''; }
+export function resolveWindowsUserIdentity() { return ''; }
 `,
 });

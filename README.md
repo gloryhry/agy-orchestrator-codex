@@ -72,7 +72,7 @@ npm ci
 python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 ```
 
-入口自动下载、校验一次原包，并连续构建基础版和增强版，输出已存在时停止。本地未提交修改会记录为 `source_dirty: true`，不能汇总为可发布资产。增强版固定使用 [Agy Powertools 2.20.5](https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.20.5)（带汉化）和 Lab 适配的 Context & Speed。CI 从 `scripts/release-inputs.json` 读取两个固定提交，在测试构建、三个平台和正式发布间复用；Powertools 文件校验、界面适配或 Context & Speed 补丁失败即停止。两个提交、Powertools 版本和补丁哈希均写入增强版构建记录。WSL 不纳入自动发行；以下可选中文界面和插件的本机构建方式继续可用。CI 的未登录启动冒烟不代表真实账号登录、Google/ChatGPT 切换或模型交接已经通过验收。
+入口自动下载、校验一次原包，并连续构建基础版和增强版，输出已存在时停止。本地未提交修改会记录为 `source_dirty: true`，不能汇总为可发布资产。增强版固定使用 [Agy Powertools 2.20.9](https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.20.9)（带汉化）和 Lab 适配的 Context & Speed。CI 从 `scripts/release-inputs.json` 读取两个固定提交，在测试构建、三个平台和正式发布间复用；Powertools 文件校验、界面适配或 Context & Speed 补丁失败即停止。两个提交、Powertools 版本和补丁哈希均写入增强版构建记录。WSL 不纳入自动发行；以下可选中文界面和插件的本机构建方式继续可用。CI 的未登录启动冒烟不代表真实账号登录、Google/ChatGPT 切换或模型交接已经通过验收。
 
 ## 上游官方原版兼容性
 
@@ -423,7 +423,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 支持在安装或构建时集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供内置 13 语言界面翻译、紧凑排版、流光动效、用量统计面板、会话分支、消息原位编辑等功能。由于其自带界面翻译，与 `--zh` 中文补丁冲突，构建与安装时只能二选一：
 
 ```sh
-git clone --branch v2.20.5 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.20.9 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 

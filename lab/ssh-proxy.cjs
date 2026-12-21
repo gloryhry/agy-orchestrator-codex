@@ -116,6 +116,15 @@ function forwardRetryDelay(attempt, overrides) {
   return attempt < delays.length ? delays[attempt] : undefined;
 }
 
+// Strips OpenSSH's warning for Lab's own -R forward port before upstream
+// classifySshFailure(), which otherwise matches "remote port forwarding
+// failed" as non-retryable UNKNOWN when a reconnect drops before bootstrap.
+function stderrForClassification(stderr, port) {
+  if (!stderr || !Number.isInteger(port) || port < 1 || port > 65535) return stderr;
+  const pattern = new RegExp(`^\\s*(?:warning:\\s*)?remote port forwarding failed for listen port ${port}\\s*$`, 'i');
+  return stderr.split(/\r\n|\r|\n/).filter(line => !pattern.test(line)).join('\n');
+}
+
 function createSshProxy({ store, gate, hasConnections, warn = () => {}, warnAlias = () => {}, log = console.error }) {
   return {
     // What one connection to `hostId` forwards, checks and offers a new server, or null.
@@ -237,6 +246,7 @@ module.exports = {
   FORWARD_RETRY_DELAYS_MS,
   FORWARD_UNAVAILABLE_MESSAGE,
   forwardRetryDelay,
+  stderrForClassification,
   createGate,
   createSshProxy,
   prepare: (hostId, route, existing) => sshProxy().prepare(hostId, route, existing),

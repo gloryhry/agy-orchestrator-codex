@@ -16,6 +16,7 @@ const {
   UNAVAILABLE_STATUS,
   FORWARD_RETRY_DELAYS_MS,
   forwardRetryDelay,
+  stderrForClassification,
 } = require('../lab/ssh-proxy.cjs');
 const { FORWARD_FUNCTIONS, EXEC_PROXY, bootstrapVars } = require('../lab/ssh.cjs');
 
@@ -496,4 +497,33 @@ test('wget fallback caps retries with -t 1 and skips check on BusyBox wget witho
     `exit 1`,
   );
   assert.equal(busyboxOut, 'ok= nocheck=1');
+});
+
+test('stderrForClassification strips only Lab forward port warnings for the active attempt port', () => {
+  // LF and CRLF, with or without "Warning:" prefix, case-insensitive.
+  assert.equal(
+    stderrForClassification('Warning: remote port forwarding failed for listen port 43210\r\nConnection closed by UNKNOWN port 65535\r\n', 43210),
+    'Connection closed by UNKNOWN port 65535\n',
+  );
+  assert.equal(
+    stderrForClassification('remote port forwarding failed for listen port 43210\nConnection reset by 10.0.0.1 port 22', 43210),
+    'Connection reset by 10.0.0.1 port 22',
+  );
+  assert.equal(
+    stderrForClassification('Warning: Remote Port Forwarding Failed For Listen Port 43210\nPermission denied (publickey).', 43210),
+    'Permission denied (publickey).',
+  );
+
+  // Other ports and prefix-colliding ports are preserved verbatim.
+  const otherPort = 'Warning: remote port forwarding failed for listen port 9999\nConnection closed by UNKNOWN port 65535';
+  assert.equal(stderrForClassification(otherPort, 43210), otherPort);
+  const prefixPort = 'Warning: remote port forwarding failed for listen port 432100\nConnection closed by UNKNOWN port 65535';
+  assert.equal(stderrForClassification(prefixPort, 43210), prefixPort);
+
+  // Invalid/missing port or empty stderr leaves text untouched.
+  assert.equal(stderrForClassification(otherPort, undefined), otherPort);
+  assert.equal(stderrForClassification(otherPort, 0), otherPort);
+  assert.equal(stderrForClassification(otherPort, 70000), otherPort);
+  assert.equal(stderrForClassification(otherPort, 43210.5), otherPort);
+  assert.equal(stderrForClassification('', 43210), '');
 });

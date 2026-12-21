@@ -18,7 +18,7 @@ const FAKE_RENDERER = `
 `;
 
 function findStagedPowertools() {
-  for (const rel of ['build/source/agy-powertools', 'build/source/agy-powertools-2.20.5-verified']) {
+  for (const rel of ['build/source/agy-powertools', 'build/source/agy-powertools-2.20.9-verified', 'build/source/agy-powertools-2.20.5-verified']) {
     const dir = path.join(PROJECT_ROOT, rel);
     if (fs.existsSync(path.join(dir, 'lib', 'native-host.mjs'))) return dir;
   }
@@ -300,11 +300,12 @@ test('Powertools worked labels and tooltips yield to native locale and restore o
   const bundled = await bundlePowertoolsForTests(t);
   if (!bundled) return t.skip('No local Powertools source found');
   const uiSource = fs.readFileSync(path.join(bundled.outputDir, 'lib', 'native-ui.js'), 'utf8');
-  const restore = uiSource.match(/function restoreLabels\(\) \{[\s\S]+?\n    \}/)?.[0];
+  const restore = uiSource.match(/function restoreLabel[\s\S]+?function restoreLabels\([\s\S]+?\n    \}/)?.[0]
+    || uiSource.match(/function restoreLabels\(\) \{[\s\S]+?\n    \}/)?.[0];
   const startIdx = uiSource.indexOf('const { trigger: nativeWorked, label, extraUpdateSpans } = worked;');
   const endIdx = uiSource.indexOf('renderRoot(response, response, response.firstChild, response,', startIdx);
   const snippet = uiSource.slice(startIdx, endIdx);
-  assert.ok(restore && startIdx >= 0 && endIdx > startIdx && snippet.includes('appliedTooltip'));
+  assert.ok(restore && startIdx >= 0 && endIdx > startIdx && (snippet.includes('renderedTooltip') || snippet.includes('appliedTooltip')));
   assert.ok(!snippet.includes('if (label && !nativeLocalized)'));
   function attrElement(attrs = {}) {
     return {
@@ -318,7 +319,9 @@ test('Powertools worked labels and tooltips yield to native locale and restore o
   const trigger = attrElement({ 'data-tooltip-id': 'host-tip' });
   const label = { isConnected: true, textContent: 'Worked for 2s' };
   const extra = { isConnected: true, textContent: '3 updates' };
+  const responseNode = { isConnected: true };
   const context = vm.createContext({
+    response: responseNode,
     worked: { trigger, label, extraUpdateSpans: [extra] },
     nativeLocalized: false,
     changedLabels: new Map(),
