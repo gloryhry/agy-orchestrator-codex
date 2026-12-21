@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { configureClient, exchangeGoogleRefreshToken, isConfigured } = require('../lab/google-oauth.cjs');
+const { configureClient, exchangeGoogleRefreshToken, isConfigured, requestGoogleToken, verifyGoogleToken } = require('../lab/google-oauth.cjs');
 
 const DESKTOP_CLIENT = { client_id: 'test-client-id', client_secret: 'test-client-secret' };
 configureClient(DESKTOP_CLIENT);
@@ -131,7 +131,7 @@ test('distinguishes revoked grants, missing desktop permission, and outages', as
     [() => json({ error: 'invalid_grant', error_description: refreshToken }, 400), /已撤销或需要重新登录/, 'GOOGLE_REAUTH_REQUIRED'],
     [() => json({ error: 'invalid_client' }, 401), /客户端配置/],
     [() => json({ error: 'temporarily_unavailable' }, 503), /暂时不可用/],
-    [() => json({ ...tokenResponse, scope: 'openid email' }), /缺少.*aicode/],
+    [() => json({ ...tokenResponse, scope: 'openid email' }), /缺少.*aicode/, 'GOOGLE_REAUTH_REQUIRED'],
   ];
   for (const [respond, message, code] of cases) {
     await assert.rejects(exchangeGoogleRefreshToken(refreshToken, { fetchImpl: async () => respond() }), error => {
@@ -172,4 +172,59 @@ test('reports network failures without copying credentials or the fetch error', 
     assert.doesNotMatch(error.message, /refresh-token-fixture/);
     return true;
   });
+});
+
+test('retries only verification with independent request deadlines and preserves original expiry', async () => {
+  const signals = new Set();
+  let attempts = 0;
+  const options = { fetchImpl: async (url, { signal }) => {
+    signals.add(signal);
+    if (url.endsWith('/token')) return json({ ...tokenResponse, scope: undefined });
+    if (url.endsWith('/tokeninfo')) return json({ scope: aicode });
+    return ++attempts === 1 ? json({ error: accessToken }, 429) : json(userinfo);
+  } };
+  const candidate = await requestGoogleToken(refreshToken, options);
+  await assert.rejects(verifyGoogleToken(candidate, refreshToken, options), error => {
+    assert.equal(error.renewalStage, 'userinfo');
+    assert.equal(error.renewalReason, 'rate_limit');
+    assert.equal(error.httpStatus, 429);
+    assert.equal(error.retryableRenewal, true);
+    assert.match(error.renewalHint, /核实账号信息/);
+    assert.doesNotMatch(JSON.stringify(error), /access-token-fixture/);
+    return true;
+  });
+  const profile = await verifyGoogleToken(candidate, refreshToken, options);
+  assert.equal(Date.parse(profile.token.expiry), candidate.expiresAt);
+  assert.equal(signals.size, 5);
+});
+
+test('classifies scope failures and honors caller cancellation before the next request', async () => {
+  const candidate = { token: { ...tokenResponse, scope: undefined }, expiresAt: Date.now() + 3600000 };
+  await assert.rejects(verifyGoogleToken(candidate, refreshToken, {
+    fetchImpl: async () => json({ scope: 'email' }),
+  }), { renewalStage: 'scope', renewalReason: 'missing_scope', code: 'GOOGLE_REAUTH_REQUIRED', httpStatus: 200 });
+  let calls = 0;
+  await assert.rejects(verifyGoogleToken(candidate, refreshToken, {
+    fetchImpl: async () => { calls++; }, signal: AbortSignal.abort(),
+  }), { name: 'AbortError' });
+  assert.equal(calls, 0);
+});
+
+test('malformed Google responses never request reauthorization', async () => {
+  for (const stage of ['token', 'scope', 'userinfo']) {
+    for (const invalid of [new Response('<html>Proxy error</html>'), json({})]) {
+      const fetchImpl = async url => {
+        if (url.endsWith('/token') && stage !== 'token') {
+          return json({ ...tokenResponse, scope: stage === 'scope' ? undefined : aicode });
+        }
+        return invalid;
+      };
+      await assert.rejects(exchangeGoogleRefreshToken(refreshToken, { fetchImpl }), error => {
+        assert.equal(error.renewalStage, stage);
+        assert.equal(error.retryableRenewal, true);
+        assert.doesNotMatch(error.renewalHint, /重新授权|重新登录|Proxy error/);
+        return true;
+      });
+    }
+  }
 });

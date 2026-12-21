@@ -32,12 +32,15 @@ function geminiSignatureFrom(signature) {
   }
 }
 
-function normalizeGeminiUsage(usageMetadata) {
+function normalizeGeminiUsage(usageMetadata, output = {}) {
   if (!isPlainObject(usageMetadata)) return undefined;
-  const hasCandidates = Number.isSafeInteger(usageMetadata.candidatesTokenCount);
-  const hasThoughts = Number.isSafeInteger(usageMetadata.thoughtsTokenCount);
+  // Gemini may update just one cumulative counter in a later frame.
+  const hasCandidates = Number.isSafeInteger(usageMetadata.candidatesTokenCount) && usageMetadata.candidatesTokenCount >= 0;
+  const hasThoughts = Number.isSafeInteger(usageMetadata.thoughtsTokenCount) && usageMetadata.thoughtsTokenCount >= 0;
+  if (hasCandidates) output.candidates = usageMetadata.candidatesTokenCount;
+  if (hasThoughts) output.thoughts = usageMetadata.thoughtsTokenCount;
   const outputTokens = hasCandidates || hasThoughts
-    ? (hasCandidates ? usageMetadata.candidatesTokenCount : 0) + (hasThoughts ? usageMetadata.thoughtsTokenCount : 0)
+    ? (output.candidates ?? 0) + (output.thoughts ?? 0)
     : undefined;
   return {
     ...(usageMetadata.promptTokenCount !== undefined && { prompt_tokens: usageMetadata.promptTokenCount }),
@@ -116,6 +119,7 @@ async function emitTextParts(textParts, emit, state) {
 
 async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
   const observeUsage = usageTracker(onUsage);
+  const outputCounts = {};
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   const state = { hasTextBroadcast: false };
@@ -145,7 +149,7 @@ async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbac
     }
     const rawUsage = event.usageMetadata ?? target.usageMetadata;
     if (rawUsage) {
-      const report = observeUsage(normalizeGeminiUsage(rawUsage));
+      const report = observeUsage(normalizeGeminiUsage(rawUsage, outputCounts));
       if (report) {
         usage = report;
         if (report.advanced) providerIdle?.progress();

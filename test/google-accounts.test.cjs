@@ -59,14 +59,14 @@ test('prepares backup credentials before the manual threshold and leaves the cur
 
   assert.equal((await accounts.list()).accounts[1].needsRefresh, undefined);
   await accounts.renewSavedAccounts();
-  assert.deepEqual(calls, ['soon', 'expired', 'undated']);
+  assert.deepEqual(calls, ['expired', 'undated', 'soon']);
   assert.equal(slot.value, encoded(current));
   assert.equal(slot.writes, 0);
   assert.equal(restart.count, 0);
 
   await accounts.switchTo(expiring.id_token_email);
   assert.equal(slot.value, value(expiring.id_token_email, 'soon-renewed'));
-  assert.deepEqual(calls, ['soon', 'expired', 'undated']);
+  assert.deepEqual(calls, ['expired', 'undated', 'soon']);
 });
 
 test('switches to other accounts while a background request runs and shares a request for its target', async t => {

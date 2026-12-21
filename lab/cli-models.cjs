@@ -6,7 +6,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { discoverModels } = require('./model-discovery.cjs');
 const { CHATGPT, parseRows, readRows, setCliSpeedMode, speedRestriction, writeRows } = require('./cli-config.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
-const { MODEL_PREFIX, resolveVariant } = require('./native-models.cjs');
+const { MODEL_PREFIX, contextTokensOf, resolveVariant } = require('./native-models.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { SUBSCRIPTION_SPEEDS, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
@@ -43,13 +43,17 @@ function newId(model, taken) {
 }
 
 // Desktop keeps a size the user set and replaces reported reasoning levels on every fetch.
-function applyReport(raw, reported, previous = raw) {
+function applyReport(raw, reported, previous = raw, report) {
   if (isDeepStrictEqual(raw.reasoningEfforts, previous.reasoningEfforts)) {
     if (reported.reasoningEfforts?.length) raw.reasoningEfforts = reported.reasoningEfforts;
     else delete raw.reasoningEfforts;
   }
   if (raw.contextTokens === undefined && previous.contextTokens === undefined && reported.contextTokens) {
-    raw.contextTokens = reported.contextTokens;
+    if (report && !contextTokensOf(reported.contextTokens)) {
+      report.push(`${raw.id}：服务上报的上下文大小 ${reported.contextTokens} 不在 8K 到 10M 范围内，已跳过该项设置。`);
+    } else {
+      raw.contextTokens = reported.contextTokens;
+    }
   }
   if (raw.supportsImages === undefined && typeof reported.supportsImages === 'boolean') {
     raw.supportsImages = reported.supportsImages;
@@ -148,7 +152,7 @@ function createModelCatalog(directory, connections) {
         const update = updates.get(row.id);
         if (update && row.model === update.row.model && sameConnection(row, update.row)) {
           const before = structuredClone(values[index]);
-          applyReport(values[index], update.reported, update.raw);
+          applyReport(values[index], update.reported, update.raw, report);
           if (!isDeepStrictEqual(values[index], before)) changed = true;
         }
       }

@@ -60,9 +60,9 @@ test('saved credentials still require an identity even if the current login lack
   assert.equal(writes(), 1);
 });
 
-test('an in-flight renewal cannot write back if the native identity becomes unknown', async t => {
+test('an unknown live identity permits only an encrypted rotation checkpoint for the saved account', async t => {
   const email = 'saved@example.test';
-  const { accounts, slot, seedStore, storageFile } = fixture(t, {
+  const { accounts, slot, seedStore, stored, storageFile } = fixture(t, {
     refresh: async (_token, { onRotation }) => {
       slot.value = unidentified();
       await onRotation('rotated');
@@ -72,10 +72,11 @@ test('an in-flight renewal cannot write back if the native identity becomes unkn
   const expired = payload(email, 'fixture-refresh');
   expired.token.expiry = '2000-01-01T00:00:00Z';
   seedStore({ accounts: [{ email, value: encoded(expired) }] });
-  const before = fs.readFileSync(storageFile);
   await accounts.renewSavedAccounts();
   assert.equal(slot.value, unidentified());
-  assert.deepEqual(fs.readFileSync(storageFile), before);
+  assert.equal(slot.writes + slot.removals, 0);
+  assert.deepEqual(stored().accounts, [{ email, value: encoded(expired), pendingRefreshToken: 'rotated' }]);
+  assert.doesNotMatch(fs.readFileSync(storageFile, 'utf8'), /rotated|saved@example/);
   assert.deepEqual((await accounts.list()).accounts, [{ email, current: false, needsRefresh: true }]);
 });
 

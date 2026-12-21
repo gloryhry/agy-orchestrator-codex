@@ -353,3 +353,28 @@ test('explains a timed-out or rejected check of a saved access token', async () 
     message: /请重新登录这个账号/, code: 'GOOGLE_ACCESS_REJECTED',
   });
 });
+
+test('a rejected access token cannot suppress a scheduled retry or be used as fallback', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let checks = 0;
+  let attempts = 0;
+  const { accounts, slot, current, saved } = await preflightFixture(t, {
+    fetchImpl: async () => {
+      checks++;
+      return Response.json({}, { status: 401 });
+    },
+    refresh: async () => {
+      if (++attempts === 1) throw Object.assign(new Error('offline'), { retryableRenewal: true });
+      return payload('saved@example.test', 'renewed');
+    },
+  });
+  await assert.rejects(accounts.switchTo(saved.id_token_email), /offline/);
+  assert.equal(checks, 1);
+  assert.equal(slot.value, current);
+  now += 30_000;
+  await accounts.renewSavedAccounts();
+  assert.equal(attempts, 2);
+  assert.equal((await accounts.list()).accounts[0].refreshError, undefined);
+  assert.equal(slot.value, current);
+});

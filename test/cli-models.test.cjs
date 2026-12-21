@@ -225,6 +225,21 @@ test('discover adds provider models with their reported settings and refresh kee
   assert.deepEqual(refreshed[1].reasoningEfforts, ['low', 'high']);
 });
 
+test('refresh reports unsupported context sizes without blocking unrelated model updates', async t => {
+  const dir = directory(t);
+  const service = await provider(t, [
+    { id: 'small', context_length: 4096 },
+    { id: 'normal', context_length: 64000 },
+  ]);
+  const file = path.join(dir, 'connections.json');
+  fs.writeFileSync(file, JSON.stringify(['small', 'normal'].map(id => ({ id, model: id, baseUrl: service.baseUrl }))));
+  const report = await createModelCatalog(dir, openCliConnections(dir, {})).refresh();
+  assert.match(report[0], /small.*4096/);
+  const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(rows[0].contextTokens, undefined);
+  assert.equal(rows[1].contextTokens, 64000);
+});
+
 test('a pending refresh preserves concurrent adds, edits, deletions and source changes', async t => {
   const dir = directory(t);
   const replies = [];

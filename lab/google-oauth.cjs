@@ -38,113 +38,138 @@ function requestSignal(signal) {
   return signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000);
 }
 
-function temporaryFailure(message) {
-  return Object.assign(new Error(message), { retryableRenewal: true, renewalHint: message });
+const stageNames = { identity: '核实账号身份', token: '刷新令牌', scope: '核实授权范围', userinfo: '核实账号信息' };
+
+function failure(stage, reason, message, status) {
+  return Object.assign(new Error(message), {
+    renewalStage: stage, renewalReason: reason, renewalHint: stageNames[stage] + '失败。' + message,
+    ...(status && { httpStatus: status }),
+    ...(['timeout', 'network', 'unavailable', 'rate_limit', 'malformed_response', 'missing_scope_data', 'invalid_token', 'invalid_expiry'].includes(reason) && { retryableRenewal: true }),
+    ...(['invalid_grant', 'missing_scope'].includes(reason) && { code: 'GOOGLE_REAUTH_REQUIRED' }),
+  });
 }
 
-async function googleJson(url, options, fetchImpl, signal) {
+async function googleJson(stage, url, options, fetchImpl, parentSignal) {
+  const signal = requestSignal(parentSignal);
   let response;
   let body;
   try {
+    signal.throwIfAborted();
     response = await fetchImpl(url, { ...options, signal, redirect: 'error' });
-    body = await response.json().catch(() => null);
+    body = await response.json().catch(error => {
+      if (!(error instanceof SyntaxError)) throw error;
+      return null;
+    });
     signal.throwIfAborted();
   } catch (error) {
     if (signal.aborted) {
-      if (signal.reason?.name === 'TimeoutError') throw temporaryFailure('连接 Google 超时，请检查网络后重试。');
-      throw error;
+      if (signal.reason?.name !== 'TimeoutError') throw signal.reason;
+      throw failure(stage, 'timeout', '连接 Google 超时，请检查网络后重试。', response?.status);
     }
-    throw temporaryFailure('无法连接 Google 或读取响应，请检查网络后重试。');
+    if (stage === 'identity') {
+      const reason = error?.name === 'TimeoutError' ? 'timeout' : 'network';
+      throw failure(stage, reason, '未能从 Google 取得验证结果，请检查网络后重试。', response?.status);
+    }
+    throw failure(stage, 'network', '无法连接 Google 或读取响应，请检查网络后重试。', response?.status);
+  }
+  const { status } = response;
+  if (status === 429 || status >= 500 || status === 408) {
+    throw failure(stage, status === 429 ? 'rate_limit' : 'unavailable', 'Google 服务暂时不可用，请稍后重试。', status);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw failure(stage, 'malformed_response', 'Google 返回的数据格式异常，请稍后重试。', status);
   }
   return { response, body };
 }
 
-function tokenError(response, body) {
-  if (body?.error === 'invalid_grant') {
-    return Object.assign(new Error('Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。'), {
-      code: 'GOOGLE_REAUTH_REQUIRED',
-    });
+function tokenError({ status }, body) {
+  if (body?.error === 'invalid_client') return failure('token', 'invalid_client', 'Google 未接受 OAuth 客户端配置。', status);
+  if (body?.error === 'invalid_grant' || status === 401) {
+    const reason = body?.error === 'invalid_grant' ? 'invalid_grant' : 'unauthorized';
+    return failure('token', reason, 'Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。', status);
   }
-  if (body?.error === 'invalid_client') return new Error('Google 未接受 OAuth 客户端配置。');
-  if (response.status === 401) {
-    return new Error('Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。');
-  }
-  if (response.status === 429 || response.status >= 500) {
-    return temporaryFailure('Google 服务暂时不可用，请稍后重试。');
-  }
-  return new Error(`Google 拒绝了令牌请求（HTTP ${response.status}）。`);
+  return failure('token', 'rejected', `Google 拒绝了令牌请求（HTTP ${status}）。`, status);
+}
+
+function googleTokenInfo(accessToken, fetchImpl, signal, stage = 'identity') {
+  return googleJson(stage, TOKENINFO_URL, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+  }, fetchImpl, signal);
 }
 
 async function requireDesktopScope(token, fetchImpl, signal) {
   let scopes = token.scope;
+  let status;
   if (scopes == null) {
-    const { response, body } = await googleJson(TOKENINFO_URL, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token.access_token}`,
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-    }, fetchImpl, signal);
-    if (response.status === 429 || response.status >= 500) {
-      throw temporaryFailure('Google 服务暂时不可用，请稍后重试。');
-    }
-    if (!response.ok) throw new Error(`无法向 Google 核实账号授权范围（HTTP ${response.status}），请稍后重试。`);
+    const { response, body } = await googleTokenInfo(token.access_token, fetchImpl, signal, 'scope');
+    status = response.status;
+    if (!response.ok) throw failure('scope', 'rejected', `无法向 Google 核实账号授权范围（HTTP ${status}），请稍后重试。`, status);
     scopes = body?.scope;
   }
-  if (typeof scopes !== 'string') throw new Error('Google 未返回账号授权范围，请稍后重试。');
+  if (typeof scopes !== 'string' || !scopes.trim()) throw failure('scope', 'missing_scope_data', 'Google 未返回账号授权范围，请稍后重试。', status);
   if (!scopes.split(/\s+/).includes(AICODE_SCOPE)) {
-    throw new Error('该账号缺少 Antigravity 桌面版所需的 aicode 权限，请使用「添加 Google 账号」重新授权。');
+    throw failure('scope', 'missing_scope', '该账号缺少 Antigravity 桌面版所需的 aicode 权限，请使用「添加 Google 账号」重新授权。', status);
   }
 }
 
-async function exchangeGoogleRefreshToken(refreshToken, {
-  client = desktopClient, fetchImpl = proxyFetch, signal, onRotation, savedProfile,
+async function requestGoogleToken(refreshToken, {
+  client = desktopClient, fetchImpl = proxyFetch, signal, onRotation,
 } = {}) {
-  if (typeof refreshToken !== 'string' || !refreshToken) throw new Error('缺少 Refresh Token。');
+  if (typeof refreshToken !== 'string' || !refreshToken) throw failure('token', 'missing_token', '缺少 Refresh Token。');
   if (typeof client?.client_id !== 'string' || !client.client_id) {
-    throw new Error('这份构建未配置 Google OAuth 客户端，无法导入 Refresh Token；请使用官方安装器或通过「添加 Google 账号」登录。');
+    throw failure('token', 'missing_client', '这份构建未配置 Google OAuth 客户端，无法导入 Refresh Token；请使用官方安装器或通过「添加 Google 账号」登录。');
   }
-  const combined = requestSignal(signal);
   const form = new URLSearchParams({
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
     client_id: client.client_id,
   });
   if (client.client_secret) form.set('client_secret', client.client_secret);
-  const { response, body } = await googleJson(TOKEN_URL, {
+  const { response, body } = await googleJson('token', TOKEN_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: form,
-  }, fetchImpl, combined);
+  }, fetchImpl, signal);
   if (!response.ok) throw tokenError(response, body);
+  // A successful exchange can invalidate the old refresh token even if the access token is unusable.
+  if (onRotation && typeof body.refresh_token === 'string' && body.refresh_token && body.refresh_token !== refreshToken) {
+    await onRotation(body.refresh_token);
+  }
   if (typeof body?.access_token !== 'string' || !body.access_token ||
       typeof body.token_type !== 'string' || body.token_type.toLowerCase() !== 'bearer' ||
       !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0 ||
       (body.refresh_token !== undefined && (typeof body.refresh_token !== 'string' || !body.refresh_token))) {
-    throw new Error('Google 返回的访问令牌格式无效。');
+    throw failure('token', 'invalid_token', 'Google 返回的访问令牌格式无效。', response.status);
   }
   const expiresAt = Date.now() + body.expires_in * 1000;
   if (!Number.isFinite(expiresAt) || expiresAt > 8640000000000000) {
-    throw new Error('Google 返回的访问令牌有效期无效。');
+    throw failure('token', 'invalid_expiry', 'Google 返回的访问令牌有效期无效。', response.status);
   }
-  // The old token may already be invalid while the account's identity checks are still pending.
-  if (onRotation && body.refresh_token && body.refresh_token !== refreshToken) {
-    await onRotation(body.refresh_token);
-  }
-  await requireDesktopScope(body, fetchImpl, combined);
-  const info = await googleJson(USERINFO_URL, {
+  const { access_token, refresh_token, scope, id_token } = body;
+  return { token: { access_token, refresh_token, scope, id_token }, expiresAt };
+}
+
+async function verifyGoogleToken({ token: body, expiresAt }, refreshToken, {
+  fetchImpl = proxyFetch, signal, savedProfile,
+} = {}) {
+  await requireDesktopScope(body, fetchImpl, signal);
+  const info = await googleJson('userinfo', USERINFO_URL, {
     method: 'GET',
     headers: { authorization: `Bearer ${body.access_token}` },
-  }, fetchImpl, combined);
+  }, fetchImpl, signal);
   if (!info.response.ok) {
-    if (info.response.status === 429 || info.response.status >= 500) {
-      throw temporaryFailure('Google 服务暂时不可用，请稍后重试。');
-    }
-    throw new Error('无法读取 Google 账号信息，请使用「添加 Google 账号」重新授权。');
+    throw failure('userinfo', 'rejected', '无法读取 Google 账号信息，请使用「添加 Google 账号」重新授权。', info.response.status);
   }
   const email = typeof info.body?.email === 'string' ? info.body.email.trim().toLowerCase() : '';
-  if (info.body?.email_verified !== true || !/^[^\s@]+@[^\s@]+$/.test(email)) {
-    throw new Error('Google 未返回已验证的邮箱，请使用「添加 Google 账号」重新授权。');
+  if (typeof info.body.email_verified !== 'boolean' || !/^[^\s@]+@[^\s@]+$/.test(email)) {
+    throw failure('userinfo', 'malformed_response', 'Google 未返回已验证的邮箱，账号信息不完整，请稍后重试。', info.response.status);
+  }
+  if (!info.body.email_verified) {
+    throw failure('userinfo', 'unverified_email', 'Google 未返回已验证的邮箱，请使用「添加 Google 账号」重新授权。', info.response.status);
   }
   const token = {
     access_token: body.access_token,
@@ -164,4 +189,9 @@ async function exchangeGoogleRefreshToken(refreshToken, {
   };
 }
 
-module.exports = { AICODE_SCOPE, clientId, configureClient, exchangeGoogleRefreshToken, isConfigured };
+async function exchangeGoogleRefreshToken(refreshToken, options) {
+  const candidate = await requestGoogleToken(refreshToken, options);
+  return verifyGoogleToken(candidate, refreshToken, options);
+}
+
+module.exports = { googleTokenInfo, googleFailure: failure, requestGoogleToken, verifyGoogleToken, AICODE_SCOPE, clientId, configureClient, exchangeGoogleRefreshToken, isConfigured };
