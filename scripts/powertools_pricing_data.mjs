@@ -2,6 +2,7 @@
 // OpenAI source verified from https://developers.openai.com/api/docs/pricing on 2026-12-06.
 // DeepSeek V4.1 Flash source verified from https://api-docs.deepseek.com/quick_start/pricing on 2026-12-18.
 // Gemini Helium source verified from https://aistudio.google.com/docs/pricing on 2026-12-18.
+// Tencent Hunyuan Hy4 / Hy4-Flash source verified from https://cloud.tencent.com/document/product/1759/115456 on 2026-12-19.
 
 export const OPENAI_PRICING_SOURCE = 'https://developers.openai.com/api/docs/pricing';
 export const OPENAI_PRICING_VERIFIED_AT = '2026-12-06';
@@ -10,6 +11,8 @@ export const DEEPSEEK_PRICING_SOURCE = 'https://api-docs.deepseek.com/quick_star
 export const DEEPSEEK_PRICING_VERIFIED_AT = '2026-12-18';
 export const GEMINI_PRICING_SOURCE = 'https://aistudio.google.com/docs/pricing';
 export const GEMINI_PRICING_VERIFIED_AT = '2026-12-18';
+export const TENCENT_PRICING_SOURCE = 'https://cloud.tencent.com/document/product/1759/115456';
+export const TENCENT_PRICING_VERIFIED_AT = '2026-12-19';
 export const DEEPSEEK_FLASH_TIME_OF_DAY = Object.freeze({
   // Peak: 01:00-04:00 & 06:00-10:00 UTC (09:00-12:00 & 14:00-18:00 UTC+8), Mon-Fri excl. CN public holidays.
   utcOffsetMinutes: 480,
@@ -39,6 +42,19 @@ function geminiRate({ model, input, cache, output }) {
     output,
     source: GEMINI_PRICING_SOURCE,
     verifiedAt: GEMINI_PRICING_VERIFIED_AT,
+    external: true,
+  });
+}
+
+function tencentRate({ model, input, cache, output, until, next, timeZone }) {
+  return Object.freeze({
+    model,
+    input,
+    cache,
+    output,
+    ...(until && next ? { until, next: Object.freeze({ ...next }), timeZone } : {}),
+    source: TENCENT_PRICING_SOURCE,
+    verifiedAt: TENCENT_PRICING_VERIFIED_AT,
     external: true,
   });
 }
@@ -141,6 +157,21 @@ export const EXTERNAL_PRICING_BASELINE = Object.freeze([
   // Google Gemini Helium (official standard paid-tier rate; superseded automatically if live pricing.refresh() publishes it).
   geminiRate({ model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5 }),
   geminiRate({ model: 'gemini-4-helium', input: 1.5, cache: 0.075, output: 7.5 }),
+  // Tencent Hunyuan Hy4 / Hy4-Flash (TokenHub list rates; 50% promo through 2026-12-31 23:59:59 Beijing Time).
+  tencentRate({
+    model: 'hy4-flash',
+    input: 0.035, cache: 0.0015, output: 0.1405,
+    until: '2027-01-01',
+    timeZone: 'Asia/Shanghai',
+    next: { input: 0.07, cache: 0.003, output: 0.281 },
+  }),
+  tencentRate({
+    model: 'hy4',
+    input: 0.417, cache: 0.021, output: 1.2505,
+    until: '2027-01-01',
+    timeZone: 'Asia/Shanghai',
+    next: { input: 0.834, cache: 0.042, output: 2.501 },
+  }),
 ]);
 
 // The pricing table and usage estimates run in separate processes and use the same model identity.
@@ -229,6 +260,7 @@ const pacificPricingDate = new Intl.DateTimeFormat('en-US', {
 });
 
 function pricingDate(timestampMs, timeZone) {
+  if (timeZone === 'Asia/Shanghai') return new Date(timestampMs + 8 * 3600000).toISOString().slice(0, 10);
   if (timeZone !== 'America/Los_Angeles') return new Date(timestampMs).toISOString().slice(0, 10);
   const parts = Object.fromEntries(pacificPricingDate.formatToParts(timestampMs)
     .map(({ type, value }) => [type, value]));

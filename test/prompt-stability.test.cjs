@@ -781,3 +781,18 @@ test('unscoped requests with allowedFunctionNames narrow tools without emitting 
   assert.deepEqual(wire.tools.map(item => item.name), ['read_file']);
   assert.equal(wire.tool_choice, undefined);
 });
+
+test('a rejected tool declaration cannot poison later requests in the same session', () => {
+  for (const describeUnavailable of [false, true]) {
+    const stability = new PromptStability();
+    const send = request => {
+      const result = stability.apply('c1', request, { describeUnavailable });
+      return requestFor({ model: 'gpt-test' }, result.request, 'low', result);
+    };
+    const first = send(agyRequest(BASE, ['read_file']));
+    assert.throws(() => send(agyRequest(BASE, ['bad_batch', ''])), /tool has no name/);
+    const next = send(agyRequest(BASE, ['read_file']));
+    assert.deepEqual(next.tools, first.tools);
+    assert.deepEqual(next.input, first.input);
+  }
+});

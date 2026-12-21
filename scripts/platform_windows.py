@@ -14,7 +14,7 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2411_ASAR_SHA256,
-    ANTIGRAVITY_2412_ASAR_SHA256,
+    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256,
     ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES,
     assert_ui_exclusive, bundle_chinese, bundle_context_speed, bundle_powertools, extract_zip_safely,
@@ -75,6 +75,10 @@ WINDOWS_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2412_ASAR_SHA256,
         "bin/language_server.exe": "6abd0be88f7091548d910f92d66f6d258531872d4f0e8c903748818f00ef8af3",
     },
+    "2.42.0": {
+        "app.asar": ANTIGRAVITY_2420_ASAR_SHA256,
+        "bin/language_server.exe": "2d697d329d0653b2cc0252898e2bf59e877d977aa9e53e554c89f8a6dc91073c",
+    },
 }
 WINDOWS_ARM64_INPUT_SHA256 = {
     "2.39.0": {
@@ -93,6 +97,10 @@ WINDOWS_ARM64_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2412_ASAR_SHA256,
         "bin/language_server.exe": "cf846dc584c0af6ac4a294a0ade65c39088496cca0ce9f503f370627b42d7f24",
     },
+    "2.42.0": {
+        "app.asar": ANTIGRAVITY_2420_ASAR_SHA256,
+        "bin/language_server.exe": "fc1ad029e0bb07c6aa5799114608e669a4b6f4d89fab465f7aa64e3157f7846c",
+    },
 }
 # The updater uses this same inventory to wait for all native helpers before rebuilding.
 for _version, _architectures in WINDOWS_HELPER_SHA256.items():
@@ -110,6 +118,7 @@ WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.40.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.41.1": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.41.2": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.42.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 

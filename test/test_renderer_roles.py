@@ -562,6 +562,68 @@ const indicator=localPrefs?.get("contextUsageIndicatorEnabled")==="true";
         """)
         self.assertEqual(result, [1204, 1206, 1206, 1204, 1204, [532, 1202, 1205], None])
 
+    def test_242_modern_trigger_memo_deps_row_resolution_and_sends(self):
+        source = (NATIVE_PICKER + MODERN_REQUEST).replace(
+            'function renderTrigger(){\n'
+            '    renderProvider();\n'
+            '    var {selectedModel:g,bestOfNConfig:h,effortIndex:k,hideThinkingEffort:l,orchestratorPlanners:m,orchestratorExecutors:n,orchestratorPlannerIndex:p,orchestratorDefaultPlanner:q,orchestratorPick:r,contextWindow:t}=useCtx(),v=isOrch(g)&&m.length>0,{isServerDefault:w,planner:x}=useRoleState(m,v,r,n,v&&isCoord(g?.modelId)),{label:I,tooltipContent:L,effortLabel:M,hasEffort:N,plannerLabel:O}=(0,F.useMemo)(()=>{var V=g?.label??"No Model Selected",X="",aa="",Z=!1,Y="",W=[];g&&(v?(V="Orchestrator",Y=w?"Default (Gemini Pro)":(Y=m.find(T=>T.value===x)??q)?fmtOpt(Y,p,l):""):(V=g.label));return{label:V,tooltipContent:X,effortLabel:aa,hasEffort:Z,plannerLabel:Y}},[g,h,k,l,v,m,p,q,w,x]);\n'
+            '    return {label:I,tooltipContent:L,plannerLabel:O};\n'
+            '}',
+            'let triggerMemoDeps=null;\n'
+            'const TrackedF={...F,useMemo:(fn,deps)=>{triggerMemoDeps=deps;return fn();}};\n'
+            'function renderTrigger(){\n'
+            '    renderProvider();\n'
+            '    var {selectedModel:g,bestOfNConfig:h,effortIndex:k,hideThinkingEffort:l,orchestratorPlanners:m,orchestratorExecutors:n,orchestratorPlannerIndex:p,orchestratorDefaultPlanner:q,orchestratorPick:r,contextWindow:t}=useCtx(),v=isOrch(g)&&m.length>0,S=isOrch(g)&&m.length>0;S=useRoleState(m,v,r,n,S&&isCoord(g?.modelId));var w=S.isServerDefault,x=S.planner,N=v&&!w?m.find(T=>T.value===x)??q:void 0,{label:I,tooltipContent:L,effortLabel:M,hasEffort:H,plannerLabel:O}=(0,TrackedF.useMemo)(()=>{var V=g?.label??"No Model Selected",X="",aa="",Z=!1,Y="",W=[];g&&(v?(V="Orchestrator",Y=w?"Default (Gemini Pro)":N?fmtOpt(N,p,l):""):(V=g.label));return{label:V,tooltipContent:X,effortLabel:aa,hasEffort:Z,plannerLabel:Y}},[g,h,k,l,v,p,w,N]);\n'
+            '    return {label:I,tooltipContent:L,plannerLabel:O,deps:triggerMemoDeps};\n'
+            '}',
+        ).replace(
+            'function renderOrchestratorRow(){\n'
+            '    renderProvider();\n'
+            '    var a=selected(),{setSelectedModel:b,selectedModel:c,bestOfNConfig:d,effortIndex:f,hideThinkingEffort:g,orchestratorPlanners:h,orchestratorExecutors:k,orchestratorPlannerIndex:l,orchestratorDefaultPlanner:m,orchestratorPick:n,contextWindow:p}=useCtx(),q=isOrch(a)&&h.length>0,r=isOrch(c),t=r&&c&&!c.disabled?c:a,v=q&&isCoord(t.modelId),{defaultPlanner:w,isSettingsCustom:x,isServerDefault:y,planner:z,setOverride:A}=useRoleState(h,q,n,k,v),B=(0,F.useMemo)(()=>q?buildRows(h,l):[],[q,h,l]);\n'
+            '    if(q&&A){var J,I,L;let ea=h.find(ha=>ha.value===w)??m;J=y?void 0:h.find(ha=>ha.value===z)??ea;I=y?"Default (Gemini Pro)":J?fmtOpt(J,l,g):"The Orchestrator\'s own planner";L=()=>{A(x?"default":G.Model.UNSPECIFIED);b(t)};return F.createElement(Sub,{title:"Orchestrator"},F.createElement(Trig,{selected:r,"data-testid":"model-selector-orchestrator","data-model-label":"Orchestrator",onDesktopClick:()=>{b(t)}},F.createElement("span",null,"Orchestrator"),F.createElement("span",{"data-testid":"model-selector-orchestrator-model",className:"min-w-0"},I),F.createElement("span",null,"New")),F.createElement(Pop,{side:"right",align:"start",className:"min-w-56"},F.createElement(PickerMenu,{rows:B,index:l,selected:r?J:void 0,defaultOption:v?{selected:r&&y,onPick:L}:void 0,defaultModelOption:ea,onPick:ha=>{ha=ha.value;A((v?x&&ha===ea?.value:ha===ea?.value)?G.Model.UNSPECIFIED:ha);b(t)},submenuCollisionBoundary:"viewport",hideThinkingEffort:g,veKey:"v211"})))}',
+            'const chrome={i18n:{getMessage:id=>id==="100"?"Loading models":"Native planner"}};\n'
+            'function renderOrchestratorRow(){\n'
+            '    renderProvider();\n'
+            '    var a=selected(),{setSelectedModel:b,selectedModel:c,bestOfNConfig:d,effortIndex:f,hideThinkingEffort:g,orchestratorPlanners:h,orchestratorExecutors:k,orchestratorPlannerIndex:l,orchestratorDefaultPlanner:m,orchestratorPick:n,hasModelIcons:mi,contextWindow:p}=useCtx(),q=isOrch(a)&&h.length>0,r=isOrch(c),u={keptRow:r&&c&&!c.disabled?c:a},v=q&&isCoord(u.keptRow.modelId),st=useRoleState(h,q,n,k,v),w=st.defaultPlanner,x=st.isSettingsCustom,y=st.isServerDefault,z=st.planner,A=st.setOverride,B=(0,F.useMemo)(()=>q?buildRows(h,l):[],[q,h,l]),ea=h.find(ha=>ha.value===w)??m,J=y?void 0:h.find(ha=>ha.value===z)??ea;\n'
+            '    if(q&&A){var I,L;let t=u.keptRow;I=chrome.i18n.getMessage("101");I=y?"Default (Gemini Pro)":J?fmtOpt(J,l,g):I;L=()=>{A(x?"default":G.Model.UNSPECIFIED);b(t)};return F.createElement(Sub,{title:"Orchestrator"},F.createElement(Trig,{selected:r,"data-testid":"model-selector-orchestrator","data-model-label":"Orchestrator",onDesktopClick:()=>{b(t)}},F.createElement("span",null,"Orchestrator"),F.createElement("span",{"data-testid":"model-selector-orchestrator-model",className:"min-w-0"},I),F.createElement("span",null,"New")),F.createElement(Pop,{side:"right",align:"start",className:"min-w-56"},F.createElement(PickerMenu,{rows:B,index:l,selected:r?J:void 0,defaultOption:v?{selected:r&&y,onPick:L}:void 0,defaultModelOption:ea,onPick:ha=>{ha=ha.value;A((v?x&&ha===ea?.value:ha===ea?.value)?G.Model.UNSPECIFIED:ha);b(t)},submenuCollisionBoundary:"viewport",hideThinkingEffort:g,veKey:"v211"})))}',
+        ).replace(
+            'let y=choices(r,"orchestrator",t),z=choices(r,"executor",t),A=532,B=525;if(n==="default")var x={planner:G.Model.UNSPECIFIED,executor:G.Model.UNSPECIFIED,defaultPlanner:A,defaultExecutor:B};else x=eligible(n,y),x={planner:x!==G.Model.UNSPECIFIED?x:eligible(p,y),executor:eligible(q,z),defaultPlanner:A,defaultExecutor:B}}x=pair(d,x)}else x=void 0;return x},[m,d,r,n,p,q,t]);',
+            'let pl=choices(r,"orchestrator",t),el=choices(r,"executor",t),A=532,B=525;if(n==="default")var res={planner:G.Model.UNSPECIFIED,executor:G.Model.UNSPECIFIED,defaultPlanner:A,defaultExecutor:B};else res=eligible(n,pl),res={planner:res!==G.Model.UNSPECIFIED?res:eligible(p,pl),executor:eligible(q,el),defaultPlanner:A,defaultExecutor:B}}res=pair(d,res)}else res=void 0;return res},[m,d,r,n,p,q,t]);',
+        ).replace(
+            'const on=true,h=undefined,cc=config(a,{orchestratorModels:on,fallbackConversationId:h}),\n'
+            '    restricted=false,otherReason=void 0,\n'
+            '    reason=restricted?otherReason:workspaceReason??(machineLoading?"The models of this machine are still loading.":void 0);',
+            'const on=true,h=undefined,{config:cc,orchestratorRequest:orq}=resolveConfig(a,{orchestratorModels:on,fallbackConversationId:h}),'
+            'loading=chrome.i18n.getMessage("100"),restricted=false,otherReason=void 0,branchBlocked=false,branchReason=void 0,empty=void 0,'
+            'reason=restricted?otherReason:branchBlocked?branchReason:workspaceReason??empty??(machineLoading?loading:void 0),{dismissed:done}={};',
+        )
+        patched = patch_source(source)
+        result = run_renderer(patched, """
+            choose(532, "planner");
+            choose(1205, "executor");
+            const active = renderTrigger();
+            const row = renderOrchestratorRow();
+            const sent = send(resolveConfig("conv"));
+            current = "9999:1205";
+            const unavailable = renderTrigger();
+            source.serverUserConfigReceived = false;
+            const blockedReason = composer("conv").reason;
+            console.log(JSON.stringify({
+                activeLabel: active.plannerLabel,
+                unavailableLabel: unavailable.plannerLabel,
+                depsChangedOnUnavailable: active.deps.some((v, i) => !Object.is(v, unavailable.deps[i])),
+                rowModel: row.children[0].children[1].children[0],
+                sent,
+                blockedReason,
+            }));
+        """)
+        self.assertEqual(result["activeLabel"], "Model 532 / Model 1205")
+        self.assertEqual(result["unavailableLabel"], "Unavailable / Model 1205")
+        self.assertTrue(result["depsChangedOnUnavailable"])
+        self.assertEqual(result["rowModel"], "Model 532 / Model 1205")
+        self.assertEqual(result["sent"], {"revision": 1, "planModel": 532, "executionModel": 1205})
+        self.assertIn("Orchestrator Settings", result["blockedReason"])
+
     def test_unknown_selection_persistence_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "Unsupported runtime"):
             patch_source(NATIVE_PICKER)

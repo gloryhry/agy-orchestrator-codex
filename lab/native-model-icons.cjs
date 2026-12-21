@@ -121,25 +121,69 @@ const PROVIDER_ICONS = Object.freeze({
 
 const OPENAI_ICON_DETAILS = PROVIDER_ICONS.openai;
 
-const MODEL_ICON_RULES = [
-  [/(?:^|\/)(?:openai\/|gpt(?:[-.\s_]|$)|o[1-9](?:[-.\s_]|$)|chatgpt|codex(?:[-.\s_]|$))/i, PROVIDER_ICONS.openai],
-  [/(?:^|[/.])(?:claude(?:[-.\s_]|$)|anthropic(?=[/.]))/i, PROVIDER_ICONS.claude],
-  [/(?:^|\/)(?:gemini(?:[-.\s_]|$)|gemma(?:[-.\s_]|$)|google\/)/i, PROVIDER_ICONS.gemini],
-  [/(?:^|\/)(?:deepseek(?:[-.\s_]|$)|deepseek-ai\/)/i, PROVIDER_ICONS.deepseek],
-  [/(?:^|\/)(?:grok(?:[-.\s_]|$)|x-?ai\/)/i, PROVIDER_ICONS.grok],
-  [/(?:^|\/)(?:qwen(?:\d|[-.\s_]|$)|qwq(?:[-.\s_]|$)|qvq(?:[-.\s_]|$)|qwen\/)/i, PROVIDER_ICONS.qwen],
-  [/(?:^|\/)(?:(?:chat)?glm(?:\d|[-.\s_]|$)|zhipu(?:[-.\s_]|$)|z-?ai(?:-org)?\/|thudm\/)/i, PROVIDER_ICONS.zai],
-  [/(?:^|\/)(?:kimi(?:[-.\s_]|$)|moonshot(?:[-.\s_]|$)|moonshotai\/)/i, PROVIDER_ICONS.kimi],
-  [/(?:^|\/)(?:minimax(?:[-.\s_]|$)|abab\d|minimax\/)/i, PROVIDER_ICONS.minimax],
-  [/(?:^|\/)(?:doubao(?:[-.\s_]|$)|bytedance(?:-seed)?\/)/i, PROVIDER_ICONS.doubao],
-  [/(?:^|\/)(?:llama(?:\d|[-.\s_]|$)|meta-llama\/|meta\/)/i, PROVIDER_ICONS.meta],
-  [/(?:^|\/)(?:(?:mistral|mixtral|codestral|pixtral|ministral|devstral|magistral)(?:[-.\s_]|$)|mistralai\/)/i, PROVIDER_ICONS.mistral],
-  [/(?:^|\/)(?:command(?:[-.\s_]|$)|c4ai(?:[-.\s_]|$)|cohere(?:-ai)?\/)/i, PROVIDER_ICONS.cohere],
-  [/(?:^|\/)(?:sonar(?:[-.\s_]|$)|pplx(?:[-.\s_]|$)|perplexity\/)/i, PROVIDER_ICONS.perplexity],
-  [/(?:^|\/)(?:step-\d|stepfun\/)/i, PROVIDER_ICONS.stepfun],
-  [/(?:^|\/)(?:hunyuan(?:[-.\s_]|$)|tencent\/)/i, PROVIDER_ICONS.hunyuan],
+// Stage 2 vendor namespaces (matched right-to-left on slash path segments, e.g. `openrouter` → `deepseek`).
+const VENDOR_NAMESPACES = Object.freeze({
+  openai: PROVIDER_ICONS.openai,
+  anthropic: PROVIDER_ICONS.claude,
+  google: PROVIDER_ICONS.gemini,
+  deepseek: PROVIDER_ICONS.deepseek,
+  'deepseek-ai': PROVIDER_ICONS.deepseek,
+  xai: PROVIDER_ICONS.grok,
+  'x-ai': PROVIDER_ICONS.grok,
+  qwen: PROVIDER_ICONS.qwen,
+  alibaba: PROVIDER_ICONS.qwen,
+  tongyi: PROVIDER_ICONS.qwen,
+  zai: PROVIDER_ICONS.zai,
+  'z-ai': PROVIDER_ICONS.zai,
+  'zai-org': PROVIDER_ICONS.zai,
+  zhipu: PROVIDER_ICONS.zai,
+  zhipuai: PROVIDER_ICONS.zai,
+  thudm: PROVIDER_ICONS.zai,
+  bigmodel: PROVIDER_ICONS.zai,
+  kimi: PROVIDER_ICONS.kimi,
+  moonshot: PROVIDER_ICONS.kimi,
+  moonshotai: PROVIDER_ICONS.kimi,
+  minimax: PROVIDER_ICONS.minimax,
+  minimaxai: PROVIDER_ICONS.minimax,
+  doubao: PROVIDER_ICONS.doubao,
+  bytedance: PROVIDER_ICONS.doubao,
+  'bytedance-seed': PROVIDER_ICONS.doubao,
+  volcengine: PROVIDER_ICONS.doubao,
+  meta: PROVIDER_ICONS.meta,
+  'meta-llama': PROVIDER_ICONS.meta,
+  mistral: PROVIDER_ICONS.mistral,
+  mistralai: PROVIDER_ICONS.mistral,
+  cohere: PROVIDER_ICONS.cohere,
+  'cohere-ai': PROVIDER_ICONS.cohere,
+  perplexity: PROVIDER_ICONS.perplexity,
+  stepfun: PROVIDER_ICONS.stepfun,
+  'stepfun-ai': PROVIDER_ICONS.stepfun,
+  tencent: PROVIDER_ICONS.hunyuan,
+  'tencent-hunyuan': PROVIDER_ICONS.hunyuan,
+  hunyuan: PROVIDER_ICONS.hunyuan,
+});
+
+// Stage 1 leaf model-family rules (matched against the normalized model name after the last `/`).
+const LEAF_ICON_RULES = [
+  [/^(?:gpt(?:\d|[-.\s_]|$)|o[1-9](?:[-.\s_]|$)|chatgpt(?:[-.\s_]|$)|codex(?:[-.\s_]|$))/, PROVIDER_ICONS.openai],
+  [/^claude(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.claude],
+  [/^(?:gemini|gemma)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.gemini],
+  [/^deepseek(?:\d|[-.\s_]|v\d|r\d|$)/, PROVIDER_ICONS.deepseek],
+  [/^grok(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.grok],
+  [/^(?:qwen|qwq|qvq)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.qwen],
+  [/^(?:(?:chat)?glm|zhipu|codegeex)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.zai],
+  [/^(?:kimi|moonshot)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.kimi],
+  [/^(?:minimax(?:\d|[-.\s_]|$)|abab\d)/, PROVIDER_ICONS.minimax],
+  [/^(?:doubao(?:\d|[-.\s_]|$)|seed-(?:\d|coder|oss|pro|flash|thinking|vision)(?:[-.\s_]|$))/, PROVIDER_ICONS.doubao],
+  [/^(?:code)?llama(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.meta],
+  [/^(?:open-)?(?:mistral|mixtral|codestral|pixtral|ministral|devstral|magistral|mathstral|voxtral)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.mistral],
+  [/^(?:command(?:$|[-._](?:a|r(?:\d+[a-z]?)?|light|nightly|vision|reasoning|translate)(?:[-.\s_]|$))|c4ai(?:[-.\s_]|$)|aya-(?:expanse|vision|23)(?:[-.\s_]|$))/, PROVIDER_ICONS.cohere],
+  [/^(?:sonar|pplx)(?:[-.\s_]|$)/, PROVIDER_ICONS.perplexity],
+  [/^step(?:-(?:\d|r\d|audio|video|flash|pro|mini|turbo|max)|\d+)(?:[-.\s_]|$)/, PROVIDER_ICONS.stepfun],
+  [/^(?:hunyuan(?:\d|[-.\s_]|$)|hy(?:\d+(?:\.\d+)?|-(?:3d|\d+(?:\.\d+)?|t\d|turbo|turbos|flash|pro|lite|vision|video|world\d*|large|small|mini|standard|a\d+b))(?:[-.\s_]|$))/, PROVIDER_ICONS.hunyuan],
 ];
 
+// Stage 3 official single-vendor API hosts only (never shared multi-vendor hubs).
 const PROVIDER_HOSTS = Object.freeze({
   'api.openai.com': PROVIDER_ICONS.openai,
   'chatgpt.com': PROVIDER_ICONS.openai,
@@ -151,34 +195,66 @@ const PROVIDER_HOSTS = Object.freeze({
   'dashscope.aliyuncs.com': PROVIDER_ICONS.qwen,
   'dashscope-intl.aliyuncs.com': PROVIDER_ICONS.qwen,
   'open.bigmodel.cn': PROVIDER_ICONS.zai,
+  'api.bigmodel.cn': PROVIDER_ICONS.zai,
   'api.z.ai': PROVIDER_ICONS.zai,
+  'api.zhipuai.cn': PROVIDER_ICONS.zai,
   'api.moonshot.cn': PROVIDER_ICONS.kimi,
   'api.moonshot.ai': PROVIDER_ICONS.kimi,
+  'api.kimi.com': PROVIDER_ICONS.kimi,
   'api.minimax.chat': PROVIDER_ICONS.minimax,
   'api.minimaxi.com': PROVIDER_ICONS.minimax,
   'api.minimax.io': PROVIDER_ICONS.minimax,
+  'api.llama.com': PROVIDER_ICONS.meta,
   'api.mistral.ai': PROVIDER_ICONS.mistral,
+  'codestral.mistral.ai': PROVIDER_ICONS.mistral,
   'api.cohere.com': PROVIDER_ICONS.cohere,
   'api.cohere.ai': PROVIDER_ICONS.cohere,
   'api.perplexity.ai': PROVIDER_ICONS.perplexity,
   'api.stepfun.com': PROVIDER_ICONS.stepfun,
   'api.hunyuan.cloud.tencent.com': PROVIDER_ICONS.hunyuan,
+  'hunyuan.tencentcloudapi.com': PROVIDER_ICONS.hunyuan,
 });
 
-const ARK_HOST_PATTERN = /^ark\.[a-z0-9-]+\.(?:volces|bytepluses)\.com$/;
+const HOST_ICON_RULES = [
+  [/^ark\.[a-z0-9-]+\.(?:volces|bytepluses)\.com$/, PROVIDER_ICONS.doubao],
+  [/^[a-z0-9-]+\.openai\.azure\.com$/, PROVIDER_ICONS.openai],
+  [/^dashscope(?:-[a-z0-9-]+)?\.aliyuncs\.com$/, PROVIDER_ICONS.qwen],
+];
+
+const BEDROCK_MODEL_PATTERN = /^(?:(?:us|eu|ap|apac|global|au|ca|jp|us-gov)\.)?([a-z0-9-]+)\.(.+)$/;
+
+function parseModelDescriptor(raw) {
+  const segments = String(raw || '').trim().toLowerCase().split('/').filter(Boolean);
+  const namespaces = segments.slice(0, -1);
+  let leaf = segments.pop() || '';
+  leaf = leaf.replace(/^ft:/, '').replace(/[:@].*$/, '');
+  const bedrock = BEDROCK_MODEL_PATTERN.exec(leaf);
+  if (bedrock && Object.hasOwn(VENDOR_NAMESPACES, bedrock[1])) {
+    namespaces.push(bedrock[1]);
+    leaf = bedrock[2];
+  }
+  return { leaf, namespaces };
+}
 
 function iconDetailsFor(connection) {
   if (!connection) return undefined;
   if (connection.authType === 'siwc') return OPENAI_ICON_DETAILS;
-  const model = String(connection.model || '').trim();
-  for (const [pattern, icon] of MODEL_ICON_RULES) {
-    if (pattern.test(model)) return icon;
+  const { leaf, namespaces } = parseModelDescriptor(connection.model);
+  if (leaf) {
+    for (const [pattern, icon] of LEAF_ICON_RULES) {
+      if (pattern.test(leaf)) return icon;
+    }
+  }
+  for (let i = namespaces.length - 1; i >= 0; i--) {
+    if (Object.hasOwn(VENDOR_NAMESPACES, namespaces[i])) return VENDOR_NAMESPACES[namespaces[i]];
   }
   if (connection.baseUrl) {
     try {
       const host = new URL(connection.baseUrl).hostname.toLowerCase();
       if (Object.hasOwn(PROVIDER_HOSTS, host)) return PROVIDER_HOSTS[host];
-      if (ARK_HOST_PATTERN.test(host)) return PROVIDER_ICONS.doubao;
+      for (const [pattern, icon] of HOST_ICON_RULES) {
+        if (pattern.test(host)) return icon;
+      }
     } catch { /* ignore invalid baseUrl */ }
   }
   return undefined;

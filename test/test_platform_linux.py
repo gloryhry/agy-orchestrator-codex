@@ -501,6 +501,28 @@ class LinuxSourceTest(unittest.TestCase):
     def test_accepts_exact_official_inputs(self):
         self.assertEqual(identify_verified_source(self.source), "2.36.0")
 
+    def test_launcher_rename_preserves_source_and_installer_checks(self):
+        from build_app import is_linux_source
+        from install import source_arch
+        from installer_dependencies import archive_for_source
+
+        old = self.source / "antigravity"
+        new = self.source / "antigravity-app"
+        old.rename(new)
+        self.assertEqual(identify_verified_source(self.source), "2.36.0")
+        with patch("install.sys.platform", "linux"):
+            self.assertEqual(source_arch(self.source), "x64")
+        with patch("sys.argv", ["build_app.py", "--source", str(self.source)]):
+            self.assertTrue(is_linux_source())
+        self.assertEqual(archive_for_source(self.source), "electron-v44.9.1-linux-x64.zip")
+        self.archive.write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
+            identify_verified_source(self.source)
+        new.unlink()
+        new.symlink_to(self.server)
+        with self.assertRaisesRegex(RuntimeError, "extracted Linux Antigravity directory"):
+            identify_verified_source(self.source)
+
     def test_installer_can_identify_each_supported_source_version(self):
         entry = VERSIONS["2.36.0"]
         for version in ("2.35.2", "2.36.0"):
@@ -563,12 +585,12 @@ class LinuxVersionAndArchiveTest(unittest.TestCase):
         for version, digest in LINUX_X64_SERVER_SHA256.items():
             if version in VERSIONS:
                 self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0"})
 
     def test_registered_app_versions_are_supported_by_the_shared_elf_patch(self):
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0"})
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
-        self.assertEqual({"2.39.0", "2.40.0", "2.41.1", "2.41.2"}, set(LINUX_ARM64_APP_SHA256))
+        self.assertEqual({"2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0"}, set(LINUX_ARM64_APP_SHA256))
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256) | {"2.35.1", "2.35.2"})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")

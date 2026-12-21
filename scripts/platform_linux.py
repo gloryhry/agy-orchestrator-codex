@@ -11,10 +11,10 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2411_ASAR_SHA256,
-    ANTIGRAVITY_2412_ASAR_SHA256,
+    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256,
     ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, bundle_chinese,
-    bundle_context_speed, bundle_powertools, extract_zip_safely, find_asar, install_lab, patch_preload_powertools,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, LINUX_SOURCE_LAUNCHERS, PROJECT_ROOT, assert_ui_exclusive, bundle_chinese,
+    bundle_context_speed, bundle_powertools, extract_zip_safely, find_asar, has_linux_source_launcher, install_lab, patch_preload_powertools,
     run, sha256_file, verified_electron_archive, write_build_info,
 )
 from bundle_binary import elf_arch
@@ -38,12 +38,14 @@ LINUX_APP_SHA256 = {
     "2.40.0": ANTIGRAVITY_2400_ASAR_SHA256,
     "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
     "2.41.2": ANTIGRAVITY_2412_ASAR_SHA256,
+    "2.42.0": ANTIGRAVITY_2420_ASAR_SHA256,
 }
 LINUX_ARM64_APP_SHA256 = {
     "2.39.0": ANTIGRAVITY_2390_ASAR_SHA256,
     "2.40.0": ANTIGRAVITY_2400_ASAR_SHA256,
     "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
     "2.41.2": ANTIGRAVITY_2412_ASAR_SHA256,
+    "2.42.0": ANTIGRAVITY_2420_ASAR_SHA256,
 }
 LINUX_UNPACKED_TREE_SHA256 = {
     **{version: entry["unpacked_sha256"] for version, entry in VERSIONS.items()},
@@ -52,6 +54,7 @@ LINUX_UNPACKED_TREE_SHA256 = {
     "2.40.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.41.1": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.41.2": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.42.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -61,8 +64,10 @@ def detect_source_arch(source):
 
 
 def discover_source():
-    executable = shutil.which("antigravity")
-    if executable:
+    for name in LINUX_SOURCE_LAUNCHERS:
+        executable = shutil.which(name)
+        if not executable:
+            continue
         source = Path(executable).resolve().parent
         if (source / "resources/app.asar").is_file() and (source / "resources/bin" / LINUX_SERVER_NAME).is_file():
             return source
@@ -86,7 +91,7 @@ def tree_sha256(root, *, normalized=False):
 
 def identify_source_version(source):
     source = Path(source)
-    if not (source / "antigravity").is_file():
+    if not has_linux_source_launcher(source):
         raise RuntimeError("The source must be an extracted Linux Antigravity directory")
     resources = source / "resources"
     if resources.is_symlink() or (resources / "app.asar").is_symlink():

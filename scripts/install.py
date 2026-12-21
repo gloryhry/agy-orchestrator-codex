@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive  # noqa: E402
+from bundle_base import DISPLAY_NAME, LINUX_SOURCE_LAUNCHERS, PROJECT_ROOT, assert_ui_exclusive, has_linux_source_launcher  # noqa: E402
 from bundled_resources import POWERTOOLS_ROOT, ZH_ROOT, bundled_server, has_powertools_files, read_manifest  # noqa: E402
 from installer_dependencies import prepare_dependencies  # noqa: E402
 from installer_host import native_architecture  # noqa: E402
@@ -44,10 +44,9 @@ def source_candidates():
                Path("/opt/antigravity")]
     for prefix in (Path("/opt"), install_parent()):
         entries.extend(prefix / name for name in ("Antigravity", "Antigravity-x64", "Antigravity-arm64"))
-    executable = shutil.which("antigravity")
-    if executable:
-        entries.insert(0, Path(executable).resolve().parent)
-    return entries
+    found = [Path(executable).resolve().parent for name in LINUX_SOURCE_LAUNCHERS
+             if (executable := shutil.which(name))]
+    return list(dict.fromkeys(found + entries))
 
 
 def application_file():
@@ -67,7 +66,7 @@ def source_arch(source):
         return None
     from bundle_binary import elf_arch
     from bundle_linux_server import LINUX_SERVER_NAME
-    if (source / "antigravity").is_file():
+    if has_linux_source_launcher(source):
         return elf_arch(source / "resources" / "bin" / LINUX_SERVER_NAME)
     return None
 

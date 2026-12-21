@@ -147,14 +147,28 @@ def patch_gemini_executor(binary_path, platform, arch, version):
         _verified_function(image, lookup)
         wrapper = _verified_function(image, execution)
         if isinstance(pad, FarAdapter):
-            if (platform, arch) != ("win32", "arm64"):
-                raise ValueError(f"far adapter is only supported on win32 ARM64: {platform} {arch}")
-            code, veneer, native_edits = _arm_far_edits(pad, lookup[0], execution[0], wrapper)
-            _check_pe_arm64_veneer(image, pad.veneer, len(veneer))
+            if platform != "win32":
+                raise ValueError(f"far adapter is only supported on win32: {platform} {arch}")
+            if arch == "arm64":
+                if pad.veneer is None:
+                    raise ValueError("win32 ARM64 far adapter requires a veneer")
+                code, veneer, native_edits = _arm_far_edits(pad, lookup[0], execution[0], wrapper)
+                _check_pe_arm64_veneer(image, pad.veneer, len(veneer))
+                image.check_append_executable_section(len(code), expected_va=pad.section)
+                image.append_executable_section(b".labexec", code, expected_va=pad.section)
+                image.write_rva(pad.veneer, veneer)
+                for rva, data in native_edits:
+                    image.write_rva(rva, data)
+                return
+            if arch != "x64":
+                raise ValueError(f"far adapter is unsupported for arch: {platform} {arch}")
+            if pad.veneer is not None:
+                raise ValueError("win32 x64 far adapter must not specify a veneer")
+            edits = _x64_edits(pad.section, lookup[0], execution[0], wrapper)
+            code = bytes(edits[0][1])
             image.check_append_executable_section(len(code), expected_va=pad.section)
             image.append_executable_section(b".labexec", code, expected_va=pad.section)
-            image.write_rva(pad.veneer, veneer)
-            for rva, data in native_edits:
+            for rva, data in edits[1:]:
                 image.write_rva(rva, data)
             return
         build = _arm_edits if arch == "arm64" else _x64_edits
