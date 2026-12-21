@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bundle_base import DEFAULT_CHECKSUMS, PROJECT_ROOT, find_asar, sha256_file, verified_electron_archive
+from bundle_base import DEFAULT_CHECKSUMS, PROJECT_ROOT, find_asar, has_linux_source_launcher, sha256_file, verified_electron_archive
 from bundle_binary import elf_arch
 from bundle_linux_server import BUNDLED_SERVER_NAMES, LINUX_ARM64_SERVER_SHA256, LINUX_X64_SERVER_SHA256
 from bundle_login import pe_arch
@@ -29,7 +29,7 @@ def archive_for_source(source):
         server = source / "resources" / "bin" / "language_server.exe"
         arch = pe_arch(server) if server.is_file() else "x64"
         return f"electron-v44.9.1-win32-{arch}.zip"
-    if (source / "antigravity").is_file():
+    if has_linux_source_launcher(source):
         server = source / "resources" / "bin" / "language_server"
         arch = elf_arch(server) if server.is_file() else "x64"
         return f"electron-v44.9.1-linux-{arch}.zip"

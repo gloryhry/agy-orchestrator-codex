@@ -501,6 +501,28 @@ class LinuxSourceTest(unittest.TestCase):
     def test_accepts_exact_official_inputs(self):
         self.assertEqual(identify_verified_source(self.source), "2.36.0")
 
+    def test_launcher_rename_preserves_source_and_installer_checks(self):
+        from build_app import is_linux_source
+        from install import source_arch
+        from installer_dependencies import archive_for_source
+
+        old = self.source / "antigravity"
+        new = self.source / "antigravity-app"
+        old.rename(new)
+        self.assertEqual(identify_verified_source(self.source), "2.36.0")
+        with patch("install.sys.platform", "linux"):
+            self.assertEqual(source_arch(self.source), "x64")
+        with patch("sys.argv", ["build_app.py", "--source", str(self.source)]):
+            self.assertTrue(is_linux_source())
+        self.assertEqual(archive_for_source(self.source), "electron-v44.9.1-linux-x64.zip")
+        self.archive.write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
+            identify_verified_source(self.source)
+        new.unlink()
+        new.symlink_to(self.server)
+        with self.assertRaisesRegex(RuntimeError, "extracted Linux Antigravity directory"):
+            identify_verified_source(self.source)
+
     def test_installer_can_identify_each_supported_source_version(self):
         entry = VERSIONS["2.36.0"]
         for version in ("2.35.2", "2.36.0"):
