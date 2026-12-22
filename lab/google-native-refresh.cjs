@@ -155,6 +155,11 @@ function renewalFailure(auth, hasFreshToken) {
   if (/\boauth2:\s*"invalid_grant"|["']?error["']?\s*[:=]\s*["']?invalid_grant\b/i.test(message)) {
     return accountError('Google 登录授权已失效，请重新登录该账号。', { code: 'GOOGLE_REAUTH_REQUIRED' });
   }
+  if (/\boauth2:\s*"unauthorized_client"|["']?error["']?\s*[:=]\s*["']?unauthorized_client\b/i.test(message)) {
+    return accountError('Google 拒绝了原生客户端的续期请求（unauthorized_client）。请通过「添加 Google 账号」重新登录。', {
+      renewalReason: 'unauthorized', oauth: { code: 'unauthorized_client', format: 'oauth' },
+    });
+  }
   if (/context deadline exceeded|i\/o timeout|TLS handshake timeout|Client\.Timeout exceeded/i.test(message)) {
     return timedOut();
   }
@@ -209,7 +214,29 @@ function checkReportedScopes(auth) {
   }
 }
 
+// The isolated file-only service may select its storage path before our marker exists.
+// Probe the local token slot before asking for a refresh. Never mirror the token or
+// change the main application's storage, and never retry an exchange on auth failure.
+async function locateUnifiedCandidate(file, check) {
+  const state = await check();
+  if (state?.hasToken === true && state.unified === true) return file;
+  if (state?.supportsUnifiedLogin !== true || (state.hasToken != null && state.hasToken !== false)) {
+    throw unifiedStorageError();
+  }
+  const regular = path.join(path.dirname(file), 'jetski-standalone-oauth-token');
+  if (await readCandidate(regular) !== undefined) throw unifiedStorageError();
+  await fs.rename(file, regular);
+  return regular;
+}
+
+function unifiedStorageError() {
+  return accountError('原生续期服务未能识别统一登录凭据，未切换账号。', {
+    renewalReason: 'unified_storage_unavailable',
+  });
+}
+
 function createNativeRenewal({ userData, executable, args, legacyFileMode = false, useH2c = false,
+  requestTokenState = nativeAccountRequest.bind(null, 'HasAuthToken', useH2c),
   requestStatus = nativeAccountRequest.bind(null, 'GetAuthStatus', useH2c),
   requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus', useH2c),
   verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000, resolveProxyEnv }) {
@@ -238,7 +265,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
     try {
       const csrf = randomUUID();
       const unified = savedProfile?.unified === true;
-      const file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
+      let file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
       const storageMessage = legacyFileMode ? LEGACY_FILE_STORAGE_READY : FILE_STORAGE_READY;
       const child = spawn(executable, [
         ...args, '--gemini_dir', path.join(root, 'gemini'), '--exit_on_stdin_close',
@@ -255,6 +282,15 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
         }
         await stageCandidate(file, refreshToken, savedProfile);
         staged = true;
+        if (unified) {
+          const check = () => requestTokenState(port, csrf, signal);
+          const selected = await locateUnifiedCandidate(file, check);
+          if (selected !== file) {
+            file = selected;
+            const state = await check();
+            if (state?.hasToken !== true || state.unified !== true) throw unifiedStorageError();
+          }
+        }
         status = await requestStatus(port, csrf, signal);
         if (confirmedLogin(status?.authResult) && !hasFreshAccess(await readCandidate(file))) {
           // GetAuthStatus returns login status, not an access token. The native client can
@@ -298,7 +334,8 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       return verifiedNativeSession(savedProfile, renewed, userEmail);
     }
     try {
-      const { writer_id: _writerId, ...profile } = await verifyProfile(renewed, expectedEmail, { signal });
+      const nativeExchange = renewed.token.access_token !== savedProfile.token.access_token;
+      const { writer_id: _writerId, ...profile } = await verifyProfile(renewed, expectedEmail, { signal, nativeExchange });
       return profile;
     } catch (error) {
       if (signal.aborted) throw timedOut();

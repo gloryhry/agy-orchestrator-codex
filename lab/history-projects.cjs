@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { removeEntryNoFollow } = require('./safe-remove.cjs');
 
 function projectFiles(directory) {
   return fs.readdirSync(directory, { withFileTypes: true })
@@ -60,7 +61,7 @@ function mergeProjects(local, shared, added) {
       }
     }
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    removeEntryNoFollow(staging);
   }
 }
 

@@ -10,6 +10,7 @@
 // in one conversation at once. The project registry lives in the sibling config tree.
 const fs = require('node:fs');
 const path = require('node:path');
+const { removeEntryNoFollow } = require('./safe-remove.cjs');
 const { spawnSync } = require('node:child_process');
 const { mergeProjects } = require('./history-projects.cjs');
 const { sameLink, windowsLinkPath } = require('./shared-config.cjs');
@@ -132,7 +133,7 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
     const recovery = keepStaging ? ` 回滚未完成：${failures.join('; ')}。中间文件保留在 ${staging}。` : '';
     throw new Error(`无法切换对话记录：${error.message}${recovery}`, { cause: error });
   } finally {
-    if (!keepStaging) fs.rmSync(staging, { recursive: true, force: true });
+    if (!keepStaging) removeEntryNoFollow(staging);
   }
   for (const change of changes) log.info(`[agy-lab] history ${change.rel}: ${mode}`);
 }

@@ -1374,6 +1374,8 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   const { estimateCacheSavingsUsd } = await importLib('pricing.mjs');
   assert.equal(estimateCacheSavingsUsd([{ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: peakNormalMonday, cacheReadTokens: 1e6 }], rates, { pricingMode: 'standard' }), 0.3 - 0.006);
   assert.equal(estimateCacheSavingsUsd([{ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: offPeakWeekendSat, cacheReadTokens: 1e6 }], rates, { pricingMode: 'standard' }), 0.15 - 0.003);
+  assert.equal(estimateCacheSavingsUsd([{ model: 'Gemini Neon (High)', cacheReadTokens: 1e6 }], rates, { pricingMode: 'standard' }), 3 - 0.15);
+  assert.equal(estimateCost({ model: 'Gemini 4 Neon (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, [{ model: 'gemini-neon', input: 3, cache: 0.15, output: 15 }], { pricingMode: 'standard' }), 3);
   pricingStore.setOverride({ model: 'deepseek-flash', input: 0.9, output: 2.1, cache: 0.09 });
   for (const ts of [peakNormalMonday, offPeakWeekendSat]) {
     assert.equal(estimateCost({ model: 'deepseek-flash · api.deepseek.com (High)', timestampMs: ts, inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 1e6 }, pricingStore.get().rates, { pricingMode: 'standard' }), 3);
@@ -1391,6 +1393,17 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
     'Orchestrator (Gemini Helium)',
   ]) {
     assert.equal(estimateCost({ model, inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, rates, { pricingMode: 'standard' }), 1.5 + 0.075 + 7.5, model);
+  }
+  for (const [model, [input, cache, output]] of [
+    ['Gemini Neon (High)', [3, 0.15, 15]],
+    ['Gemini Neon (XHigh)', [3, 0.15, 15]],
+    ['google/gemini-neon · openrouter.ai (High)', [3, 0.15, 15]],
+    ['gemini-neon-001 · generativelanguage.googleapis.com (High)', [3, 0.15, 15]],
+    ['Gemini Carbon (Medium)', [4, 0.2, 20]],
+    ['Gemini Hydrogen (High)', [1.5, 0.075, 7.5]],
+    ['Gemini Argon (Low)', [4, 0.2, 20]],
+  ]) {
+    assert.equal(estimateCost({ model, inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, rates, { pricingMode: 'standard' }), input + cache + output, model);
   }
   assert.equal(shortModelName('Gemini Helium (High)'), 'Helium');
   assert.equal(shortSubagentModel('Gemini Helium (Minimal)'), 'Helium');
@@ -1418,6 +1431,16 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
 
   // Manual overrides: persist across reloads & pricing.refresh(), isolate by provider+speed, support custom unpriced models.
   const prevRatesRef = pricingStore.get().rates;
+  pricingStore.setOverride({ model: 'gemini-4-neon', input: 3.5, output: 18, cache: 0.2 });
+  assert.equal(estimateCost({ model: 'Gemini Neon (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, pricingStore.get().rates, { pricingMode: 'standard' }), 3.5);
+  pricingStore.resetOverride({ model: 'gemini-4-neon' });
+  pricingStore.setOverride({ model: 'gemini-neon', input: 3.2, output: 16, cache: 0.16 });
+  const neonAliasCustom = pricingStore.get().rates.find(r => r.custom && r.overrideKey === 'gemini-neon');
+  assert.equal(neonAliasCustom?.hasDefault, true);
+  assert.equal(estimateCost({ model: 'Gemini Neon (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, pricingStore.get().rates, { pricingMode: 'standard' }), 3.2);
+  assert.equal(estimateCost({ model: 'Gemini 4 Neon (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, pricingStore.get().rates, { pricingMode: 'standard' }), 3.2);
+  pricingStore.resetOverride({ model: 'gemini-neon' });
+  assert.equal(estimateCost({ model: 'Gemini Neon (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, pricingStore.get().rates, { pricingMode: 'standard' }), 3);
   pricingStore.setOverride({ model: 'gemini-4-neon', input: 3.5, output: 18, cache: 0.2 });
   pricingStore.setOverride({ model: 'gpt-6.2-sol · ChatGPT 订阅 Fast', input: 5, output: 25, cache: 0.3, cacheWrite: 6 });
   pricingStore.setOverride({ model: 'my-local-model · 127.0.0.1:8000', input: 0.5, output: 1.5, cache: null });

@@ -475,7 +475,8 @@ async function renderConnections() {
         (execution ? `${execution} 个档位的部分编排执行上下文不可用。` : '');
       title.append(warning);
     }
-    const add = button('获取模型', () => useSavedSource(row));
+    const add = button('用此密钥添加', () => useSavedSource(row));
+    add.title = '使用已保存的密钥获取或手动添加更多模型';
     const test = mode => runBusy('正在测试 ' + row.model + '…', async () => {
       const result = await api.test(row.id, mode).finally(() => { if (row.authType === 'siwc') return refreshAccounts(); });
       $('status').textContent = row.model + '：' + result;

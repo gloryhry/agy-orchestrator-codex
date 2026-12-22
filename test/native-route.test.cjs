@@ -134,6 +134,11 @@ test('maps common AI providers to authentic light/dark model picker icons', () =
     ['MiniMax-M3.1-Flash', PROVIDER_ICONS.minimax],
     ['doubao-seed-2-1', PROVIDER_ICONS.doubao],
     ['meta-llama/llama-4-maverick', PROVIDER_ICONS.meta],
+    ['muse-ember-1.1', PROVIDER_ICONS.meta],
+    ['muse-spark-1.3', PROVIDER_ICONS.meta],
+    ['muse-wonder-1.0', PROVIDER_ICONS.meta],
+    ['muse-glimmer', PROVIDER_ICONS.meta],
+    ['meta/muse-ember-1.1', PROVIDER_ICONS.meta],
     ['mistralai/codestral-latest', PROVIDER_ICONS.mistral],
     ['cohere/command-a', PROVIDER_ICONS.cohere],
     ['perplexity/sonar-pro', PROVIDER_ICONS.perplexity],
@@ -187,7 +192,7 @@ test('maps common AI providers to authentic light/dark model picker icons', () =
   // False-positive guards: generic prefixes must not misidentify unknown models.
   for (const model of [
     'hybrid-v1', 'hydrogen', 'hyper-7b', 'hy-custom', 'command-line-bot',
-    'step-helper', 'groq-custom', 'autogpt', 'my-local-model',
+    'step-helper', 'groq-custom', 'autogpt', 'museum-7b', 'my-local-model',
   ]) {
     assert.equal(iconDetailsFor({ model, baseUrl: 'https://api.example.test/v1' }), undefined, model);
   }

@@ -9,7 +9,7 @@ const { test } = require('node:test');
 const { createGoogleAccounts } = require('../lab/google-accounts.cjs');
 const { verifyRenewedGoogleProfile } = require('../lab/google-backup.cjs');
 const { clearPreviousRenewal, createNativeRenewal, refreshWithLanguageServer } = require('../lab/google-native-refresh.cjs');
-const { AICODE_SCOPE } = require('../lab/google-oauth.cjs');
+const { AICODE_SCOPE, configureClient } = require('../lab/google-oauth.cjs');
 
 const readyLog = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const legacyReadyLog = 'Using file-based token storage because SSH session detected';
@@ -20,7 +20,7 @@ function profile(name, expiry, refreshToken = `fixture-${name}`) {
   } };
 }
 
-function setup(t, { outcome = 'success', legacyFileMode = false, respond, requestUserStatus } = {}) {
+function setup(t, { outcome = 'success', legacyFileMode = false, respond, requestUserStatus, tokenInfo = {}, tokenStates } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-renew-fixture-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const worker = path.join(directory, 'worker.cjs');
@@ -51,6 +51,17 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
     userData: directory, executable: process.execPath, args: [worker, directory, outcome], legacyFileMode,
     requestUserStatus,
     ...(outcome === 'no-file-mode' && { timeoutMs: 1500 }),
+    async requestTokenState(port, csrf, signal) {
+      signal.throwIfAborted();
+      assert.equal(port, 10001);
+      const { root } = observations(csrf);
+      const file = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
+      const regular = fs.existsSync(file);
+      assert.notEqual(regular, fs.existsSync(file + '-unified'));
+      const staged = JSON.parse(fs.readFileSync(regular ? file : file + '-unified'));
+      assert.equal(staged.unified, true);
+      return tokenStates ? tokenStates.shift() : { hasToken: true, unified: true };
+    },
     async requestStatus(port, csrf, signal) {
       signal.throwIfAborted();
       assert.equal(port, 10001);
@@ -58,7 +69,8 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
       const { root } = observations(csrf);
       const flag = path.join(root, '.agy-lab', 'agy-lab-001-unified-session');
       const unified = fs.existsSync(flag);
-      const file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
+      const regular = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
+      const file = fs.existsSync(regular) ? regular : regular + '-unified';
       const candidate = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.ok(Date.parse(candidate.token.expiry) < Date.now());
       probes.push(candidate.token.refresh_token);
@@ -70,13 +82,13 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
       fs.writeFileSync(file, JSON.stringify(candidate));
       return { authResult: { hasValidAuth: outcome !== 'reject-first' || probes.length > 1 } };
     },
-    verifyProfile: (profile, email, { signal }) => verifyRenewedGoogleProfile(profile, email, {
-      signal,
+    verifyProfile: (profile, email, options) => verifyRenewedGoogleProfile(profile, email, {
+      ...options,
       fetchImpl: async (url, options) => {
         assert.equal(url, 'https://oauth2.googleapis.com/tokeninfo');
-        assert.equal(options.headers.authorization, 'Bearer fixture-access');
+        assert.equal(options.headers.authorization, 'Bearer ' + profile.token.access_token);
         return Response.json({ email: outcome === 'different-email' ? 'another@example.test' : email,
-          email_verified: true, sub: 'fixture-sub', scope: AICODE_SCOPE, expires_in: 3600 });
+          email_verified: true, sub: 'fixture-sub', scope: AICODE_SCOPE, expires_in: 3600, ...tokenInfo });
       },
     }),
   });
@@ -305,6 +317,7 @@ test('rejects a renewed access token whose Google identity differs from the stor
 
 test('classifies native Google failures with fixed messages and never changes the current account', async t => {
   const examples = [
+    ['oauth2: "unauthorized_client" "Unauthorized"', /原生客户端.*unauthorized_client/],
     ['oauth2: "invalid_grant" "Bad Request"', /授权已失效/, 'GOOGLE_REAUTH_REQUIRED'],
     ['Post "https://oauth2.googleapis.com/token": proxyconnect tcp: connect: connection refused', /连接失败/],
     ['Post "https://oauth2.googleapis.com/token": context deadline exceeded', /续期超时/],
@@ -430,4 +443,65 @@ test('native renewal stages a unified account in the unified file with its sessi
   const renewed = await refresh('fixture-old', { savedProfile });
   assert.equal(renewed.unified, true);
   assert.equal(renewed.id_token_email, 'old@example.test');
+});
+
+test('only a new access token from a confirmed worker can use a different native client', async t => {
+  configureClient({ client_id: 'import-client' });
+  t.after(() => configureClient(null));
+  for (const scenario of ['new', 'same', 'denied', 'wrong audience']) {
+    const savedProfile = profile('old', Date.now() - 60000);
+    const { refresh } = setup(t, {
+      tokenInfo: { azp: 'native-client' },
+      respond({ candidate, save }) {
+        if (scenario !== 'same') candidate.token.access_token = 'new-access';
+        candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
+        const aud = scenario === 'wrong audience' ? 'foreign-client' : 'native-client';
+        const claims = { sub: 'fixture-sub', iss: 'accounts.google.com', aud };
+        candidate.id_token = 'header.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.sig';
+        save(candidate);
+        return { authResult: { hasValidAuth: scenario !== 'denied' } };
+      },
+    });
+    const result = refresh('fixture-old', { savedProfile });
+    if (scenario === 'new') assert.equal((await result).token.access_token, 'new-access');
+    if (scenario === 'same') await assert.rejects(result, { code: 'GOOGLE_CLIENT_MISMATCH' });
+    if (scenario === 'denied') await assert.rejects(result, /未能验证/);
+    if (scenario === 'wrong audience') await assert.rejects(result, /身份令牌/);
+  }
+});
+
+test('an isolated worker reading the regular file must confirm unified mode before renewal', async t => {
+  const savedProfile = { ...profile('old', Date.now() - 60000), unified: true };
+  const tokenStates = [{ supportsUnifiedLogin: true }, { hasToken: true, unified: true }];
+  const rotations = [];
+  const state = setup(t, { tokenStates, respond({ file, candidate, save }) {
+    assert.equal(path.basename(file), 'jetski-standalone-oauth-token');
+    assert.equal(fs.existsSync(file + '-unified'), false);
+    assert.equal(candidate.unified, true);
+    candidate.token.refresh_token = 'new-refresh';
+    candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
+    save(candidate);
+    return { authResult: { hasValidAuth: true } };
+  } });
+  const result = await state.refresh('fixture-old', { savedProfile, onRotation: token => rotations.push(token) });
+  assert.equal(result.unified, true);
+  assert.equal(result.token.refresh_token, 'new-refresh');
+  assert.deepEqual(rotations, ['new-refresh']);
+  assert.deepEqual(state.probes, ['fixture-old']);
+  assert.equal(tokenStates.length, 0);
+  assert.equal(fs.existsSync(state.observations().root), false);
+});
+
+test('a missing, ambiguous or non-unified local login cannot trigger an exchange', async t => {
+  for (const tokenStates of [
+    [{}], [{ hasToken: true, supportsUnifiedLogin: true }],
+    [{ supportsUnifiedLogin: true }, { hasToken: true, unified: false }],
+    [{ supportsUnifiedLogin: true }, { supportsUnifiedLogin: true }],
+  ]) {
+    const state = setup(t, { tokenStates });
+    const savedProfile = { ...profile('old', Date.now() - 60000), unified: true };
+    await assert.rejects(state.refresh('fixture-old', { savedProfile }), { renewalReason: 'unified_storage_unavailable' });
+    assert.deepEqual(state.probes, []);
+    assert.equal(fs.existsSync(state.observations().root), false);
+  }
 });

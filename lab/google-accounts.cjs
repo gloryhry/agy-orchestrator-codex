@@ -7,11 +7,11 @@ const { credentialOf, readLogin, labSlot } = require('./google-credential-slot.c
 const restarter = require('./ls-restart.cjs');
 const {
   REFRESH_MARGIN, needsRefresh, needsSavedRenewal, matchesRenewal, pausedRenewal,
-  backgroundPriority, markRenewed, refreshStoredAccount, renewalFailure,
+  backgroundPriority, markRenewed, refreshStoredAccount, renewalFailure, renewalSource,
 } = require('./google-renewal.cjs');
 const { createRenewalQueue, LIMIT } = require('./google-renewal-queue.cjs');
 const { createRenewalLogger } = require('./google-renewal-log.cjs');
-const { ACCESS_REJECTED, verifyRenewedGoogleProfile } = require('./google-backup.cjs');
+const { ACCESS_REJECTED, CLIENT_MISMATCH, verifyRenewedGoogleProfile } = require('./google-backup.cjs');
 
 function withoutWriterId(slot, value) {
   const profile = JSON.parse(slot.payloadOf(value));
@@ -38,7 +38,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     queue = task.then(() => undefined, () => undefined);
     return task;
   }
-  function saveCredential(data, value, invalidateVerification = false) {
+  function saveCredential(data, value, imported = false) {
     const { email, refreshToken } = credentialOf(slot, value);
     const matching = data.accounts.filter(row => credentialOf(slot, row.value).refreshToken === refreshToken);
     const saved = data.accounts.find(row => row.email === email)
@@ -46,17 +46,22 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     const duplicates = new Set(matching.filter(row => row !== saved));
     const supersedesPending = saved?.pendingRefreshToken && credentialOf(slot, saved.value).refreshToken !== refreshToken;
     const changed = !saved || saved.value !== value || saved.email !== email;
-    if (changed || duplicates.size || supersedesPending || invalidateVerification) {
+    if (changed || duplicates.size || supersedesPending || imported) {
       if (saved) {
+        // Reading an imported account back from the active slot is not a new login.
+        if (imported || !ownsToken(saved, refreshToken)) {
+          saved.renewalSource = imported ? 'oauth' : 'native';
+          delete saved.imported;
+        }
         Object.assign(saved, { email, value });
-        if (changed || invalidateVerification) {
+        if (changed || imported) {
           delete saved.nativeVerifiedAt;
           delete saved.reauthRequired;
           delete saved.renewAfter;
           renewalFailures.delete(email.toLowerCase());
         }
         if (supersedesPending) delete saved.pendingRefreshToken;
-      } else data.accounts.push({ email, value });
+      } else data.accounts.push({ email, value, renewalSource: imported ? 'oauth' : 'native' });
       if (duplicates.size) data.accounts = data.accounts.filter(row => !duplicates.has(row));
       writeStore(data);
     }
@@ -122,6 +127,9 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
   async function refreshCredential(job, credential, previous) {
     if (typeof refresh !== 'function') throw new Error('此平台暂不支持续期 Google 账号。');
     const result = await refresh(job.refreshToken, {
+      renewalSource: job.preferNative ? 'native' : renewalSource(job),
+      onRoute: route => { job.route = route; },
+      canUseNative: () => updateRenewal(job, (_data, row) => !job.rotatedToken && matchesRenewal(row, job)),
       savedProfile: credential.profile, onRotation: token => saveRotation(job, token),
       pendingVerification: previous?.pendingVerification,
       onPendingVerification: candidate => { job.pendingVerification = candidate; },
@@ -177,9 +185,10 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       });
     });
   }
-  function checkpointRotation(data, row, previous, token) {
+  function checkpointRotation(data, row, previous, token, route) {
     if ((row.pendingRefreshToken || credentialOf(slot, row.value).refreshToken) !== previous) return false;
     row.pendingRefreshToken = token;
+    if (route === 'native' && renewalSource(row) !== 'oauth') row.renewalSource = 'native';
     delete row.nativeVerifiedAt;
     delete row.reauthRequired;
     delete row.renewAfter;
@@ -191,7 +200,8 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     return updateRenewal(job, (data, row) => {
       const matching = matchesRenewal(row, job);
       // A reimport can replace the access token while still relying on the token Google just rotated.
-      if (checkpointRotation(data, row, job.refreshToken, token) && matching) {
+      if (checkpointRotation(data, row, job.refreshToken, token, job.route) && matching) {
+        job.renewalSource = row.renewalSource;
         job.pendingRefreshToken = token;
         delete job.nativeVerifiedAt;
       }
@@ -203,6 +213,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       if (!matchesRenewal(row, job)) return undefined;
       row.value = value;
       row.email = next.email;
+      if (job.route === 'native' && renewalSource(row) !== 'oauth') row.renewalSource = 'native';
       markRenewed(row, next, verifiedNativeSession);
       writeStore(data);
       renewalFailures.delete(job.email.toLowerCase());
@@ -219,11 +230,12 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       writeStore(data);
     });
   }
-  function startRenewal(row, credential, background = false, rejected = false) {
+  function startRenewal(row, credential, { background = false, rejected = false, preferNative = false } = {}) {
     const key = row.email.toLowerCase();
     const job = { ...row, background, refreshToken: row.pendingRefreshToken || credential.refreshToken };
     renewals.set(key, job);
     const previous = failureFor(row);
+    job.preferNative = !renewalSource(row) && (preferNative || previous?.route === 'native');
     job.rejected = rejected || previous?.rejected === true;
     let retryAt;
     job.result = runRenewal(job, credential, previous).catch(async error => {
@@ -233,7 +245,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
           renewalFailures.set(key, failure);
           retryAt = failure.retryAt;
         } else renewalFailures.delete(key);
-        logFailure?.({ email: job.email, error, background, retryAt });
+        logFailure?.({ email: job.email, error, background, retryAt, route: job.route });
         if (retryAt === Infinity) await pauseAuthorization(job, error);
       }
       throw error;
@@ -282,7 +294,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     if (renewals.size < LIMIT) return undefined;
     return Promise.race([...renewals.values()].map(job => job.result.then(() => {}, () => {})));
   }
-  async function prepareSwitch(email, renewed, previous, { forceRenewValue, verifiedValue, verifiedExpiresAt }) {
+  async function prepareSwitch(email, renewed, previous, { forceRenewValue, verifiedValue, verifiedExpiresAt, preferNative }) {
     const { data, current } = await sync();
     const target = findTarget(data, email);
     if (sameEmail(current, email)) return { result: await listNow() };
@@ -303,15 +315,15 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     if (forceRenew || (needsRenewal && (target.pendingRefreshToken || target.value !== renewed))) {
       const available = waitForCapacity();
       if (available) return { available };
-      return { job: startRenewal(target, credential, false, forceRenew) };
+      return { job: startRenewal(target, credential, { rejected: forceRenew, preferNative }) };
     }
     const verified = target.value === verifiedValue;
     if (verifyBeforeSwitch && target.value !== renewed && !verified && !Number.isFinite(target.nativeVerifiedAt)) {
-      return { verify: { email: target.email, value: target.value, credential } };
+      return { verify: { email: target.email, value: target.value, credential, source: renewalSource(target) } };
     }
     return { result: await switchAccount(target.value, verified ? verifiedExpiresAt : undefined) };
   }
-  async function verifySwitchCandidate({ email, value, credential }) {
+  async function verifySwitchCandidate({ email, value, credential, source }) {
     try {
       const verified = await verifyAccess(credential.profile, email, { signal: AbortSignal.timeout(5000) });
       const verifiedExpiry = Date.parse(verified.token.expiry);
@@ -319,7 +331,9 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       const expiresAt = Number.isFinite(savedExpiry) ? Math.min(savedExpiry, verifiedExpiry) : verifiedExpiry;
       if (expiresAt > Date.now() + REFRESH_MARGIN) return { verifiedValue: value, verifiedExpiresAt: expiresAt };
     } catch (error) {
-      if (error.code !== ACCESS_REJECTED || typeof refresh !== 'function') throw error;
+      if (typeof refresh !== 'function') throw error;
+      if (error.code === CLIENT_MISMATCH && source !== 'oauth') return { forceRenewValue: value, preferNative: true };
+      if (error.code !== ACCESS_REJECTED) throw error;
     }
     return { forceRenewValue: value };
   }
@@ -371,7 +385,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       (row.pendingRefreshToken || credential.refreshToken) !== liveToken)
       .sort((a, b) => a.priority - b.priority)
       .slice(0, capacity)
-      .map(({ row, credential }) => startRenewal(row, credential, true));
+      .map(({ row, credential }) => startRenewal(row, credential, { background: true }));
   }
   function renewSavedAccounts() {
     return typeof refresh === 'function' ? runQueue() : Promise.resolve();

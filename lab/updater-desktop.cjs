@@ -30,6 +30,7 @@ const {
   OFFICIAL_WATCH_TIMEOUT_MS,
   createOfficialSourceWatcher,
 } = require('./updater-watch.cjs');
+const { createUpdaterNetwork, isUpdateNetworkError } = require('./updater-network.cjs');
 const { resolveProxyForUrl } = require('./proxy-transport.cjs');
 const {
   consumeSwapResult,
@@ -213,7 +214,7 @@ function createDesktopUpdater(deps) {
       }
       return activeOperation?.promise || cancelPrompt;
     }
-    const operation = { isBackgroundCheck };
+    const operation = { isBackgroundCheck, network: deps.updateNetwork?.() };
     activeOperation = operation;
     operation.promise = Promise.resolve().then(run).catch(async error => {
       console.error('[agy-lab:updater] 更新操作失败:', error.message);
@@ -322,16 +323,27 @@ function createDesktopUpdater(deps) {
     return runCheck({ isManual });
   }
 
+  async function retryWithSystem(error) {
+    const network = activeOperation?.network;
+    if (!network?.retrySystem || activeOperation.isBackgroundCheck || !isUpdateNetworkError(error)) return;
+    if (!await dialogs.promptSystemRetry(error.message)) return false;
+    activeOperation.network = network.retrySystem();
+    return true;
+  }
+
   async function runCheck({ isManual, allowSourcePickRetry = true }) {
     const prev = hostGetLastState();
+    let checkingRelease = true;
     try {
       const userData = getUserData();
       const prefs = readUpdaterPrefs(userData);
       emitState({ type: UpdateState.CheckingForUpdates });
       const includePrerelease = process.env.AGY_LAB_UPDATE_PRERELEASE === '1' || Boolean(prefs.includePrerelease);
       const release = await fetchLatestRelease({
-        fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
+        fetchImpl: activeOperation.network?.fetchImpl ?? fetchImpl,
+        manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
       });
+      checkingRelease = false;
       const buildInfo = readBuildInfo(labDir);
       const localSource = await sourceFinder({
         savedSourcePath: prefs.sourcePath,
@@ -383,7 +395,11 @@ function createDesktopUpdater(deps) {
     } catch (error) {
       console.error('[agy-lab:updater] 检查更新失败:', error.message);
       emitState(prev?.type === UpdateState.Downloaded ? prev : { type: UpdateState.Idle });
-      if (isManual && !headlessMode) await dialogs.showCheckError(error.message);
+      if (isManual && !headlessMode) {
+        const retry = checkingRelease ? await retryWithSystem(error) : undefined;
+        if (retry) return runCheck({ isManual, allowSourcePickRetry });
+        if (retry === undefined) await dialogs.showCheckError(error.message);
+      }
       return null;
     }
   }
@@ -472,7 +488,7 @@ function createDesktopUpdater(deps) {
       emitState({ type: UpdateState.Downloading, update: { version: versionLabel } });
       try {
         staged = await prepareBuild({
-          evaluation, target, useZh, usePowertools, controller,
+          evaluation, target, useZh, usePowertools, controller, network: activeOperation.network,
           userData: getUserData(), cacheDir: cacheDirectory(),
           onLogOpened: file => { logPath = file; },
           onBuilding: () => emitState({ type: UpdateState.Updating, update: { version: versionLabel } }),
@@ -507,6 +523,11 @@ function createDesktopUpdater(deps) {
       }
       if (usePowertools && /not compatible with Agy Powertools/i.test(error.message)) {
         return dialogs.promptPowertoolsIncompatible(evaluation);
+      }
+      const retry = await retryWithSystem(error);
+      if (retry === false) return false;
+      if (retry) {
+        return runDownloadAndBuild({ evaluation, target, useZh, usePowertools });
       }
       console.error('[agy-lab:updater] 更新失败:', error.message);
       await dialogs.showBuildError(error.message, logPath);
@@ -692,7 +713,7 @@ function createDesktopUpdater(deps) {
 let desktopSingleton;
 function getDesktopSingleton() {
   if (desktopSingleton) return desktopSingleton;
-  const { app, dialog, Menu, net, shell } = require('electron');
+  const { app, dialog, Menu, net, session, shell } = require('electron');
   const getParentWindow = () => {
     try {
       const { getFocusedHubWindow, getHubWindows } = require('../utils');
@@ -712,6 +733,7 @@ function getDesktopSingleton() {
         require('../utils').setShowQuitConfirmation?.(false);
       } catch { /* ignore */ }
     },
+    updateNetwork: createUpdaterNetwork(net, session, require('./proxy-desktop.cjs').customProxy),
     fetchImpl: createElectronFetch(net),
     resolveProxy: resolveProxyForUrl,
     syncMenu: ({ label, enabled }) => {

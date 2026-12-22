@@ -50,6 +50,7 @@
     let sourceMode = subscriptionOnly ? 'siwc' : 'custom';
     let savedCount = 0;
     let hasSiwcSharing = false;
+    let savedApiModels = new Set();
     let availableModels = [];
     let discoverSeq = 0;
     let discoveredSiwcAccountId;
@@ -108,8 +109,8 @@
     const newSourceBtn = btn(txt('使用新服务', 'New endpoint'), () => resetSource(true), 'ghost', { hidden: true });
     const siwcFetchBtn = btn(txt('获取 ChatGPT 订阅模型', 'Fetch ChatGPT models'), () => void fetchSiwcModels(), '', { hidden: true });
     const closePickerBtn = btn(txt('关闭', 'Close'), () => {
-      if (sourceMode === 'custom') clearModels();
-      else resetSource();
+      if (sourceMode === 'siwc') resetSource();
+      else clearModels();
     }, 'ghost');
     const fetchBtn = btn(txt('获取模型', 'Fetch models'), null, 'primary', { type: 'submit' });
 
@@ -563,11 +564,14 @@
       if (!items.length) {
         pickerList.replaceChildren(el('div', { className: 'agy-lab-empty' }, txt('没有匹配的模型', 'No matching models')));
       } else {
+        const matchSaved = sourceMode === 'saved' && baseUrlInput.value;
         pickerList.replaceChildren(...items.map(model => {
           const box = el('input', { type: 'checkbox', value: model.id, checked: selectedModels.has(model.id), disabled: busy });
+          const isSaved = matchSaved && savedApiModels.has(`${baseUrlInput.value}\0${model.id}`);
           return el('label', { className: 'agy-lab-check' },
             box,
             el('span', null, model.displayName || model.id),
+            isSaved && el('span', { className: 'agy-lab-pill' }, txt('已添加', 'Added')),
             model.displayName && model.displayName !== model.id && el('span', { className: 'agy-lab-picker-id' }, model.id));
         }));
       }
@@ -653,6 +657,36 @@
       });
     }
 
+    function applySavedSource(row) {
+      const isSiwc = row.authType === 'siwc';
+      sourceMode = isSiwc ? 'siwc' : 'saved';
+      sourceId = isSiwc ? undefined : row.id;
+      if (isSiwc) manualOpen = false;
+      wireApiTouched = false;
+      wireApiSelect.value = row.wireApi || 'chat';
+      baseUrlInput.value = row.baseUrl;
+      apiKeyInput.value = '';
+      apiKeyInput.placeholder = isSiwc
+        ? txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription')
+        : txt('使用已保存的密钥', 'Uses saved key');
+      syncFormatUi();
+    }
+
+    async function finishSave(saved) {
+      const rows = await renderConnections();
+      if (destroyed || !rows) return;
+      if (saved[0]?.authType === 'siwc') {
+        resetSource(false, { clearStatus: false });
+      } else {
+        if (saved[0] && (sourceMode !== 'saved' || !sourceId || !rows.some(r => r.id === sourceId))) {
+          applySavedSource(saved[0]);
+        }
+        selectedModels.clear();
+        renderPicker();
+      }
+      setStatus(savedStatusMessage(saved));
+    }
+
     async function addManualModel() {
       const id = manualIdInput.value.trim();
       if (busy || destroyed || !id || sourceMode === 'siwc') return;
@@ -661,9 +695,7 @@
         const saved = await api.saveDiscovered({ ...sourceInput(), models: [{ id }], manual: true });
         if (saved === null) return setStatus(txt('已取消，本批更改未保存。', 'Cancelled. No changes saved.'));
         manualIdInput.value = '';
-        await renderConnections();
-        resetSource(false, { clearStatus: false });
-        setStatus(savedStatusMessage(saved));
+        await finishSave(saved);
       });
     }
 
@@ -683,15 +715,7 @@
     }
 
     async function useSavedSource(row) {
-      sourceMode = row.authType === 'siwc' ? 'siwc' : 'saved';
-      sourceId = row.id;
-      if (sourceMode === 'siwc') manualOpen = false;
-      wireApiTouched = false;
-      wireApiSelect.value = row.wireApi || 'chat';
-      baseUrlInput.value = row.baseUrl;
-      apiKeyInput.value = '';
-      apiKeyInput.placeholder = sourceMode === 'siwc' ? txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription') : txt('使用已保存的密钥', 'Uses saved key');
-      syncFormatUi();
+      applySavedSource(row);
       await fetchModels();
       if (!destroyed) (pickerCard.hidden ? fetchForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
@@ -888,11 +912,12 @@
     }
 
     async function renderConnections() {
-      if (destroyed) return;
+      if (destroyed) return null;
       const allRows = await api.list();
       const rows = allRows.filter(matchesScope);
-      if (destroyed) return;
+      if (destroyed) return null;
       savedCount = rows.length;
+      savedApiModels = new Set(rows.filter(r => r.authType !== 'siwc').map(r => `${r.baseUrl}\0${r.model}`));
       if (!subscriptionOnly) titleEl.textContent = savedCount ? txt(`API 接入 (${savedCount})`, `API Access (${savedCount})`) : txt('API 接入', 'API Access');
       listEl.hidden = savedCount === 0;
       listEl.replaceChildren(...rows.map(row => {
@@ -911,7 +936,9 @@
           contextControl(row),
           orchestratorContextControl(row),
           el('div', { className: 'agy-lab-model-actions' },
-            !subscriptionOnly && btn(txt('获取模型', 'Fetch'), () => void useSavedSource(row), 'ghost'),
+            !subscriptionOnly && btn(txt('用此密钥添加', 'Use saved key'), () => void useSavedSource(row), 'ghost', {
+              title: txt('使用已保存的密钥获取或手动添加更多模型', 'Fetch or manually add more models with this saved key'),
+            }),
             btn(txt('测试对话', 'Test chat'), () => runTest('chat'), 'ghost'),
             btn(txt('测试工具', 'Test tools'), () => runTest('tools'), 'ghost')));
         return el('li', { className: 'agy-lab-row agy-lab-row-col' },
@@ -922,9 +949,11 @@
               row.skippedLevels && catalogueWarning(row.skippedLevels)),
             btn(txt('移除', 'Remove'), () => void runBusy(txt('正在移除…', 'Removing…'), async () => {
               await api.remove(row.id);
-              if (sourceId === row.id) resetSource(false);
+              const removedActive = sourceId === row.id;
+              if (removedActive) resetSource(false);
               setStatus(txt(`已移除 ${row.model}`, `Removed ${row.model}`));
               await renderConnections();
+              if (!removedActive && !destroyed && availableModels.length) renderPicker();
             }), 'ghost danger')),
           controls);
       }));
@@ -937,6 +966,7 @@
         compact.rows = allRows;
         renderCompact();
       }
+      return rows;
     }
 
     async function refreshSiwcAvailability() {
@@ -990,9 +1020,7 @@
       void runBusy(txt('正在保存模型…', 'Saving models…'), async () => {
         const saved = await api.saveDiscovered(input);
         if (saved === null) return setStatus(txt('已取消，本批更改未保存。', 'Cancelled. No changes saved.'));
-        await renderConnections();
-        resetSource(false, { clearStatus: false });
-        setStatus(savedStatusMessage(saved));
+        await finishSave(saved);
       });
     });
 

@@ -290,13 +290,13 @@ function runUpdateBuild(pythonCmd, scriptPath, args, env, logStream, { signal, o
   });
 }
 
-function createElectronFetch(net) {
+function createElectronFetch(net, session) {
   return (url, { method = 'GET', headers = {}, redirect = 'manual', signal } = {}) => new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason || new Error('请求已取消。'));
       return;
     }
-    const request = net.request({ method, url, redirect });
+    const request = net.request({ method, url, redirect, ...(session && { session }) });
     for (const [key, value] of Object.entries(headers)) {
       if (value !== undefined) request.setHeader(key, String(value));
     }

@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { safeOAuthDetails } = require('./google-oauth-diagnostics.cjs');
 const { readJson } = require('./json-file.cjs');
 
 const RETENTION = 7 * 24 * 60 * 60 * 1000;
@@ -12,7 +13,7 @@ const REASONS = new Set([
   'timeout', 'network', 'unavailable', 'rate_limit', 'invalid_grant', 'missing_scope',
   'invalid_client', 'unauthorized', 'rejected', 'missing_scope_data', 'missing_token',
   'missing_client', 'invalid_token', 'invalid_expiry', 'unverified_email',
-  'malformed_response', 'identity_mismatch', 'storage_failed', 'native_failed', 'reauth_required',
+  'malformed_response', 'identity_mismatch', 'storage_failed', 'native_failed', 'reauth_required', 'unified_storage_unavailable',
 ]);
 
 // Keep the key separate so exported diagnostics cannot be used to check guessed addresses.
@@ -24,9 +25,10 @@ function accountId(userData, email) {
   return crypto.createHmac('sha256', key).update(email.trim().toLowerCase()).digest('hex').slice(0, 24);
 }
 
-function sanitize({ time, account, source, stage, reason, httpStatus, retryAt }) {
+function sanitize({ time, account, source, stage, reason, httpStatus, retryAt, oauth, route }) {
   return {
-    time, account,
+    time, account, oauth: safeOAuthDetails(oauth),
+    route: route === 'native' || route === 'oauth' ? route : undefined,
     source: source === 'background' ? 'background' : 'manual',
     stage: STAGES.has(stage) ? stage : 'unknown',
     reason: REASONS.has(reason) ? reason : 'unknown',
@@ -62,16 +64,16 @@ function createRenewalLogger(userData) {
   } catch {
     console.warn('[agy-lab] 无法加载 Google 续期错误记录。');
   }
-  return ({ email, error, background, retryAt }) => {
+  return ({ email, error, background, retryAt, route }) => {
     try {
       const time = Date.now();
       fs.mkdirSync(userData, { recursive: true, mode: 0o700 });
       const entry = sanitize({
-        time, account: accountId(userData, email),
+        time, account: accountId(userData, email), route,
         source: background ? 'background' : 'manual',
         stage: error?.renewalStage,
         reason: error?.renewalReason ?? (error?.code === 'GOOGLE_REAUTH_REQUIRED' ? 'reauth_required' : undefined),
-        httpStatus: error?.httpStatus,
+        httpStatus: error?.httpStatus, oauth: error?.oauth,
         retryAt: retryAt === Infinity ? null : retryAt,
       });
       entries = entries.filter(row => row.time > time - RETENTION).slice(1 - LIMIT);

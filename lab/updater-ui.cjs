@@ -145,6 +145,18 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       });
       if (response === 0) openRelease(release.releaseUrl);
     },
+    async promptSystemRetry(message) {
+      const { response } = await show({
+        type: 'warning',
+        title: '更新连接失败',
+        message: '是否仅本次更新改用系统网络？',
+        detail: `系统网络可能直连。模型和账号仍使用原来的代理设置。\n\n${message}`,
+        buttons: ['使用系统网络重试', '取消'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return response === 0;
+    },
     showCheckError(message) {
       return show({
         type: 'error',

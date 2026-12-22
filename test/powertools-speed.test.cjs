@@ -89,6 +89,48 @@ test('short-stream fallback still rejects tiny outputs; end-to-end needs whole-r
   assert.deepEqual([noTiming.mode, noTiming.tps], ['unavailable', null]);
 });
 
+test('keeps qualified fast short-streams in history alongside slower streaming calls', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const calls = [
+    ...Array.from({ length: 2 }, () => generation(560, 700, 800, { model: executor })),
+    ...Array.from({ length: 20 }, () => generation(160, 200, 800, { model: executor })),
+  ];
+  const result = analyzePureStreamSpeed(calls);
+  assert.equal(result.mode, 'streaming');
+  assert.equal(result.sampleCount, 20);
+  assert.equal(result.history.length, 20);
+  assert.equal(result.tps, 800);
+  assert.equal(result.lastTps, 800);
+});
+
+test('a couple of slow stalls on a fast model do not discard normal calls while true spikes stay rejected', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const normal = [
+    ...Array.from({ length: 10 }, () => generation(200, 250, 3000, { model: executor })),
+    ...Array.from({ length: 10 }, () => generation(960, 1200, 3000, { model: executor })),
+  ];
+  const stalls = Array.from({ length: 2 }, () => generation(500, 3500, 3000, { model: executor }));
+  const result = analyzePureStreamSpeed([...normal, ...stalls, generation(500, 100, 3000, { model: executor })]);
+  assert.equal(result.mode, 'streaming');
+  assert.equal(result.sampleCount, 20);
+  assert.equal(result.history.length, 20);
+  assert.equal(result.history.filter(point => point.tps === 800).length, 18);
+  assert.equal(result.tps, 581);
+});
+
+test('a short tail burst on a slow model is still rejected when only medium calls exist', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const result = analyzePureStreamSpeed([
+    generation(100, 2000, 5000, { model: planner }),
+    generation(100, 2000, 5000, { model: planner }),
+    generation(100, 200, 5000, { model: planner }),
+  ]);
+  assert.equal(result.mode, 'streaming');
+  assert.equal(result.sampleCount, 2);
+  assert.deepEqual(result.history.map(point => point.tps), [50, 50]);
+  assert.equal(result.tps, 50);
+});
+
 test('session groups include native and external models without crowding planner calls out of history', async () => {
   const { buildLabSpeedSession } = await import('../scripts/powertools_speed_session.mjs');
   const sameModelOtherProvider = 'gpt-6.2-sol · api.openai.com (Low)';
@@ -359,6 +401,20 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
       row(executor, 450, 3000, 4), row(planner, 800, 1600, 5, 10000)];
     const [device] = summarizeDevices(mixed);
     assert.deepEqual([device.avgTps, device.peakTps], [62, 150]);
+
+    const fastShortWhole = Array.from({ length: 4 }, (_, index) => generation(200, 250, 3000, {
+      model: planner, responseModel: 'gemini-neon', timestampMs: index, status: 'success', deviceId: 'desktop-fixture',
+      tpsMode: 'whole', tpsDurationMs: 3250, durationMs: 3250,
+    }));
+    const { models: [fastModel] } = summarizeRequests(fastShortWhole, { start: 0, end: 10 });
+    assert.deepEqual([fastModel.requests, fastModel.avgTps, fastModel.peakTps], [4, 800, 800]);
+
+    const fastWithStalls = [
+      ...Array.from({ length: 20 }, (_, index) => row(planner, 480, 600, index, 3000)),
+      ...Array.from({ length: 2 }, (_, index) => row(planner, 500, 3500, 100 + index, 3000)),
+    ];
+    const { models: [stableModel] } = summarizeRequests(fastWithStalls, { start: 0, end: 200 });
+    assert.deepEqual([stableModel.requests, stableModel.avgTps, stableModel.peakTps], [22, 557.9, 800]);
   });
   const DatabaseSync = process.getBuiltinModule?.('node:sqlite')?.DatabaseSync;
   await t.test('parses SQLite enum, effort and role into separate context, speeds and caches', { skip: !DatabaseSync }, async () => {

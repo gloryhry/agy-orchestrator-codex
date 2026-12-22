@@ -45,7 +45,12 @@ export const PRICING_PANEL_BODY = `${PRICING_MATCH_SOURCE}
         seenKeys.add(norm);
         all.push(textId);
       };
-      for(const r of rates){if(!r.external)pushModel(r.model);}
+      for(const r of rates){
+        if(r.external)continue;
+        const alias=geminiCodenameAlias(r.model);
+        if(!r.custom&&alias&&models.has(alias)&&!models.has(r.model))continue;
+        pushModel(r.model);
+      }
       for(const id of models.keys())pushModel(id);
       for(const req of (dashboard?.requests||[])){
         if(!req?.model||!String(req.model).includes('·'))continue;

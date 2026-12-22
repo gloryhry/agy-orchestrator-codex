@@ -192,3 +192,8 @@ test('native profile checks distinguish temporary failures from missing permissi
     await assert.rejects(verifyRenewedGoogleProfile(complete, email, { fetchImpl }), { renewalReason: reason, ...expected });
   }
 });
+
+test('import cannot request the isolated native client check', async () => {
+  const options = { nativeExchange: true, fetchImpl: verifier({ ...info, azp: 'other-client' }) };
+  await assert.rejects(verifyBackup(JSON.stringify(complete), 0, options), { code: 'GOOGLE_CLIENT_MISMATCH' });
+});

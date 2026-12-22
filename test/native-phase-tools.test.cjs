@@ -14,22 +14,24 @@ const { generate } = require('../lab/provider.cjs');
 const edits = ['update_steps', 'update_focus', 'edit_file'];
 const declare = names => [{ functionDeclarations: names.map(name => ({ name })) }];
 
-function fixture(t, protocol) {
+function fixture(t, protocol, separateExecutor = true) {
   const connection = {
     id: '0f1e2d3c-4b5a-4968-8776-655443322110', apiKey: 'fixture', model: 'gpt-6.3-astra',
     ...(protocol === 'subscription' ? { authType: 'siwc' } : { baseUrl: 'https://fixture.test/v1', wireApi: protocol }),
   };
+  if (protocol === 'openai') connection.baseUrl = 'https://api.openai.com/v1';
   const model = variantsFor(connection)[0].id.replace(MODEL_PREFIX, ORCHESTRATOR_EXEC_PREFIX);
   const route = createNativeRoute({
     listConnections: () => [connection], getConnection: () => connection, generate,
-    signatures: new SignatureStore(), stability: new PromptStability(), includeOrchestratorExec: true,
+    signatures: new SignatureStore(), stability: new PromptStability(), includeOrchestratorExec: separateExecutor,
   });
   const posts = [];
   let reply;
   mockUpstream(t, (_, options) => {
     posts.push(JSON.parse(options.body));
     if (!reply) return Response.json({ error: { message: 'fixture' } }, { status: 502 });
-    const calls = reply.map((name, index) => ({ name, index, id: 'call_' + posts.length + '_' + index }));
+    const names = typeof reply === 'function' ? reply() : reply;
+    const calls = names.map((name, index) => ({ name, index, id: 'call_' + posts.length + '_' + index }));
     if (protocol !== 'chat') {
       return Response.json({ status: 'completed', output: calls.map(({ name, id }) =>
         ({ type: 'function_call', name, call_id: id, arguments: '{}' })) });
@@ -41,16 +43,17 @@ function fixture(t, protocol) {
       { headers: { 'content-type': 'text/event-stream' } });
   });
   const contents = [{ role: 'user', parts: [{ text: 'fixture' }] }];
-  return async (tools, calls, toolConfig) => {
+  return async (tools, calls, toolConfig, systemInstruction) => {
     const response = new PassThrough();
     response.writeHead = status => { response.statusCode = status; response.headersSent = true; };
     let body = '';
     response.on('data', chunk => { body += chunk; });
     reply = calls;
     const before = posts.length;
-    const request = { sessionId: 'fixture', contents, tools, toolConfig };
-    const result = await route.handle({ model, request }, response);
-    assert.equal(posts.length, before + 1, 'no extra provider generation');
+    const request = { sessionId: 'fixture', contents, tools, toolConfig, systemInstruction };
+    const currentModel = !separateExecutor || systemInstruction === planning ? variantsFor(connection)[0].id : model;
+    const result = await route.handle({ model: currentModel, request }, response);
+    assert.equal(posts.length, before + (typeof calls === 'function' ? result.generations : 1), 'no extra provider generation');
     const parts = body.split('\n').filter(line => line.startsWith('data: '))
       .flatMap(line => JSON.parse(line.slice(6)).response.candidates?.[0]?.content?.parts || []);
     if (parts.length) {
@@ -147,3 +150,99 @@ for (const review of [false, true]) {
     assert.equal(result.unofferedCalls, 1);
   });
 }
+
+const writes = ['write_to_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'edit_file'];
+const protocolOpening = 'This conversation runs in two phases, on two models, and each phase is a turn. ';
+const planning = { parts: [{ text: protocolOpening }, {
+  text: 'This turn is a planning turn: you are the planning model (the strongest and most expensive one), and plan mode is on.',
+}] };
+const execution = { parts: [{ text: protocolOpening +
+  'This turn is an execution turn: you are the execution model (faster and cheaper than the planning model that wrote the plan), and plan mode is off.' }] };
+const toolsForReview = declare(['read_file', 'run_command', 'exit_plan_mode', ...writes]);
+const toolsForExecution = declare(['read_file', 'enter_plan_mode', ...writes]);
+
+for (const protocol of ['chat', 'responses', 'subscription']) {
+  test(protocol + ' applies the current native review gate after successful writes without an explicit enter (#55)', async t => {
+    const send = fixture(t, protocol);
+    const exit = await send(toolsForReview, ['exit_plan_mode'], undefined, planning);
+    assert.deepEqual(exit.names, ['exit_plan_mode']);
+    assert.deepEqual((await send(toolsForExecution, writes, undefined, execution)).names, writes);
+    const review = await send(toolsForReview, [...writes, 'read_file', 'run_command'], undefined, planning);
+    assert.deepEqual(review.names, ['read_file', 'run_command']);
+    assert.equal(review.result.unofferedCalls, writes.length);
+    assert.deepEqual(review.post.tools, exit.post.tools);
+    assert.match(JSON.stringify(review.post.messages ?? review.post.input), /not available at this step[^.]*edit_file/);
+    assert.deepEqual((await send(toolsForReview, ['exit_plan_mode'], undefined, planning)).names, ['exit_plan_mode']);
+    assert.deepEqual((await send(toolsForExecution, writes, undefined, execution)).names, writes);
+  });
+}
+
+test('a lone write during review is corrected locally without replaying it to the host (#55)', async t => {
+  const send = fixture(t, 'chat');
+  let attempt = 0;
+  const review = await send(toolsForReview, () => ++attempt === 1 ? ['edit_file'] : ['exit_plan_mode'], undefined, planning);
+  assert.deepEqual(review.names, ['exit_plan_mode']);
+  assert.equal(review.result.generations, 2);
+  assert.match(review.post.messages.at(-1).content, /exit_plan_mode/);
+  assert.deepEqual(review.result.phaseTools, { blockedEdit: 1, exit: 1 });
+});
+
+test('a shared model cache cannot restore writes on review or suppress them on execution (#55)', async t => {
+  const send = fixture(t, 'chat', false);
+  await send(toolsForExecution, ['edit_file'], undefined, execution);
+  const review = await send(toolsForReview, ['write_file', 'exit_plan_mode'], undefined, planning);
+  assert.deepEqual(review.names, ['exit_plan_mode']);
+  assert.match(review.post.messages.at(-1).content, /not available at this step[^.]*write_file/);
+  const resumed = await send(toolsForReview, ['write_file'], undefined, execution);
+  assert.deepEqual(resumed.names, ['write_file']);
+});
+
+test('review correction respects subscription limits and never sends a denied write to the host (#55)', async t => {
+  const send = fixture(t, 'subscription');
+  const review = await send(toolsForReview, () => ['write_file'], undefined, planning);
+  assert.equal(review.status, 400);
+  assert.equal(review.result.generations, 2);
+  assert.deepEqual(review.names, []);
+});
+
+test('tool names or quoted plan messages alone do not restrict a normal turn (#55)', async t => {
+  const send = fixture(t, 'chat');
+  const quote = { parts: [{ text: '[plan review] Plan mode is on.' }] };
+  assert.deepEqual((await send(toolsForReview, writes, undefined, quote)).names, writes);
+  assert.deepEqual((await send(toolsForExecution, writes, undefined, planning)).names, writes);
+});
+
+for (const protocol of ['chat', 'responses', 'subscription', 'openai']) {
+  test(protocol + ' keeps the shared prefix through repeated native reviews without granting writes (#55)', async t => {
+    const send = fixture(t, protocol, false);
+    const tools = declare(['read_file', 'enter_plan_mode', 'exit_plan_mode', ...writes]);
+    let previous;
+    for (let turn = 0; turn < 8; turn++) {
+      const review = turn % 2 === 0;
+      const calls = review ? ['exit_plan_mode', ...writes] : writes;
+      const { names, post } = await send(tools, calls, undefined, review ? planning : execution);
+      assert.deepEqual(names, review ? ['exit_plan_mode'] : writes);
+      if (protocol === 'openai' && review) {
+        assert.deepEqual(post.tool_choice.tools.map(tool => tool.name), ['read_file', 'enter_plan_mode', 'exit_plan_mode']);
+      }
+      const input = post.messages ?? post.input;
+      if (previous) {
+        assert.deepEqual(post.tools, previous.tools);
+        assert.equal(post.prompt_cache_key, previous.key);
+        assert.deepEqual(input.slice(0, previous.input.length), previous.input);
+      }
+      previous = { tools: post.tools, input, key: post.prompt_cache_key };
+    }
+  });
+}
+
+test('execution with quoted planner instructions respects the current host allowlist (#55)', async t => {
+  const send = fixture(t, 'chat', false);
+  const tools = declare(['exit_plan_mode', 'enter_plan_mode', ...writes]);
+  const mixed = { parts: [...planning.parts, { text: '\n' + execution.parts[0].text.slice(protocolOpening.length) }] };
+  const restricted = { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['edit_file', 'exit_plan_mode'] } };
+  const result = await send(tools, ['edit_file', 'write_file'], restricted, mixed);
+  assert.deepEqual(result.names, ['edit_file']);
+  const review = await send(tools, ['edit_file', 'enter_plan_mode', 'exit_plan_mode'], restricted, planning);
+  assert.deepEqual(review.names, ['exit_plan_mode']);
+});

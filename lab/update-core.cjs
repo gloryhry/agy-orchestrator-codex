@@ -459,6 +459,10 @@ async function downloadVerifiedFile(url, destination, {
     return { path: destination, sha256: actual, size: received };
   } catch (error) {
     try { fs.unlinkSync(temporary); } catch { /* ignore */ }
+    // pipeline reports AbortError for both the transfer deadline and manual cancellation.
+    if (error?.name === 'AbortError' && transferSignal?.reason?.name === 'TimeoutError') {
+      throw transferSignal.reason;
+    }
     if (response.body?.streamError && error?.code === 'ERR_STREAM_PREMATURE_CLOSE') {
       throw response.body.streamError;
     }
