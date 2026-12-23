@@ -32,7 +32,11 @@ def patch_picks(source):
     picks = re.findall(rf'(?<![\w$])({IDENT})={IDENT}\.orchestratorModelPicked\b', source)
     if len(picks) != 1:
         raise RuntimeError(f"Unsupported runtime: expected one Orchestrator pick action, found {len(picks)}")
-    helpers = Path(__file__).with_name("orchestrator_picks.js").read_text(encoding="utf-8")
+    helpers = (
+        Path(__file__).with_name("model_labels.js").read_text(encoding="utf-8")
+        + "\n"
+        + Path(__file__).with_name("orchestrator_picks.js").read_text(encoding="utf-8")
+    )
     # The host has finished selecting the app variant, but no window can send yet.
     source = replace_one(
         source,
@@ -85,13 +89,26 @@ def patch_role_provider(source):
             )
             + f',agyLabDefExec=(0,{m["react"]}.useMemo)(()=>{m["pickDef"]}({m["exec"]},"executor",{m["roles"]}),[{m["exec"]},{m["roles"]}])'
             + f',agyLabExecIdx=(0,{m["react"]}.useMemo)(()=>{m["exec"]}.length>0?{m["buildIdx"]}({m["exec"]},{m["grouped"]}):{m["emptyMap"]},[{m["exec"]},{m["grouped"]}])'
+            + f',agyLabPlanConflicts=(0,{m["react"]}.useMemo)(()=>agyLabBuildConflicts({m["plan"]}.map(agyItem=>agyItem.label)),[{m["plan"]}])'
+            + f',agyLabExecConflicts=(0,{m["react"]}.useMemo)(()=>agyLabBuildConflicts({m["exec"]}.map(agyItem=>agyItem.label)),[{m["exec"]}])'
         ),
         "Orchestrator provider executor memos",
     )
+    ctx_match = re.search(
+        rf'(?<![\w$])orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),(?=(?:hasModelIcons:{IDENT},)?bestOfNConfig:|orchestratorPick:{IDENT}\.orchestratorPick,hasModelIcons:)',
+        source,
+    )
+    if not ctx_match:
+        raise RuntimeError("Unsupported runtime: missing Orchestrator provider context")
+    window = source[max(0, ctx_match.start() - 450):ctx_match.start()]
+    groups_matches = list(re.finditer(rf'(?<![\w$])groups:({IDENT}),', window))
+    if not groups_matches:
+        raise RuntimeError("Unsupported runtime: missing Orchestrator provider groups")
+    groups_var = groups_matches[-1].group(1)
     return replace_one(
         source,
         rf'(?<![\w$])orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),(?=(?:hasModelIcons:{IDENT},)?bestOfNConfig:|orchestratorPick:{IDENT}\.orchestratorPick,hasModelIcons:)',
-        r'orchestratorDefaultPlanner:\g<defPlan>,agyLabShowRoles,orchestratorDefaultExecutor:agyLabDefExec,orchestratorExecutorIndex:agyLabExecIdx,',
+        rf'orchestratorDefaultPlanner:\g<defPlan>,agyLabMenuConflicts:agyLabGroupConflicts({groups_var}),agyLabPlanConflicts,agyLabExecConflicts,agyLabShowRoles,orchestratorDefaultExecutor:agyLabDefExec,orchestratorExecutorIndex:agyLabExecIdx,',
         "Orchestrator provider executor context",
     )
 
@@ -150,6 +167,7 @@ def patch_picker_menu(source):
             f'selected:{m["sel"]},defaultModelOption:{m["defOpt"] or "undefined"},onPick:{m["onPick"]},'
             f'defaultOption:{m["defChoice"]},collisionBoundary:{m["bound"]},'
             f'hideThinkingEffort:{m["hide"] or "false"},veKey:{m["veKey"] or "undefined"},roles:agyLabRoles}});'
+            f'const agyRowConflicts=agyLabRowsConflicts({m["rows"]});'
             f'{m["ret"]}'
         )
 
@@ -205,11 +223,9 @@ def patch_trigger_button(source):
                 f'agyLabShowRoles,contextWindow:{role_menu_condition(m)}'
                 f'{{isServerDefault:{m["isDef"]},planner:{m["curPlan"]},executor:agyLabExec}}'
                 f'{m["between"]}'
-                f'({m["label"]}="Orchestrator",{m["pair"]}={m["isDef"]}?"Default (Gemini Pro)":'
-                f'agyLabOrchestratorLabel('
-                f'agyLabFormatOption({m["plan"]},{m["curPlan"]},{m["defPlan"]},{m["fmt"]},{m["planIdx"]},{m["hide"] or "false"}),'
-                f'agyLabFormatOption({m["exec"]},agyLabExec,agyLabDefExec,{m["fmt"]},agyLabExecIdx,{m["hide"] or "false"})),'
-                f'{m["isDef"]}||!{m["pair"]}||({m["tip"]}={m["pair"]}))'
+                f'({m["label"]}="Orchestrator",({{pair:{m["pair"]},tip:{m["tip"]}}}=agyLabTriggerOrchestrator('
+                f'{m["isDef"]},{m["plan"]},{m["curPlan"]},{m["defPlan"]},{m["fmt"]},{m["planIdx"]},'
+                f'{m["exec"]},agyLabExec,agyLabDefExec,agyLabExecIdx,{m["hide"] or "false"})))'
                 f'{m["after"]},{m["exec"]},agyLabExecIdx,agyLabDefExec,agyLabExec'
             ),
             "Orchestrator trigger button label",
@@ -240,11 +256,9 @@ def patch_trigger_button(source):
             f'var {m["isDef"]}={m["setting"]}.isServerDefault,{m["curPlan"]}={m["setting"]}.planner,'
             f'agyLabExec={m["setting"]}.executor,'
             f'{m["between"]}'
-            f'{m["label"]}="Orchestrator",{m["pair"]}={m["isDef"]}?"Default (Gemini Pro)":'
-            f'agyLabOrchestratorLabel('
-            f'agyLabFormatOption({m["plan"]},{m["curPlan"]},{m["defPlan"]},{m["fmt"]},{m["planIdx"]},{m["hide"] or "false"}),'
-            f'agyLabFormatOption({m["exec"]},agyLabExec,agyLabDefExec,{m["fmt"]},agyLabExecIdx,{m["hide"] or "false"})),'
-            f'{m["isDef"]}||!{m["pair"]}||({m["tip"]}={m["pair"]}))'
+            f'{m["label"]}="Orchestrator",({{pair:{m["pair"]},tip:{m["tip"]}}}=agyLabTriggerOrchestrator('
+            f'{m["isDef"]},{m["plan"]},{m["curPlan"]},{m["defPlan"]},{m["fmt"]},{m["planIdx"]},'
+            f'{m["exec"]},agyLabExec,agyLabDefExec,agyLabExecIdx,{m["hide"] or "false"})))'
             f'{m["after"]},{m["plan"]},{m["curPlan"]},{m["defPlan"]},{m["exec"]},agyLabExecIdx,agyLabDefExec,agyLabExec'
         ),
         "Orchestrator trigger button label",
@@ -273,20 +287,30 @@ def _build_orchestrator_row_replacement(m, exec_var, pick_var):
     plan_opt_marker = f'{plan_opt}={is_def}?void 0:'
     plan_opt_start = original.index(plan_opt_marker) if plan_opt_marker in original else original.index(f'{row_label}=')
     setup = original[:plan_opt_start]
+    marker = '"data-testid":"model-selector-orchestrator-model",'
+    if marker not in m["jsx"]:
+        raise RuntimeError("Unsupported runtime: missing Orchestrator model label element")
+    jsx = m["jsx"].replace(marker, marker + 'title:agyRowTitle,', 1)
     return (
         f'{setup}'
         f'{plan_opt}={is_def}||{cur_plan}<0?void 0:{plan}.find(agyItem=>agyItem.value==={cur_plan})??{def_plan_opt};'
         f'let agyDefExecOpt={exec_var}.find(agyItem=>agyItem.value===agyLabDefExec)??agyLabDefExecOpt,'
         f'agyExecOpt={is_def}||agyLabExec<0?void 0:{exec_var}.find(agyItem=>agyItem.value===agyLabExec)??agyDefExecOpt,'
-        f'agyPlanText={cur_plan}<0?"Unavailable":{plan_opt}?{fmt}({plan_opt},{plan_idx},{hide}):"",'
-        f'agyExecText=agyLabExec<0?"Unavailable":agyExecOpt?{fmt}(agyExecOpt,agyLabExecIdx,{hide}):"";'
+        f'agyPlanFull={cur_plan}<0?"Unavailable":{plan_opt}?{fmt}({plan_opt},{plan_idx},{hide}):"",'
+        f'agyExecFull=agyLabExec<0?"Unavailable":agyExecOpt?{fmt}(agyExecOpt,agyLabExecIdx,{hide}):"",'
+        f'agyPlanText={cur_plan}<0?"Unavailable":agyLabShortFormatted({plan_opt},agyPlanFull,agyLabPlanConflicts),'
+        f'agyExecText=agyLabExec<0?"Unavailable":agyLabShortFormatted(agyExecOpt,agyExecFull,agyLabExecConflicts),'
+        f'agyFullRow={is_def}?"":agyLabOrchestratorLabel(agyPlanFull,agyExecFull);'
         f'{row_label}={is_def}?"Default (Gemini Pro)":'
         f'agyLabOrchestratorLabel(agyPlanText,agyExecText)||{fallback};'
+        f'const agyRowTitle=agyLabDiffTitle({row_label},agyFullRow);'
         f'{on_def}=()=>{{{set_ov}("default");{select_model}({kept})}};'
-        f'{m["jsx"]}min-w-56 max-w-80{m["slcOpen"]}'
+        f'{jsx}min-w-56 max-w-80{m["slcOpen"]}'
         f'onPick:{opt}=>{{{set_ov}(agyLabPickRole({pick_var}?.model,"planner",{opt}.value));{select_model}({kept})}},'
         f'agyLabRoles:{{isDefault:{is_def},plannerSummary:{is_def}?"Default":agyPlanText,'
+        f'plannerTitle:{is_def}?void 0:agyLabDiffTitle(agyPlanText,agyPlanFull),'
         f'executorSummary:{is_def}?"Default":agyExecText,'
+        f'executorTitle:{is_def}?void 0:agyLabDiffTitle(agyExecText,agyExecFull),'
         f'executor:{exec_var}.length>0||agyLabExec<0?{{rows:agyLabExecRows,index:agyLabExecIdx,'
         f'selected:{active}?agyExecOpt:void 0,defaultModelOption:agyDefExecOpt,'
         f'onPick:{opt}=>{{{set_ov}(agyLabPickRole({pick_var}?.model,"executor",{opt}.value));{select_model}({kept})}}'
@@ -306,7 +330,7 @@ def patch_orchestrator_row(source):
             f'orchestratorExecutors:{m["exec"]},orchestratorPlannerIndex:{m["planIdx"]},'
             f'orchestratorDefaultPlanner:{m["defPlan"]},orchestratorExecutorIndex:agyLabExecIdx,'
             f'orchestratorDefaultExecutor:agyLabDefExecOpt,orchestratorPick:{m["pick"]},'
-            f'agyLabShowRoles,{role_menu_condition(m)}'
+            f'agyLabMenuConflicts,agyLabPlanConflicts,agyLabExecConflicts,agyLabShowRoles,{role_menu_condition(m)}'
             f'{{defaultPlanner:{m["setPlan"]},defaultExecutor:agyLabDefExec,isSettingsCustom:{m["custom"]},'
             f'isServerDefault:{m["isDef"]},planner:{m["curPlan"]},executor:agyLabExec,setOverride:{m["setOv"]}}}'
             f'{m["hook"]},{m["rows"]}=(0,{m["react"]}.useMemo)(()=>{m["isOrch"]}?{m["buildRows"]}'
@@ -323,7 +347,7 @@ def patch_orchestrator_row(source):
             f'orchestratorExecutors:{m["exec"]},orchestratorPlannerIndex:{m["planIdx"]},'
             f'orchestratorDefaultPlanner:{m["defPlan"]},orchestratorExecutorIndex:agyLabExecIdx,'
             f'orchestratorDefaultExecutor:agyLabDefExecOpt,orchestratorPick:{m["pick"]},'
-            f'agyLabShowRoles,{role_menu_condition(m)}'
+            f'agyLabMenuConflicts,agyLabPlanConflicts,agyLabExecConflicts,agyLabShowRoles,{role_menu_condition(m)}'
             f'{s}={m["hook"]},'
             f'{m["setPlan"]}={s}.defaultPlanner,agyLabDefExec={s}.defaultExecutor,'
             f'{m["custom"]}={s}.isSettingsCustom,{m["isDef"]}={s}.isServerDefault,'

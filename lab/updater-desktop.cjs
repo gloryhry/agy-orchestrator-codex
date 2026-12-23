@@ -4,10 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
+  compareVersions,
   evaluateDesktopUpdate,
   fetchLatestRelease,
   releaseHasLinuxServer,
 } = require('./update-core.cjs');
+const { hasAnyComponentLinuxServer, latestComponentLinuxServerVersion } = require('./updater-components.cjs');
 const {
   canWriteTarget,
   createCachedLinuxServerFinder,
@@ -22,6 +24,7 @@ const {
   readBuildInfo,
   readUpdaterPrefs,
   requiredLinuxServerArches,
+  resolveInstalledSshArches,
   writeUpdaterPrefs,
 } = require('./updater-source.cjs');
 const {
@@ -77,6 +80,7 @@ function createDesktopUpdater(deps) {
     initialDelayMs = INITIAL_CHECK_DELAY_MS,
     checkIntervalMs = CHECK_INTERVAL_MS,
     buildRunner = runUpdateBuild,
+    linuxServerHashes = null,
     pythonEnsurer = ensurePython,
     zipExtractor = extractZipSafely,
     sourceFinder = findLocalSource,
@@ -131,6 +135,7 @@ function createDesktopUpdater(deps) {
   const canLaunchOfficial = platform === 'darwin';
   const prepareBuild = createDesktopBuildRunner({
     platform, labDir, fetchImpl, allowLoopback, pythonEnsurer, zipExtractor, resolveProxy, buildRunner, targetWriteCheck,
+    ...(linuxServerHashes ? { linuxServerHashes } : {}),
   });
   const officialWatcher = createOfficialSourceWatcher({
     platform,
@@ -162,16 +167,22 @@ function createDesktopUpdater(deps) {
         await cachedServerFinder(cacheDirectory(), targetVersion, arch) ? arch : null))).filter(Boolean)
       : [];
     const missingArches = neededArches.filter(arch => !cachedLinuxServerArches.includes(arch));
-    const hasManifestServers = Boolean(release?.sshServerVersion || release?.sshServerArm64Version);
+    const hasManifestServers = Boolean(
+      release?.sshServerVersion || release?.sshServerArm64Version || hasAnyComponentLinuxServer(release),
+    );
     // Lite suffices when the release cannot supply any uncached desired architecture.
     const hasCachedLinuxServer = Boolean(
       localSource && neededArches.length > 0 &&
       missingArches.every(arch => hasManifestServers && !releaseHasLinuxServer(release, arch, localSource.version)),
     );
     const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
+    const installedSshArches = Array.isArray(buildInfo.sshArches)
+      ? buildInfo.sshArches
+      : (release.components ? resolveInstalledSshArches(buildInfo, labDir) : null);
     const evaluation = evaluateDesktopUpdate({
       buildInfo, release, localSource, hasCachedLinuxServer, cachedLinuxServerArches,
-      hasLocalGoogleOAuth, needsCompanionLinuxServer, wslArch,
+      hasLocalGoogleOAuth, needsCompanionLinuxServer, neededLinuxServerArches: neededArches,
+      sshArches: installedSshArches, wslArch,
     });
     return { ...evaluation, buildInfo, localSource };
   }
@@ -453,10 +464,20 @@ function createDesktopUpdater(deps) {
       return;
     }
     if (evaluation.sshServerMismatch) {
-      const bundledVersion = release.sshServerVersion || release.sshServerArm64Version;
-      const detail = evaluation.wslArch
+      const bundledVersion = release.sshServerVersion || release.sshServerArm64Version ||
+        latestComponentLinuxServerVersion(release, null, compareVersions);
+      const missingArches = Array.isArray(evaluation.missingLinuxServerArches)
+        ? evaluation.missingLinuxServerArches
+        : [];
+      const missingNote = missingArches.length > 0 ? `（缺少 ${missingArches.map(arch => `Linux ${arch}`).join('、')}）` : '';
+      const missingWsl = Boolean(
+        evaluation.wslArch && (missingArches.length === 0 || missingArches.includes(evaluation.wslArch)),
+      );
+      const detail = missingWsl
         ? `缺少与本机原版 ${evaluation.targetAg} 匹配的 Linux ${evaluation.wslArch} 语言服务，无法保留 WSL。请前往发布页手动安装。`
-        : `当前发布包内置的 Linux 语言服务为 ${bundledVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`;
+        : (missingArches.length > 0
+          ? `当前发布包未提供与本机原版 ${evaluation.targetAg} 匹配的${missingNote}语言服务，无法保留现有 SSH 架构配置。请先更新原版 Antigravity，或前往发布页手动安装。`
+          : `当前发布包内置的 Linux 语言服务为 ${bundledVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`);
       await dialogs.showManualRequired(release, detail);
       return;
     }
@@ -518,10 +539,10 @@ function createDesktopUpdater(deps) {
       if (staged) removeIfExists(staged.stagingRoot);
       emitAvailable(evaluation);
       if (controller.signal.reason?.name === 'AbortError') return false;
-      if (useZh && /not compatible with the Chinese UI/i.test(error.message)) {
+      if (useZh && /not compatible with the Chinese UI|未内置中文界面资源/i.test(error.message)) {
         return dialogs.promptZhIncompatible(evaluation);
       }
-      if (usePowertools && /not compatible with Agy Powertools/i.test(error.message)) {
+      if (usePowertools && /not compatible with Agy Powertools|未内置 Agy Powertools 资源/i.test(error.message)) {
         return dialogs.promptPowertoolsIncompatible(evaluation);
       }
       const retry = await retryWithSystem(error);

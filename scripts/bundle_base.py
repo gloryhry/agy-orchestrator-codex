@@ -826,9 +826,24 @@ def read_lab_version():
     return version.strip()
 
 
+def normalize_ssh_arches(arches):
+    if isinstance(arches, str):
+        arches = [part.strip() for part in arches.split(",") if part.strip()]
+    elif isinstance(arches, (list, tuple, set)):
+        arches = [str(part).strip() for part in arches if str(part).strip()]
+    else:
+        raise ValueError(f"无效的 SSH 架构列表：{arches!r}")
+    seen = set()
+    for arch in arches:
+        if arch not in ("x64", "arm64"):
+            raise ValueError(f"不支持的 SSH 架构：{arch!r}")
+        seen.add(arch)
+    return [arch for arch in ("x64", "arm64") if arch in seen]
+
+
 def write_build_info(
     app_root, *, antigravity_version, platform_name, arch, electron_version, zh, ssh, wsl, google_import,
-    powertools=False,
+    powertools=False, ssh_arches=None,
 ):
     assert_ui_exclusive(zh, powertools)
     info = {
@@ -843,6 +858,10 @@ def write_build_info(
         "wsl": bool(wsl),
         "googleImport": bool(google_import),
     }
+    if not ssh:
+        info["sshArches"] = []
+    elif ssh_arches is not None:
+        info["sshArches"] = normalize_ssh_arches(ssh_arches)
     target = app_root / "dist" / "lab" / "build-info.json"
     target.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
 

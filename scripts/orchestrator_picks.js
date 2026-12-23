@@ -81,7 +81,7 @@ function agyLabRenderRoleMenu(props) {
         closeMenu, track, rows, index, selected, defaultModelOption, onPick,
         defaultOption, collisionBoundary, hideThinkingEffort, veKey, roles,
     } = props;
-    const roleRow = (testId, title, summary, subProps) => React.createElement(
+    const roleRow = (testId, title, summary, titleText, subProps) => React.createElement(
         Sub, {title},
         React.createElement(
             Trigger, {'data-testid': testId, disabled: subProps.rows.length === 0},
@@ -90,6 +90,7 @@ function agyLabRenderRoleMenu(props) {
                 'data-testid': roles.isDefault || summary === 'Unavailable'
                     ? void 0
                     : 'model-selector-orchestrator-model',
+                title: titleText || void 0,
                 className: 'min-w-0 truncate opacity-70 text-sm',
             }, summary),
         ),
@@ -121,11 +122,11 @@ function agyLabRenderRoleMenu(props) {
             ),
             React.createElement(Sep, null),
         ),
-        roleRow('orchestrator-picker-planner-role', 'Orchestrator Model', roles.plannerSummary, {
+        roleRow('orchestrator-picker-planner-role', 'Orchestrator Model', roles.plannerSummary, roles.plannerTitle, {
             rows, index, selected, defaultModelOption, onPick,
         }),
         roles.executor && roleRow(
-            'orchestrator-picker-executor-role', 'Executor Model', roles.executorSummary, roles.executor,
+            'orchestrator-picker-executor-role', 'Executor Model', roles.executorSummary, roles.executorTitle, roles.executor,
         ),
     );
 }
