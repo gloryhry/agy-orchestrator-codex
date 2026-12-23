@@ -15,7 +15,7 @@ import struct
 from pathlib import Path
 
 from bundle_gemini_env import _image
-from bundle_gemini_layouts import ARM64, LAYOUTS, X64, FarAdapter
+from bundle_gemini_layouts import ARM64, LAYOUTS, X64, FarAdapter, LookupVeneer
 from bundle_login import _arm64_load_address
 
 
@@ -51,6 +51,25 @@ def _arm_edits(pad, lookup, execution, wrapper):
         (execution + 0x44, struct.pack("<I", barrier + 0x20 // 4)),
         (execution + 0x48, _arm_branch(execution + 0x48, pad + 0x1C)),
         (execution + 0x4C, _arm_branch(execution + 0x4C, pad + 0x38)),
+    ]
+
+
+def _arm_veneer_edits(pad, lookup, execution, wrapper):
+    code = bytearray(ARM64)
+    load = lookup + 0x2C
+    resume_lookup = pad.pad + len(ARM64)
+    code[0x18:0x1C] = _arm_branch(pad.pad + 0x18, resume_lookup)
+    code[0x114:0x118] = _arm_branch(pad.pad + 0x114, execution + 0x50)
+    code.extend(_arm_far_branch(resume_lookup, load + 4))
+    veneer = _arm_far_branch(pad.veneer, pad.pad)
+    barrier = struct.unpack_from("<I", wrapper, 0x44)[0]
+    return [
+        (pad.pad, bytes(code)),
+        (pad.veneer, veneer),
+        (load, _arm_branch(load, pad.veneer)),
+        (execution + 0x44, struct.pack("<I", barrier + 0x20 // 4)),
+        (execution + 0x48, _arm_branch(execution + 0x48, pad.pad + 0x1C)),
+        (execution + 0x4C, _arm_branch(execution + 0x4C, pad.pad + 0x38)),
     ]
 
 
@@ -169,6 +188,20 @@ def patch_gemini_executor(binary_path, platform, arch, version):
             image.check_append_executable_section(len(code), expected_va=pad.section)
             image.append_executable_section(b".labexec", code, expected_va=pad.section)
             for rva, data in edits[1:]:
+                image.write_rva(rva, data)
+            return
+        if isinstance(pad, LookupVeneer):
+            if arch != "arm64":
+                raise ValueError(f"lookup veneer is only supported on arm64: {platform} {arch}")
+            if pad.veneer % 4 or pad.pad % 4:
+                raise ValueError("Gemini executor lookup veneer and padding must be 4-byte aligned")
+            edits = _arm_veneer_edits(pad, lookup[0], execution[0], wrapper)
+            code_size, veneer_size = len(edits[0][1]), len(edits[1][1])
+            if image.read_rva(pad.pad, code_size) != bytes(code_size):
+                raise ValueError("Gemini executor alignment padding is occupied")
+            if image.read_rva(pad.veneer, veneer_size) != bytes(veneer_size):
+                raise ValueError("Gemini executor veneer padding is occupied")
+            for rva, data in edits:
                 image.write_rva(rva, data)
             return
         build = _arm_edits if arch == "arm64" else _x64_edits

@@ -20,7 +20,7 @@ def patch_role_catalogue(source):
         raise RuntimeError("Unsupported runtime: missing Gemini model scope selector")
     # 2.42 already selects the role catalogue with the conversation scope.
     scoped = re.search(
-        rf'agyReady={IDENT}\("agyLabRoleSettingsReady",m\),r={scope[1]}\(a,c\),({IDENT})={IDENT}\({IDENT}=>m\?{IDENT}\({IDENT},\s*r\):{IDENT}\),',
+        rf'agyReady={IDENT}\("agyLabRoleSettingsReady",m\),r={scope[1]}\(a,c\),({IDENT})={IDENT}\({IDENT}=>m\?\s*{IDENT}\({IDENT},\s*r\):{IDENT}\),',
         source,
     )
     if scoped:
@@ -58,7 +58,7 @@ def patch_gemini_models(source):
                          lambda m: m[0] + f'if({m["status"]}?.isUsingLocalGeminiApiKey)'
                          f'{m["status"]}=await agyLabGeminiStatus({m["status"]},{create},{proto},a);',
                          "Gemini local catalogue")
-    source = replace_one(source, r'modelUrl:a\.modelUrl,modelId:a\.modelId\|\|void 0',
+    source = replace_one(source, r'modelUrl:a\.modelUrl,\s*modelId:a\.modelId\|\|void 0',
                          r'\g<0>,agyLabByok:a.agyLabByok,agyLabKeyNative:a.agyLabKeyNative', "Gemini local model option")
     source, role_catalog = patch_role_catalogue(source)
     source = replace_one(
@@ -73,17 +73,45 @@ def patch_gemini_models(source):
         rf'const agyRoles=(0,\1.useMemo)\2;return (0,\1.useMemo)(()=>'
         rf'b===null?null:agyLabKeyRequest(agyRoles,{role_catalog},{create},{proto}),[b,agyRoles,{role_catalog}])}}', "Gemini role request",
     )
-    source = replace_one(source, r'([,;])l=([\w$]+)\(a,b,c\),(?=m=g\?\.modelAlias)',
-                         r'\1agyPair=\2(a,b,c),l=g?.modelId==="gemini-pro-orchestrator-lab"&&!agyPair?null:agyPair,',
-                         "Gemini unresolved picker row")
-    source = replace_one(source, r'm=g\?\.modelAlias,n=g\?\.value,p=g\?\.label,q=g\?\.isCustom',
-                         r'm=g?.modelAlias,n=g?.agyLabByok?.modelId??g?.value,p=g?.label,q=g?.isCustom',
-                         "Gemini request model")
+    picker = re.search(
+        rf'([,;])(?P<pair>{IDENT})=({IDENT})\(a,b,c\),(?=(?P<alias>{IDENT})=(?P<sel>{IDENT})\?\.modelAlias)',
+        source,
+    )
+    if not picker:
+        raise RuntimeError("Unsupported runtime: missing Gemini unresolved picker row")
+    pair_var, sel_var, alias_var = picker["pair"], picker["sel"], picker["alias"]
     source = replace_one(
         source,
-        rf'(?<![\w$])({IDENT}=\(0,{IDENT}\.useMemo\)\(\(\)=>\{{)(if\(q&&p\)(?:\{{var {IDENT}=k\?\.customModels\?k\.customModels\[p\]:void 0;'
-        rf'\s*return {IDENT}\}}|return {IDENT}\(p,\{{customModels:k\}}\))\}},\s*)\[q,p,k\]',
-        r'\1if(l?.agyLabByok)return l.agyLabByok;if(g?.agyLabByok)return g.agyLabByok;\2[l,g,q,p,k]', "Gemini request settings",
+        rf'([,;]){re.escape(pair_var)}=({IDENT})\(a,b,c\),(?={re.escape(alias_var)}={re.escape(sel_var)}\?\.modelAlias)',
+        rf'\1agyPair=\2(a,b,c),{pair_var}={sel_var}?.modelId==="gemini-pro-orchestrator-lab"&&!agyPair?null:agyPair,',
+        "Gemini unresolved picker row",
+    )
+    model = re.search(
+        rf'(?<![\w$]){re.escape(alias_var)}=(?P<sel>{re.escape(sel_var)})\?\.modelAlias,'
+        rf'(?P<val>{IDENT})=(?P=sel)\?\.value,(?P<lbl>{IDENT})=(?P=sel)\?\.label,(?P<cust>{IDENT})=(?P=sel)\?\.isCustom',
+        source,
+    )
+    if not model:
+        raise RuntimeError("Unsupported runtime: missing Gemini request model")
+    val_var, lbl_var, cust_var = model["val"], model["lbl"], model["cust"]
+    source = replace_one(
+        source,
+        rf'(?<![\w$]){re.escape(alias_var)}={re.escape(sel_var)}\?\.modelAlias,'
+        rf'{re.escape(val_var)}={re.escape(sel_var)}\?\.value,{re.escape(lbl_var)}={re.escape(sel_var)}\?\.label,{re.escape(cust_var)}={re.escape(sel_var)}\?\.isCustom',
+        rf'{alias_var}={sel_var}?.modelAlias,{val_var}={sel_var}?.agyLabByok?.modelId??{sel_var}?.value,'
+        rf'{lbl_var}={sel_var}?.label,{cust_var}={sel_var}?.isCustom',
+        "Gemini request model",
+    )
+    source = replace_one(
+        source,
+        rf'(?<![\w$])({IDENT}=\(0,{IDENT}\.useMemo\)\(\(\)=>\{{)(if\({re.escape(cust_var)}&&{re.escape(lbl_var)}\)'
+        rf'(?:\{{var {IDENT}={IDENT}\?\.customModels\?{IDENT}\.customModels\[{re.escape(lbl_var)}\]:void 0;'
+        rf'\s*return {IDENT}\}}|return {IDENT}\({re.escape(lbl_var)},\s*\{{customModels:{IDENT}\}}\))\}},\s*)'
+        rf'\[{re.escape(cust_var)},{re.escape(lbl_var)},(?P<cat>{IDENT})\]',
+        rf'\1if({pair_var}?.agyLabByok)return {pair_var}.agyLabByok;'
+        rf'if({sel_var}?.agyLabByok)return {sel_var}.agyLabByok;\2'
+        rf'[{pair_var},{sel_var},{cust_var},{lbl_var},\g<cat>]',
+        "Gemini request settings",
     )
     source = replace_one(
         source, r'a=c\.isCustom&&c\.label&&a\?a\(c\.label\):void 0;if\(c=c\.value\)',

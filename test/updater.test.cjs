@@ -222,8 +222,8 @@ test('Windows x64 2.40.0 source is ready only after the desktop helper is copied
   assert.notEqual(fingerprint(x64), first);
 });
 
-test('Windows 2.41.1/2.41.2/2.42.0 also waits for the matching x64 RTC executable and tracks its replacement', async t => {
-  for (const version of ['2.41.1', '2.41.2', '2.42.0']) {
+test('Windows 2.41.1/2.41.2/2.42.0/2.43.0 also waits for the matching x64 RTC executable and tracks its replacement', async t => {
+  for (const version of ['2.41.1', '2.41.2', '2.42.0', '2.43.0']) {
     const root = makeTempDir(t);
     const source = path.join(root, 'x64');
     const arm = path.join(root, 'arm64');
@@ -262,6 +262,25 @@ test('source discovery prefers the installed architecture and retains a mismatch
   makeOfficialSource(systemApp, 'win32', 'arm64');
   const found = await sourceMod.findLocalSource({ ...options, env, savedSourcePath: x64, expectedArch: 'arm64' });
   assert.equal(found.path, systemApp);
+});
+
+test('Linux updater discovers and fingerprints both 2.43 executable architectures via PATH', async t => {
+  for (const arch of ['x64', 'arm64']) {
+    const root = fs.realpathSync(makeTempDir(t));
+    makeOfficialSource(root, 'linux', arch, '2.43.0');
+    const exe = path.join(root, 'antigravity-app');
+    fs.renameSync(path.join(root, 'antigravity'), exe);
+    const options = { platform: 'linux', homeDir: root, env: { PATH: root }, expectedArch: arch };
+    assert.deepEqual(await sourceMod.findLocalSource(options), { path: root, version: '2.43.0', arch });
+    const fingerprint = () => sourceMod.fingerprintOfficialSource(root, 'linux', '2.43.0');
+    const before = fingerprint();
+    assert.ok(before);
+    fs.appendFileSync(exe, 'changed');
+    assert.notEqual(fingerprint(), before);
+    fs.unlinkSync(exe);
+    assert.equal(fingerprint(), null);
+    assert.equal(await sourceMod.inspectOfficialSource(root, 'linux'), null);
+  }
 });
 
 test('source discovery skips an incomplete saved source and finds a named ARM64 Linux installation', async t => {

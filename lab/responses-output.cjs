@@ -348,6 +348,8 @@ async function readResponses(response, onChunk, options) {
       if (format === 'JSON' || event.response || type === 'response.completed' || type === 'response.incomplete') {
         meta.observe(snapshot);
       }
+      options.wire?.responseUsage(snapshot.usage,
+        format === 'JSON' || type === 'response.completed' || type === 'response.incomplete');
       const report = observeUsage(snapshot.usage);
       usage = report ?? usage;
       if (hasResponseProgress(type, event) || report?.advanced) options.providerIdle?.progress();

@@ -52,7 +52,7 @@ function createSshUsage({ directory, settings, sessionStats, resolveRequestSpeed
     if (!meterEnabled || !trajectoryId) return null;
     const rows = store.session({ hostId, conversationId, trajectoryId });
     const stats = sessionStats(rows);
-    return stats && { ...stats, zh: language === 'zh-CN' };
+    return stats && { ...stats, zh: /^zh\b/i.test(String(language || '')) };
   }
 
   function record(batch) {

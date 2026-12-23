@@ -15,6 +15,7 @@ from bundle_gemini_layouts import LAYOUTS as GEMINI_LAYOUTS
 from renderer_gemini import patch_gemini_models
 from renderer_model_labels import patch_model_labels
 from renderer_selection import patch_external_selection
+from renderer_subagents import patch_subagent_models
 from renderer_roles import IDENT, patch_source as patch_orchestrator, replace_one
 
 
@@ -38,6 +39,7 @@ def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False, c
         source = patch_model_labels(source)
     if local_gemini:
         source = patch_gemini_models(source)
+    source = patch_subagent_models(source)
     # Keep the native account preference and local switch; only default an absent value to on.
     source = replace_one(
         source, r'(?<![\w$])([\w$]+\?\.get\("contextUsageIndicatorEnabled"\))==="true"',
@@ -157,6 +159,21 @@ def compress_renderer(data, capacity):
 def patch_native_i18n(source):
     # Enable AGY 2.41+ built-in multi-language packs unconditionally (including signed-out
     # and local Gemini API key sessions) and expose the controller as Powertools' SSOT.
+    post_tos = (
+        rf'(?<![\w$])({IDENT})=({IDENT})\(\{{enabled:{IDENT},'
+        rf'(storageService:{IDENT}\(\),)appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|void 0,'
+        rf'autoSwitchMode:"post_tos"\}}\)'
+    )
+    if re.search(post_tos, source):
+        return replace_one(
+            source, post_tos,
+            lambda m: (
+                f'{m[1]}=(globalThis.__agyLabNativeI18n=(c=>{{const o=c.setEnabled,r=c.setAutoSwitchReady;'
+                f'c.setEnabled=(_,s)=>o(!0,s);c.setAutoSwitchReady=()=>r(!0);return c}})('
+                f'{m[2]}({{enabled:!0,{m[3]}appConfigLocale:window.__APP_CONFIG__?.locale||void 0}})))'
+            ),
+            "built-in i18n enablement",
+        )
     modern = (
         rf'(?<![\w$])({IDENT})=({IDENT})\(\{{enabled:{IDENT}\({IDENT},{IDENT}\),'
         rf'(storageService:{IDENT}\(\),)appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|void 0\}}\)'
@@ -182,7 +199,7 @@ def patch_renderer(binary_path, *, version=None, powertools_scope_bridge=False, 
         with mmap.mmap(stream.fileno(), 0) as binary:
             local, central, data_start, size = find_renderer(binary)
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
-            supported_desktop = version in ("2.41.1", "2.41.2", "2.42.0")
+            supported_desktop = version in ("2.41.1", "2.41.2", "2.42.0", "2.43.0")
             if supported_desktop:
                 source = patch_external_selection(source)
                 source = patch_native_i18n(source)

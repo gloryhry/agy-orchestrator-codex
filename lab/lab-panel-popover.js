@@ -45,6 +45,12 @@
   }
 
   function detectChinese(panel, existing) {
+    const nativeLocale = String(
+      globalThis.__agyLabNativeI18n?.getLocaleSnapshot?.()?.locale
+      || globalThis.chrome?.i18n?.getUILanguage?.()
+      || ''
+    ).trim();
+    if (nativeLocale) return /^zh\b/i.test(nativeLocale);
     const activeLang = typeof globalThis.__agyLocalization?.language === 'string'
       ? globalThis.__agyLocalization.language : '';
     if (activeLang) return /^zh\b/i.test(activeLang);
@@ -270,6 +276,9 @@
     revision++;
     quotaState.clear();
     if (open) void refreshSnapshot();
+  });
+  globalThis.__agyLabNativeI18n?.subscribe?.(() => {
+    if (open) getPanels().forEach(renderIntoPanel);
   });
   checkDom();
 })();

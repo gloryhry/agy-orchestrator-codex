@@ -8,8 +8,8 @@ from renderer_roles import IDENT, replace_one
 def patch_model_labels(source):
     source = replace_one(
         source,
-        rf'(?P<head>\((?P<tmp>{IDENT})={IDENT}\((?P<model>{IDENT}),(?P<idx>{IDENT})\),'
-        rf'(?P<lbl>{IDENT})=(?P<hide>{IDENT})\?{IDENT}\((?P=model),(?P=idx)\):(?P=tmp)\.name,'
+        rf'(?P<head>\((?P<tmp>{IDENT})={IDENT}\((?P<model>{IDENT}),(?P<idx>{IDENT})\),\s*'
+        rf'(?P<lbl>{IDENT})=(?P<hide>{IDENT})\?{IDENT}\((?P=model),(?P=idx)\):(?P=tmp)\.name,\s*'
         rf'(?P=tmp)\.effort&&\((?P<hasEff>{IDENT})=!0,(?P=hide)\|\|\((?P<eff>{IDENT})={IDENT}\((?P=tmp)\.effort,(?P=idx),(?P=model)\)\)\))'
         rf'(?P<tail>\)\);return\{{label:(?P=lbl),tooltipContent:(?P<tip>{IDENT}),)',
         r'\g<head>,({label:\g<lbl>,tooltipContent:\g<tip>}=agyLabTriggerSingleLabel(\g<lbl>,\g<eff>,\g<tip>))\g<tail>',

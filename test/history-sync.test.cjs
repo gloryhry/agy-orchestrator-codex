@@ -379,6 +379,15 @@ test('detects the original app by its own executable only', () => {
   const run = (status, stdout = '') => () => ({ status, stdout });
   assert.equal(originalRunning('darwin', run(0)), true);
   assert.equal(originalRunning('linux', run(1)), false);
+  assert.equal(originalRunning('linux', (cmd, [flag, pattern]) => {
+    assert.equal(cmd, 'pgrep');
+    assert.equal(flag, '-x');
+    const exact = new RegExp('^' + pattern + '$');
+    assert.match('antigravity-app', exact);
+    assert.match('antigravity', exact);
+    assert.doesNotMatch('antigravity-lab', exact);
+    return { status: 0 };
+  }), true);
   assert.equal(originalRunning('win32', run(0, '"Antigravity.exe","1234","Console"')), true);
   assert.equal(originalRunning('win32', run(0, 'INFO: No tasks are running')), false);
   assert.equal(originalRunning('darwin', () => ({ error: new Error('missing') })), false);

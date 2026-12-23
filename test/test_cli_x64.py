@@ -52,7 +52,7 @@ class X64CliTest(unittest.TestCase):
     def test_layouts_and_verified_archives_cover_the_same_builds(self):
         versions = install_cli.SUPPORTED_CLI_VERSIONS
         for variant, (_, layouts, caps, _) in bundle_cli.X64_CLI_TARGETS.items():
-            expected = versions[versions.index("1.5.32"):] if variant in ("darwin", "linux-musl") else versions
+            expected = versions[versions.index("1.5.32"):] if variant == "darwin" else (("1.5.32",) if variant == "linux-musl" else versions)
             self.assertEqual(set(layouts), set(expected))
             self.assertEqual(set(caps), set(expected))
             self.assertEqual({v for abi, v in bundle_cli.X64_INPUT_SHA256 if abi == variant}, set(expected))
@@ -64,9 +64,11 @@ class X64CliTest(unittest.TestCase):
                     self.assertEqual(bundle_cli.verified_cli_variant(target, version, digest), ("x64", variant))
 
     def test_intel_and_static_linux_match_the_existing_x64_credential_paths(self):
-        for variant in ("darwin", "linux-musl"):
+        for variant, versions in (("darwin", None), ("linux-musl", ("1.5.32",))):
             _, layouts, caps, _ = bundle_cli.X64_CLI_TARGETS[variant]
             for version, layout in layouts.items():
+                if versions is not None and version not in versions:
+                    continue
                 with self.subTest(variant=variant, version=version):
                     reference = bundle_cli.LINUX_CLI_LAYOUTS[version]
                     for field in ("loads", "pointers"):

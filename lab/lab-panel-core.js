@@ -51,6 +51,9 @@
         setSubscriptionSpeed: (id, speed, enabled) => call('set-subscription-speed', id, speed, enabled),
         historyMode: () => call('history-mode'),
         setHistoryMode: mode => call('set-history-mode', mode),
+        subagentModels: () => call('subagent-models'),
+        setSubagentModels: input => call('set-subagent-models', input),
+        onSubagentModelsChange: fn => bridge.on('subagent-models-changed', fn),
         proxyState: () => call('proxy-state'),
         setProxy: input => call('set-proxy', input),
         refreshProxy: () => call('refresh-proxy'),
@@ -142,8 +145,9 @@
   }
 
   function makeText(lang) {
-    const isEn = typeof lang === 'string' && lang.toLowerCase().startsWith('en');
-    return (zh, en) => (isEn ? (en ?? zh) : zh);
+    const normalized = typeof lang === 'string' ? lang.trim() : '';
+    const isZh = !normalized || /^zh\b/i.test(normalized);
+    return (zh, en) => (isZh ? zh : (en ?? zh));
   }
 
   // Push notifications and invoke replies can reach the renderer in either order.

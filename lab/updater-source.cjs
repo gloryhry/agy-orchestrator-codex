@@ -255,6 +255,21 @@ function detectBinaryArch(filePath, platform) {
   }
 }
 
+const LINUX_EXECUTABLES = ['antigravity-app', 'antigravity'];
+
+function desktopExecutable(directory, platform) {
+  const names = platform === 'win32' ? ['Antigravity.exe'] : LINUX_EXECUTABLES;
+  for (const name of names) {
+    const file = path.join(directory, name);
+    try {
+      if (rawFs.statSync(file).isFile()) return file;
+    } catch {
+      // An incomplete installation may contain a broken link during an update.
+    }
+  }
+  return null;
+}
+
 async function inspectOfficialSource(candidate, platform = process.platform) {
   if (!candidate || typeof candidate !== 'string') return null;
   const resolved = path.resolve(candidate);
@@ -269,11 +284,12 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
     const arch = detectBinaryArch(server, platform);
     return arch ? { path: resolved, version: info.version, arch } : null;
   }
-  const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
+  const exe = desktopExecutable(resolved, platform);
+  if (!exe) return null;
   const resources = path.join(resolved, 'resources');
   const asar = path.join(resources, 'app.asar');
   const server = path.join(resources, 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
-  if (!fs.existsSync(exe) || !rawFs.existsSync(asar) || !fs.existsSync(server)) return null;
+  if (!rawFs.existsSync(asar) || !fs.existsSync(server)) return null;
   const version = readAsarPackageVersion(asar);
   if (!version) return null;
   const arch = detectBinaryArch(server, platform);
@@ -295,8 +311,9 @@ function sourceCandidates({ savedSourcePath, platform = process.platform, env = 
   } else {
     const searchPath = (env.PATH || '').split(path.delimiter).filter(Boolean);
     for (const dir of searchPath) {
-      const bin = path.join(dir, 'antigravity');
-      if (fs.existsSync(bin)) {
+      for (const name of LINUX_EXECUTABLES) {
+        const bin = path.join(dir, name);
+        if (!fs.existsSync(bin)) continue;
         try { candidates.push(path.dirname(fs.realpathSync(bin))); } catch { candidates.push(dir); }
       }
     }
@@ -361,7 +378,8 @@ function fingerprintOfficialSource(sourcePath, platform = process.platform, expe
     if (!asarVersion || (expectedVersion && asarVersion !== expectedVersion)) return null;
     return `${asarVersion}|${plistTok}|${asarTok}|${serverTok}|${statToken(unpacked, true)}`;
   }
-  const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
+  const exe = desktopExecutable(resolved, platform);
+  if (!exe) return null;
   const resources = path.join(resolved, 'resources');
   const asar = path.join(resources, 'app.asar');
   const unpacked = path.join(resources, 'app.asar.unpacked');

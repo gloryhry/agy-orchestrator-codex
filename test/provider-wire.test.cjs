@@ -6,7 +6,7 @@ const http = require('node:http');
 const net = require('node:net');
 const { once } = require('node:events');
 const { directForTest, redirectUpstream } = require('./helpers/upstream-http.cjs');
-const { messagesFor, toolsFor } = require('../lab/provider-wire.cjs');
+const { messagesFor, toolsFor, chatReasoningSignatureFor, chatReasoningSignatureFrom } = require('../lab/provider-wire.cjs');
 const { SUPPORTED_MIME_TYPES } = require('../lab/native-models.cjs');
 
 test('converts Gemini integer keywords encoded as strings and canonicalizes schema key order', () => {
@@ -600,4 +600,48 @@ test('cacheSample and validCacheSample reject inconsistent or non-integer counts
   assert.equal(validCacheSample({ promptTokens: 100, cachedTokens: 101 }), undefined);
   assert.equal(validCacheSample({ promptTokens: 100, cachedTokens: -5 }), undefined);
   assert.deepEqual(validCacheSample({ promptTokens: 100, cachedTokens: 80 }), { promptTokens: 100, cachedTokens: 80 });
+
+});
+
+test('restores Chat Completions reasoning_content from tool call signatures only when needed', () => {
+  const signature = chatReasoningSignatureFor('先读文件再检查');
+  assert.equal(chatReasoningSignatureFrom(signature), '先读文件再检查');
+  assert.equal(chatReasoningSignatureFor(''), undefined);
+  assert.equal(chatReasoningSignatureFrom('unknown-signature'), undefined);
+  const call = { functionCall: { id: 'call-1', name: 'read_file', args: {} }, thoughtSignature: signature };
+  const result = { functionResponse: { id: 'call-1', name: 'read_file', response: { ok: true } } };
+
+  const omitted = messagesFor({ contents: [
+    { role: 'user', parts: [{ text: 'read' }] },
+    { role: 'model', parts: [call] },
+    { role: 'model', parts: [result] },
+  ] });
+  assert.equal(omitted[1].reasoning_content, '先读文件再检查');
+
+  const emptyThought = messagesFor({ contents: [
+    { role: 'user', parts: [{ text: 'read' }] },
+    { role: 'model', parts: [{ text: '', thought: true }, call] },
+    { role: 'model', parts: [result] },
+  ] });
+  assert.equal(emptyThought[1].reasoning_content, '先读文件再检查');
+
+  const present = messagesFor({ contents: [
+    { role: 'user', parts: [{ text: 'read' }] },
+    { role: 'model', parts: [{ text: '已有思考', thought: true }, call] },
+    { role: 'model', parts: [result] },
+  ] });
+  assert.equal(present[1].reasoning_content, '已有思考');
+
+  const ignored = messagesFor({ contents: [
+    { role: 'user', parts: [{ text: 'read' }] },
+    { role: 'model', parts: [call] },
+    { role: 'model', parts: [result] },
+  ] }, [], 'user', undefined, { ignorePlainThoughts: true });
+  assert.equal(ignored[1].reasoning_content, undefined);
+
+  const unpaired = messagesFor({ contents: [
+    { role: 'user', parts: [{ text: 'read' }] },
+    { role: 'model', parts: [call] },
+  ] });
+  assert.equal(unpaired.some(message => message.reasoning_content !== undefined), false);
 });

@@ -14,7 +14,7 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2411_ASAR_SHA256,
-    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256,
+    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256, ANTIGRAVITY_2430_ASAR_SHA256,
     ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES,
     assert_ui_exclusive, bundle_chinese, bundle_context_speed, bundle_powertools, extract_zip_safely,
@@ -79,6 +79,10 @@ WINDOWS_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2420_ASAR_SHA256,
         "bin/language_server.exe": "2d697d329d0653b2cc0252898e2bf59e877d977aa9e53e554c89f8a6dc91073c",
     },
+    "2.43.0": {
+        "app.asar": ANTIGRAVITY_2430_ASAR_SHA256,
+        "bin/language_server.exe": "549edf224263ae64d0fda3c66f7d27357f207b6260d9d6e023fc3400e584f3d8",
+    },
 }
 WINDOWS_ARM64_INPUT_SHA256 = {
     "2.39.0": {
@@ -101,6 +105,10 @@ WINDOWS_ARM64_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2420_ASAR_SHA256,
         "bin/language_server.exe": "fc1ad029e0bb07c6aa5799114608e669a4b6f4d89fab465f7aa64e3157f7846c",
     },
+    "2.43.0": {
+        "app.asar": ANTIGRAVITY_2430_ASAR_SHA256,
+        "bin/language_server.exe": "d2cacb980a2348ebcec3ac2d8b5a049a2e07dc38d2bffcb8abe13caf5c1c683f",
+    },
 }
 # The updater uses this same inventory to wait for all native helpers before rebuilding.
 for _version, _architectures in WINDOWS_HELPER_SHA256.items():
@@ -119,6 +127,7 @@ WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.41.1": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.41.2": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.42.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.43.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -390,7 +399,6 @@ def build(
             platform_name="win32",
             arch=arch,
             electron_version=EXPECTED_ELECTRON_VERSION,
-            zh=zh_project is not None,
             powertools=powertools_project is not None,
             ssh=ssh,
             wsl=wsl_nat and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES),

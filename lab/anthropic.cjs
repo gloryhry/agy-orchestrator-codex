@@ -1,5 +1,6 @@
 'use strict';
 
+const { wireBody } = require('./wire-cache-observer.cjs');
 const { createHash } = require('node:crypto');
 const {
   normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
@@ -232,7 +233,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
 }
 
 async function generateAnthropic({
-  connection, request, signal, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase,
+  connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase,
   reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay,
 }) {
   const url = `${anthropicBaseUrl(connection?.baseUrl)}/messages`;
@@ -245,7 +246,7 @@ async function generateAnthropic({
   };
   if (connection.apiKey) headers['x-api-key'] = connection.apiKey;
   return requestProviderStream(url, {
-    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
+    method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders,
     onChunk, canRetryStream, streamRetries, streamRetryDelay,

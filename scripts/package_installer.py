@@ -9,14 +9,26 @@ from pathlib import Path
 
 from bundle_base import INSTALLER_OAUTH_CONFIG, PROJECT_ROOT, WSL_HELPER_FILES, read_google_oauth_client
 from bundled_resources import (
-    MANIFEST, POWERTOOLS_REQUIREMENTS_PATH, POWERTOOLS_ROOT, SSH_SERVER, SSH_SERVER_ARM64, ZH_SUBDIRS,
-    find_powertools_project, find_zh_project, powertools_source_paths, resolve_ssh_server,
-    resolve_ssh_server_arm64, ssh_server_version, verified_powertools_payload, zh_files,
+    MANIFEST, POWERTOOLS_REQUIREMENTS_PATH, POWERTOOLS_ROOT, SSH_SERVER, SSH_SERVER_ARM64,
+    find_powertools_project, powertools_source_paths, resolve_ssh_server,
+    resolve_ssh_server_arm64, ssh_server_version, verified_powertools_payload,
 )
 
 
-def package_installer(output, google_import=False, ssh_server=None, zh_project=None, ssh=True, powertools_project=None,
-                      *, zh_compatible=None, ssh_server_arm64=None):
+INSTALLER_PREFIX = "Antigravity-Lab-Installer/"
+
+
+def archive_installer(output, *, revision="HEAD", ssh=True):
+    exclusions = [] if ssh else [f":(exclude)lab/{name}" for name in WSL_HELPER_FILES]
+    subprocess.run([
+        "git", "archive", "--format=zip", f"--prefix={INSTALLER_PREFIX}", "-o", str(output), revision, "--",
+        "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "SECURITY.md",
+        "package.json", "package-lock.json", "docs", "lab", "plugins", "scripts", *exclusions,
+    ], cwd=PROJECT_ROOT, check=True)
+
+
+def package_installer(output, google_import=False, ssh_server=None, ssh=True, powertools_project=None,
+                      *, ssh_server_arm64=None):
     powertools = None
     if powertools_project is not None:
         powertools = verified_powertools_payload(
@@ -31,15 +43,10 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
 
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    prefix = "Antigravity-Lab-Installer/"
-    exclusions = [] if ssh else [f":(exclude)lab/{name}" for name in WSL_HELPER_FILES]
+    prefix = INSTALLER_PREFIX
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         staged = Path(temporary) / "installer.zip"
-        subprocess.run([
-            "git", "archive", "--format=zip", f"--prefix={prefix}", "-o", str(staged), "HEAD", "--",
-            "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "SECURITY.md",
-            "package.json", "package-lock.json", "docs", "lab", "plugins", "scripts", *exclusions,
-        ], cwd=PROJECT_ROOT, check=True)
+        archive_installer(staged, ssh=ssh)
         with zipfile.ZipFile(staged, "a", compression=zipfile.ZIP_DEFLATED) as archive:
             if client is not None:
                 archive.writestr(prefix + INSTALLER_OAUTH_CONFIG.as_posix(), json.dumps({"installed": client}))
@@ -52,11 +59,6 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
                 manifest["ssh_server_arm64_version"] = ssh_server_version(ssh_server_arm64, arch="arm64")
             if not ssh or (ssh_server is None and ssh_server_arm64 is None):
                 manifest["ssh_disabled"] = True
-            if zh_project is not None:
-                for source, relative in zh_files(zh_project):
-                    archive.write(source, prefix + relative.as_posix())
-                if zh_compatible is not None:
-                    manifest["zh_compatible"] = sorted(set(zh_compatible))
             if powertools is not None:
                 requirements = prefix + "scripts/" + POWERTOOLS_REQUIREMENTS_PATH.name
                 if requirements not in archive.namelist() or archive.read(requirements) != POWERTOOLS_REQUIREMENTS_PATH.read_bytes():
@@ -69,14 +71,9 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
         staged.replace(output)
 
 
-def resolve_bundles(ssh_server=None, zh_project=None, ssh=True):
-    """Resolve the SSH server and Chinese UI resources to embed in the package."""
-    ssh_server = resolve_ssh_server(ssh_server) if ssh else None
-    if zh_project is None:
-        zh_project = find_zh_project()
-        if zh_project is None:
-            raise RuntimeError("找不到 antigravity-zh 检出目录，无法内嵌中文界面。请用 --zh-project 指定。")
-    return ssh_server, zh_project
+def resolve_bundles(ssh_server=None, ssh=True):
+    """Resolve the SSH server resource to embed in the installer package."""
+    return resolve_ssh_server(ssh_server) if ssh else None
 
 
 def resolve_powertools_project(powertools_project=None):
@@ -95,25 +92,21 @@ def main():
     parser.add_argument("--linux-server", type=Path, help="Linux x64 language server to embed for SSH")
     parser.add_argument("--linux-server-arm64", type=Path, help="Linux ARM64 language server to embed for SSH")
     parser.add_argument("--no-ssh", action="store_true", help="build a slim package without SSH support or its language server")
-    parser.add_argument("--zh-project", type=Path, help="antigravity-zh checkout to embed for the Chinese UI")
-    parser.add_argument("--zh-compatible", nargs="*", help="Host versions verified with the bundled Chinese UI")
     parser.add_argument("--powertools-project", type=Path, help="agy-powertools checkout to embed for Agy Powertools")
     parser.add_argument("--no-powertools", action="store_true", help="omit Agy Powertools from the installer package")
     args = parser.parse_args()
     try:
-        ssh_server, zh_project = resolve_bundles(args.linux_server, args.zh_project, ssh=not args.no_ssh)
+        ssh_server = resolve_bundles(args.linux_server, ssh=not args.no_ssh)
         ssh_server_arm64 = None
         if ssh_server is not None:
             ssh_server_arm64 = resolve_ssh_server_arm64(
                 args.linux_server_arm64, default_version=ssh_server_version(ssh_server),
             )
-        if zh_project is not None and not all((zh_project / name).is_dir() for name in ZH_SUBDIRS):
-            raise RuntimeError(f"汉化项目缺少目录：{', '.join(name for name in ZH_SUBDIRS if not (zh_project / name).is_dir())}")
         powertools_project = None if args.no_powertools else resolve_powertools_project(args.powertools_project)
         package_installer(
             args.output, google_import=args.google_import, ssh_server=ssh_server,
-            zh_project=zh_project, ssh=not args.no_ssh, powertools_project=powertools_project,
-            zh_compatible=args.zh_compatible, ssh_server_arm64=ssh_server_arm64,
+            ssh=not args.no_ssh, powertools_project=powertools_project,
+            ssh_server_arm64=ssh_server_arm64,
         )
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

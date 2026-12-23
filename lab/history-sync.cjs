@@ -144,7 +144,7 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
 function processCheck(platform) {
   if (platform === 'win32') return ['tasklist', ['/FI', 'IMAGENAME eq Antigravity.exe', '/FO', 'CSV', '/NH']];
   if (platform === 'darwin') return ['pgrep', ['-f', 'Antigravity\\.app/Contents/MacOS/Antigravity']];
-  return ['pgrep', ['-x', 'antigravity']];
+  return ['pgrep', ['-x', 'antigravity(-app)?']];
 }
 
 function originalRunning(platform = process.platform, run = spawnSync) {

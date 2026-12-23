@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
 const { requestFor } = require('../lab/responses.cjs');
 const { requestFor: chatRequestFor } = require('../lab/provider.cjs');
+const { chatReasoningSignatureFor } = require('../lab/provider-wire.cjs');
 
 const subscription = { authType: 'siwc', model: 'gpt-6.2-sol' };
 const compatibleChat = { baseUrl: 'https://gateway.example/v1', model: 'gpt-6.2-sol' };
@@ -203,4 +204,40 @@ test('ignored model thoughts on split parallel results preserve the tool batch a
       assert.equal(resumed.wire.messages.some(item => typeof item.content === 'string' && item.content.includes('could not establish')), false);
     }
   }
+});
+
+test('Chat Completions stability treats restored reasoning_content like plain thought text', () => {
+  const chatOptions = { ignorePlainThoughts: false, describeUnavailable: true, requestType: 'agent' };
+  const signature = chatReasoningSignatureFor('先读取文件确认配置');
+  const baseContents = [
+    message('user', 'Inspect config.'),
+    { role: 'model', parts: [{ text: '先读取文件确认配置', thought: true }, { functionCall: { id: 'call-1', name: 'read_file', args: {} }, thoughtSignature: signature }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'call-1', name: 'read_file', response: { ok: true } } }] },
+  ];
+  const continued = [...baseContents, message('user', 'Continue.')];
+  const stability = new PromptStability();
+  emit(stability, request(baseContents, initialRules), chatOptions, compatibleChat);
+  const { wire: previous } = emit(stability, request(continued, updatedRules), chatOptions, compatibleChat);
+  const assistantOf = messages => messages.find(item => item.role === 'assistant');
+  assert.equal(assistantOf(previous.messages).reasoning_content, '先读取文件确认配置');
+
+  const omittedThought = [
+    baseContents[0],
+    { role: 'model', parts: [{ functionCall: { id: 'call-1', name: 'read_file', args: {} }, thoughtSignature: signature }] },
+    baseContents[2],
+    continued[3],
+  ];
+  const resumed = emit(stability, request(omittedThought, updatedRules), chatOptions, compatibleChat);
+  assert.deepEqual(resumed.prepared.diagnostics, { contentsCount: omittedThought.length, matchedPrefixCount: continued.length });
+  assert.deepEqual(resumed.wire, previous);
+
+  const changedReasoning = [
+    baseContents[0],
+    { role: 'model', parts: [{ functionCall: { id: 'call-1', name: 'read_file', args: {} }, thoughtSignature: chatReasoningSignatureFor('不同的推理内容') }] },
+    baseContents[2],
+    continued[3],
+  ];
+  const changed = emit(stability, request(changedReasoning, updatedRules), chatOptions, compatibleChat);
+  assert.equal(changed.prepared.diagnostics.stabilityResetReason, 'rewind_failed');
+  assert.equal(assistantOf(changed.wire.messages).reasoning_content, '不同的推理内容');
 });

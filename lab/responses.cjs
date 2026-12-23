@@ -1,5 +1,6 @@
 'use strict';
 
+const { wireBody } = require('./wire-cache-observer.cjs');
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
@@ -280,7 +281,7 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
 
 // Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
 async function generateResponses({
-  connection, request, signal, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onUsageDiagnostic, onPhase, reasoningEffort, serviceTier, cache,
+  connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onUsageDiagnostic, onPhase, reasoningEffort, serviceTier, cache,
   canRetryStream, streamRetries, streamRetryDelay,
 }) {
   const isSiwc = connection?.authType === 'siwc';
@@ -297,7 +298,7 @@ async function generateResponses({
   const wireDescriptor = wirePayloadDescriptor({ wireApi: 'responses', connection, payload, headers, body });
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
   const outcome = await requestProviderStream(url, {
-    method: 'POST', headers, body, signal, redirect: 'error',
+    method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, formatError, avoidReplay: isSiwc,
     onPost: onPost ? () => onPost(wireDescriptor) : undefined,
@@ -305,7 +306,7 @@ async function generateResponses({
     onChunk, canRetryStream, streamRetries, streamRetryDelay,
   }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
     openai, formatError, apiKey: connection.apiKey, signal, onUsage, onUsageDiagnostic, onPhase, fallbackModel: connection.model,
-    subscription: isSiwc, providerIdle,
+    subscription: isSiwc, providerIdle, wire,
     callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
   }));
   return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;

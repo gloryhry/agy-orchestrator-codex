@@ -248,7 +248,7 @@ const REQUIRED = {
   GC: has('tooltipPlace:', 'secondaryAction:', 'main-row-trigger'),
   Uy: has('paddingClassName:', 'computedAriaLabel:', 'asChild:'),
   XP: has('onCheckedChange:', 'aria-describedby', 'role:"switch"'),
-  UP: s => s.startsWith('({label:') && has('rightElement:', 'extraContent:', 'descriptionId:')(s) && !s.includes('options:'),
+  UP: s => s.startsWith('({label:') && has('rightElement:', 'extraContent:', 'descriptionId:')(s) && !s.includes('options:') && !s.includes('placeholder:'),
   TP: short(400, has('agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border')),
   VP: has('headerRight:', 'defaultCollapsed:', 'forceExpanded:'),
   dq: s => s.startsWith('({name:') && has('google-symbols', 'Icon')(s),

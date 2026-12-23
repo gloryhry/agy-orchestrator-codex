@@ -134,6 +134,21 @@ def brand_app(staged, source_info, version, original_resources):
     return brand_helpers(contents / "Frameworks", version)
 
 
+def sign_desktop_bundle(app, helpers):
+    # Electron's development archives can contain unsigned helpers and
+    # linker-signed frameworks. Seal each code object from the inside out.
+    framework_dir = app / "Contents" / "Frameworks"
+    electron = framework_dir / "Electron Framework.framework" / "Versions" / "Current"
+    nested = [
+        electron / "Helpers" / name for name in ("app_shim_loader", "chrome_crashpad_handler")
+    ]
+    nested.extend(sorted((electron / "Libraries").glob("*.dylib")))
+    frameworks = sorted(framework_dir.glob("*.framework"))
+    for bundle in (*nested, *frameworks, *helpers, app):
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", bundle)
+    run("codesign", "--verify", "--deep", "--strict", app)
+
+
 def build(source, archive, checksums, output, zh_project=None, context_speed_project=None, edition='basic', *,
           linux_server=None, linux_server_arm64=None, ssh=True, powertools_project=None):
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
@@ -147,8 +162,6 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
     linux_servers = [Path(server).resolve(strict=True) for server in (linux_server, linux_server_arm64) if server]
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
-    if zh_project is not None:
-        zh_project = zh_project.resolve(strict=True)
     if powertools_project is not None:
         powertools_project = powertools_project.resolve(strict=True)
     if not output.is_relative_to((PROJECT_ROOT / "dist").resolve()):
@@ -226,7 +239,6 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
             platform_name="darwin",
             arch=arch,
             electron_version="44.9.1",
-            zh=zh_project is not None,
             powertools=powertools_project is not None,
             ssh=ssh,
             wsl=False,

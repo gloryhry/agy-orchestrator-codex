@@ -73,31 +73,17 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def test_zh_and_powertools_are_strictly_mutually_exclusive(self):
-        with self.assertRaisesRegex(RuntimeError, "二选一"):
-            bundle_base.assert_ui_exclusive(True, True)
+    def test_component_update_cannot_enable_standalone_zh_or_mix_ui_addons(self):
         app_root = self.root / "app"
         (app_root / "dist" / "lab").mkdir(parents=True)
-        with self.assertRaisesRegex(RuntimeError, "二选一"):
-            bundle_base.write_build_info(
-                app_root,
-                antigravity_version="2.38.0",
-                platform_name="darwin",
-                arch="arm64",
-                electron_version="44.9.1",
-                zh=True,
-                powertools=True,
-                ssh=False,
-                wsl=False,
-                google_import=False,
-            )
+        with self.assertRaisesRegex(RuntimeError, "Powertools"):
+            bundle_base.assert_ui_exclusive(True, True)
         bundle_base.write_build_info(
             app_root,
             antigravity_version="2.38.0",
             platform_name="darwin",
             arch="arm64",
             electron_version="44.9.1",
-            zh=False,
             powertools=True,
             ssh=False,
             wsl=False,
@@ -109,16 +95,8 @@ class PowertoolsIntegrationTest(unittest.TestCase):
 
         dummy = self.root / "dummy"
         dummy.mkdir()
-        with self.assertRaisesRegex(RuntimeError, "二选一"):
-            platform_macos.build(dummy, dummy, dummy, dummy, zh_project=dummy, powertools_project=dummy)
-        with self.assertRaisesRegex(RuntimeError, "二选一"):
-            platform_windows.build(dummy, dummy, dummy, dummy, zh_project=dummy, powertools_project=dummy)
-        with self.assertRaisesRegex(RuntimeError, "二选一"):
-            platform_linux.build(dummy, dummy, dummy, dummy, zh_project=dummy, powertools_project=dummy)
-        with self.assertRaisesRegex(RuntimeError, "二选一"):
-            install.install_standalone(dummy, dummy, zh=dummy, powertools=dummy)
-        with self.assertRaisesRegex(RuntimeError, "二选一"):
-            update_build.update_build(dummy, dummy / "cache", dummy / "staged", zh=True, powertools=True)
+        with self.assertRaisesRegex(RuntimeError, "未内置中文界面资源"):
+            update_build.update_build(dummy, dummy / "cache", dummy / "staged", zh=True, powertools=False)
 
     def test_patch_preload_powertools_is_idempotent(self):
         app_root = self.root / "app"
@@ -190,44 +168,37 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         self.assertFalse(output.exists())
 
     def test_install_interactive_choice_and_cli_resolution(self):
-        zh = self.root / bundled_resources.ZH_ROOT
-        for name in bundled_resources.ZH_SUBDIRS:
-            (zh / name).mkdir(parents=True)
         pt = make_powertools_fixture(self.root / bundled_resources.POWERTOOLS_ROOT)
 
         with patch.object(install, "PROJECT_ROOT", self.root):
             self.assertEqual(install.bundled_powertools(), pt)
 
-            # Non-TTY defaults to English.
+            # Non-TTY defaults to native UI.
             with patch.object(install.sys.stdin, "isatty", return_value=False):
-                self.assertEqual(install.ask_ui_choice(has_zh=True, has_powertools=True), "default")
+                self.assertEqual(install.ask_ui_choice(has_powertools=True), "default")
 
-            # TTY 3-way mutually exclusive selection.
+            # TTY 2-way selection: native default or Powertools.
             with patch.object(install.sys.stdin, "isatty", return_value=True):
                 with patch("builtins.input", return_value=""):
-                    self.assertEqual(install.ask_ui_choice(has_zh=True, has_powertools=True), "default")
+                    self.assertEqual(install.ask_ui_choice(has_powertools=True), "default")
                 with patch("builtins.input", return_value="2"):
-                    self.assertEqual(install.ask_ui_choice(has_zh=True, has_powertools=True), "zh")
-                with patch("builtins.input", return_value="3"):
-                    self.assertEqual(install.ask_ui_choice(has_zh=True, has_powertools=True), "powertools")
-                with patch("builtins.input", side_effect=["9", "3"]):
-                    self.assertEqual(install.ask_ui_choice(has_zh=True, has_powertools=True), "powertools")
+                    self.assertEqual(install.ask_ui_choice(has_powertools=True), "powertools")
+                with patch("builtins.input", side_effect=["9", "2"]):
+                    self.assertEqual(install.ask_ui_choice(has_powertools=True), "powertools")
 
-            # Explicit CLI flags resolve cleanly and reject conflicting pair.
-            args_pt = argparse.Namespace(zh=None, no_zh=False, powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
-            self.assertEqual(install.resolve_ui_selection(args_pt), (None, pt))
+            # Explicit CLI flags resolve cleanly.
+            args_pt = argparse.Namespace(powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
+            self.assertEqual(install.resolve_ui_selection(args_pt), pt)
 
-            auto = argparse.Namespace(zh=None, no_zh=False, powertools=None, no_powertools=False)
-            (self.root / bundled_resources.MANIFEST).write_text('{"zh_compatible":["2.38.0"]}')
-            with patch.object(bundled_resources, "PROJECT_ROOT", self.root), patch.object(install.sys.stdin, "isatty", return_value=True):
+            auto = argparse.Namespace(powertools=None, no_powertools=False)
+            with patch.object(install.sys.stdin, "isatty", return_value=True):
                 with patch("builtins.input", return_value="2"):
-                    self.assertEqual(install.resolve_ui_selection(auto, "2.38.0"), (zh, None))
-                with patch("builtins.input", side_effect=["y"]):
-                    self.assertEqual(install.resolve_ui_selection(auto, "2.39.0"), (None, pt))
+                    self.assertEqual(install.resolve_ui_selection(auto), pt)
+                with patch("builtins.input", return_value="1"):
+                    self.assertIsNone(install.resolve_ui_selection(auto))
 
-            args_both = argparse.Namespace(zh=zh, no_zh=False, powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
-            with self.assertRaisesRegex(ValueError, "二选一"):
-                install.resolve_ui_selection(args_both)
+            self.assertFalse(hasattr(install, "ask_chinese"))
+            self.assertFalse(hasattr(install, "bundled_zh"))
 
     def test_update_build_preserves_powertools(self):
         pt = make_powertools_fixture(self.root / bundled_resources.POWERTOOLS_ROOT)
@@ -339,7 +310,7 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         with patch("sys.stdin.isatty", return_value=True), \
              patch("builtins.input", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
-                install.ask_ui_choice(has_zh=True, has_powertools=True)
+                install.ask_ui_choice(has_powertools=True)
 
 
 if __name__ == "__main__":

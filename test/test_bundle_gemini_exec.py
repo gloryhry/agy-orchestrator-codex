@@ -9,8 +9,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from bundle_gemini_env import ENV_LOADS
-from bundle_gemini_exec import _arm_branch, _arm_edits, _arm_far_edits, _x64_edits, patch_gemini_executor
-from bundle_gemini_layouts import ARM64, LAYOUTS, X64, FarAdapter
+from bundle_gemini_exec import _arm_branch, _arm_edits, _arm_far_edits, _arm_veneer_edits, _x64_edits, patch_gemini_executor
+from bundle_gemini_layouts import ARM64, LAYOUTS, X64, FarAdapter, LookupVeneer
 from bundle_login import PE64Image, PE_MACHINE_ARM64, _adrp_add_target, strip_pe_signature
 from test_bundle_wsl import make_elf
 from test_bundle_login_windows import make_pe
@@ -116,6 +116,24 @@ class GeminiExecutorTest(unittest.TestCase):
                     self.assertEqual(branch_target(*edits[2], "arm64"), pad.veneer + 12)
                     self.assertEqual(edits[3][0], execution + 0x4C)
                     self.assertEqual(branch_target(*edits[3], "arm64"), pad.veneer + 24)
+                    continue
+                if isinstance(pad, LookupVeneer):
+                    self.assertEqual(arch, "arm64")
+                    edits = _arm_veneer_edits(pad, lookup, execution, bytes(size))
+                    code, veneer = edits[0][1], edits[1][1]
+                    self.assertEqual(edits[2][0], lookup + 0x2C)
+                    self.assertEqual(branch_target(*edits[2], "arm64"), pad.veneer)
+                    self.assertEqual(far_branch_target(pad.veneer, veneer), pad.pad)
+                    self.assertEqual(branch_target(pad.pad + 0x18, code[0x18:0x1C], "arm64"),
+                                     pad.pad + len(ARM64))
+                    self.assertEqual(far_branch_target(pad.pad + len(ARM64), code[len(ARM64):]),
+                                     lookup + 0x30)
+                    self.assertEqual(edits[-2][0], execution + 0x48)
+                    self.assertEqual(branch_target(*edits[-2], "arm64"), pad.pad + 0x1C)
+                    self.assertEqual(edits[-1][0], execution + 0x4C)
+                    self.assertEqual(branch_target(*edits[-1], "arm64"), pad.pad + 0x38)
+                    self.assertEqual(branch_target(pad.pad + 0x114, code[0x114:0x118], "arm64"),
+                                     execution + 0x50)
                     continue
                 if arch == "arm64":
                     edits = _arm_edits(pad, lookup, execution, bytes(size))
@@ -258,6 +276,74 @@ class GeminiExecutorTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         patch_gemini_executor(binary, *key)
                 self.assertEqual(binary.read_bytes(), bytes(payload))
+
+    def test_far_adapter_preserves_verified_pe_overlay_and_rejects_invalid_overlay(self):
+        def make_overlay_payload(*, signed=True, bad_overlay=False):
+            data = make_pe_arm64_fixture(with_certificate=False)
+            struct.pack_into("<I", data, 0x98 + 4, 0x800)
+            struct.pack_into("<I", data, 0x98 + 56, 0x5000)
+            # Add a valid AGY_PE_OVLY_0002 overlay after the last section (0xE00 + 0x200 = 0x1000).
+            payload = b"RG-PAYLOAD" + b"PY-PAYLOAD"
+            toc = b'{"entries":[{"name":"rg","offset":0,"size":10},{"name":"python","offset":10,"size":10}]}'
+            overlay = b"\0\0\0" + payload + toc + struct.pack("<QQ", len(payload) + len(toc), len(toc)) + b"AGY_PE_OVLY_0002"
+            if bad_overlay:
+                overlay = b"\0\0\0" + payload + toc + struct.pack("<QQ", len(payload) + len(toc), len(toc)) + b"BAD_MAGIC_000002"
+            data.extend(overlay)
+            if signed:
+                cert_offset = len(data)
+                cert = b"CERTIFICATE-TEST!"
+                struct.pack_into("<II", data, 0x98 + 112 + 4 * 8, cert_offset, len(cert))
+                data.extend(cert)
+            return data, overlay
+
+        lookup_bytes = make_pe_arm64_fixture()[0x400 + 0x200:0x400 + 0x240]
+        execution_bytes = make_pe_arm64_fixture()[0x400 + 0x300:0x400 + 0x360]
+        lookup_layout = (0x1200, len(lookup_bytes), hashlib.sha256(lookup_bytes).hexdigest())
+        execution_layout = (0x1300, 0x60, hashlib.sha256(execution_bytes).hexdigest())
+        key = ("win32", "arm64", "fixture")
+        dist = Path(__file__).resolve().parents[1] / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        for signed in (True, False):
+            with self.subTest(signed=signed), tempfile.TemporaryDirectory(dir=dist) as tmp:
+                payload, overlay = make_overlay_payload(signed=signed)
+                binary = Path(tmp) / "language_server.exe"
+                binary.write_bytes(payload)
+                with patch.dict(LAYOUTS, {key: (FarAdapter(0x1400, 0x5000), lookup_layout, execution_layout)}):
+                    patch_gemini_executor(binary, *key)
+                patched = binary.read_bytes()
+                self.assertEqual(patched[-len(overlay):], overlay)
+                # .labexec raw_offset is aligned after max_raw_end (0x1000), so overlay starts at 0x1000 + 0x200.
+                self.assertEqual(patched[0x1000 + 0x200:0x1000 + 0x200 + len(overlay)], overlay)
+                strip_pe_signature(binary)
+                self.assertEqual(binary.read_bytes(), patched)
+        with tempfile.TemporaryDirectory() as tmp:
+            payload, _ = make_overlay_payload(signed=True, bad_overlay=True)
+            binary = Path(tmp) / "language_server.exe"
+            binary.write_bytes(payload)
+            with patch.dict(LAYOUTS, {key: (FarAdapter(0x1400, 0x5000), lookup_layout, execution_layout)}):
+                with self.assertRaisesRegex(ValueError, "unexpected overlay"):
+                    patch_gemini_executor(binary, *key)
+            self.assertEqual(binary.read_bytes(), payload)
+
+    def test_lookup_veneer_rejects_occupied_veneer_or_padding_before_writing(self):
+        for arch, adapter in [('arm64', ARM64)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                binary = Path(tmp) / 'server'
+                key = ('linux', arch, '2.39.0')
+                data = make_elf(filesz=0x800)
+                data.extend(bytes(0x800 - len(data)))
+                struct.pack_into('<H', data, 18, 183)
+                function = (0x100, hashlib.sha256(bytes(0x100)).hexdigest())
+                pad = LookupVeneer(0x300, 0x320)
+                layout = (pad, (0x100, *function), (0x200, *function))
+                with patch.dict(LAYOUTS, {key: layout}):
+                    for offset in [0x300, 0x320 + len(adapter) - 1]:
+                        modified = bytearray(data)
+                        modified[offset] = 1
+                        binary.write_bytes(modified)
+                        with self.assertRaisesRegex(ValueError, "occupied"):
+                            patch_gemini_executor(binary, *key)
+                        self.assertEqual(binary.read_bytes(), modified)
 
     def test_rejects_mismatch_or_occupied_padding_before_writing(self):
         for arch, adapter in [('arm64', ARM64), ('x64', X64)]:

@@ -1,4 +1,4 @@
-"""Locate the SSH server, Chinese UI, and Agy Powertools resources bundled inside the installer ZIP."""
+"""Locate the SSH server and Agy Powertools resources bundled inside the installer ZIP."""
 
 import hashlib
 import json
@@ -16,7 +16,6 @@ SSH_SERVER_ARM64 = BUNDLED_ROOT / "linux-server" / BUNDLED_SERVER_ARM64_NAME
 ZH_ROOT = BUNDLED_ROOT / "zh"
 POWERTOOLS_ROOT = BUNDLED_ROOT / "powertools"
 MANIFEST = BUNDLED_ROOT / "manifest.json"
-ZH_SUBDIRS = ("src", "runtime", "locales")
 POWERTOOLS_REQUIREMENTS_PATH = Path(__file__).with_name("powertools-required.json")
 POWERTOOLS_REQUIRED = frozenset(json.loads(POWERTOOLS_REQUIREMENTS_PATH.read_text(encoding="utf-8")))
 # Reviewed WhiteBr1ck/agy-powertools release snapshots. Pin both the file names
@@ -57,7 +56,6 @@ POWERTOOLS_GIT_RELEASE_SHA256 = {
 }
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"
 LINUX_SERVER_ARM64_ENV = "AGY_LAB_LINUX_SERVER_ARM64"
-ZH_PROJECT_ENV = "AGY_LAB_ZH_PROJECT"
 POWERTOOLS_PROJECT_ENV = "AGY_LAB_POWERTOOLS_PROJECT"
 
 
@@ -106,28 +104,6 @@ def ssh_server_version(path, arch="x64"):
         if checksum == expected:
             return version
     return None
-
-
-def find_zh_project():
-    override = os.environ.get(ZH_PROJECT_ENV)
-    candidates = [Path(override)] if override else [
-        PROJECT_ROOT.parent / "agy汉化补丁",
-        PROJECT_ROOT.parent / "antigravity-zh",
-        PROJECT_ROOT / "build" / "source" / "antigravity-zh",
-    ]
-    for candidate in candidates:
-        if all((candidate / name).is_dir() for name in ZH_SUBDIRS):
-            return candidate
-    return None
-
-
-def zh_files(project):
-    """Yield (source, archive path) for the files the Chinese runtime build needs."""
-    for name in ZH_SUBDIRS:
-        directory = project / name
-        for path in sorted(directory.rglob("*")):
-            if path.is_file():
-                yield path, ZH_ROOT / name / path.relative_to(directory)
 
 
 def has_powertools_files(project):

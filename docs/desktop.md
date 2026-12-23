@@ -4,7 +4,7 @@
 
 ## 管理入口
 
-| 操作目标 | 原版原生 / 独立汉化界面 | Agy Powertools 增强界面 |
+| 操作目标 | 原版原生界面 | Agy Powertools 增强界面 |
 | --- | --- | --- |
 | 管理账号、查看额度、添加和测试模型 | 侧边栏 **AGY Lab → 账号与模型** | **Powertools → 账号与模型** |
 | 网络代理、对话/项目与 MCP 同步、诊断与更新 | 侧边栏 **AGY Lab → 环境与工具** | **Powertools → 设置 → AGY Lab** |
@@ -25,7 +25,7 @@
    - **ChatGPT 订阅（实验性）**：点击 **Sign in with ChatGPT** 完成浏览器授权并允许订阅共享，再点击 **获取订阅模型**。可用性取决于账号资格、授权与服务端支持；消耗订阅共享额度，达上限后不会自动切到 API 计费。
 3. 勾选需要的模型并点击 **添加所选模型**，**重启 Lab** 后生效（增删连接均需重启刷新目录）。模型及推理档位会出现在原生模型选择器与 **Settings → Models → Orchestrator Settings**。
 
-在桌面版 `2.38.0`–`2.40.0`、`2.41.1`–`2.41.2` 或 `2.42.0` 的设置中启用 **Gemini API Key** 后，重启 Lab，仍可在本机普通对话中选择已添加的 GPT 等模型。Gemini 使用设置里的 Key，Lab 模型使用各自连接的凭据。要延续上下文，请在同一会话中切换模型。MCP 和命令工具继续沿用当前项目的配置与权限。
+在桌面版 `2.38.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` 或 `2.43.0` 的设置中启用 **Gemini API Key** 后，重启 Lab，仍可在本机普通对话中选择已添加的 GPT 等模型。Gemini 使用设置里的 Key，Lab 模型使用各自连接的凭据。要延续上下文，请在同一会话中切换模型。MCP 和命令工具继续沿用当前项目的配置与权限。
 
 **Key 模式的 Orchestrator（实验性）** 支持本机 Gemini 和第三方模型分别担任规划与执行角色。例如在 **Orchestrator** 菜单中，将 **Orchestrator Model** 设为 Gemini 或另一个第三方模型，将 **Executor Model** 设为 GPT。两边使用各自连接的凭据和额度。仅编排模型在两个角色菜单中都可选，执行阶段沿用该连接的编排上下文设置。
 
@@ -154,35 +154,23 @@ Google 与 ChatGPT 均支持保存多个账号，同一时间各生效一个「�
 
 ## 界面模式与可选扩展
 
-桌面安装器与本地构建提供三种界面模式（**独立汉化**与 **Agy Powertools** 互斥，只能二选一）：
+桌面安装器与本地构建提供两种界面模式：
 
 | 界面模式 | 安装器选项 | 本地构建参数 | 特点 |
 | --- | --- | --- | --- |
-| **原版原生** | 默认（直接回车） | 无需额外参数 | 保持原版原生界面 |
-| **独立汉化（antigravity-zh）** | 交互选择 | `--zh <目录>` | 仅汉化主界面，轻量化 |
-| **Agy Powertools 增强界面** | 交互选择 | `--powertools <目录>` | 内置 13 语言面板、紧凑排版、用量/速度面板、会话分支、价格估算等 |
-
-### 独立中文界面（antigravity-zh）
-
-来自同一作者的 [antigravity-zh](https://github.com/Fanch-hui/antigravity-zh)（MIT 许可证）。一键安装器已内嵌所需资源；本地构建时先检出可信副本再指定 `--zh`：
-
-```sh
-git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-zh
-python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
-```
-
-构建前会执行汉化兼容性检查，新版本 Antigravity 发布后需等待 `antigravity-zh` 适配。翻译脚本仅在主界面就绪后运行，不开启调试端口，也不作用于内置浏览器标签页；当原版已启用内置非英文界面语言时，汉化脚本会自动让出，避免重复覆盖。
+| **原版原生** | 默认（直接回车） | 无需额外参数 | 保持原版原生界面，内置官方 30 种语言并默认自动识别系统语言 |
+| **Agy Powertools 增强界面** | 交互选择 | `--powertools <目录>` | 复用官方 30 种语言（含跟随系统）并补充用量/速度面板、紧凑排版、会话分支、价格估算等 |
 
 ### Agy Powertools 增强界面
 
-集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供 13 语言面板、紧凑排版、流光动效、用量面板、会话分支与消息原位编辑等能力。一键安装器已内嵌已核验源码；本地构建命令：
+集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供官方 30 种语言切换与自动识别、紧凑排版、流光动效、用量面板、会话分支与消息原位编辑等能力。一键安装器已内嵌已核验源码；本地构建命令：
 
 ```sh
 git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-- **Lab 安全与隔离适配**：构建期改为无 CDP 调试端口的内建 Electron IPC 桥接，仅作用于默认会话主界面（不影响内置浏览器标签页），数据严格隔离在 Lab 目录，不读写原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。停用上游多账号切换、免 TUN 重启、独立启动器/自更新、原版 CLI 与外部 ACP 采集、上游 SSH/多设备同步、外部子智能体 MCP 及伴生插件。Lab 通过已连接的远端语言服务获取 [SSH 用量](remote.md#ssh-用量统计)。内置更新自动保留 Powertools 变体。当原版已启用内置非英文界面语言时，原生界面翻译会自动让出，仅保留 Powertools 自身面板语言设置。
+- **Lab 安全与隔离适配**：构建期改为无 CDP 调试端口的内建 Electron IPC 桥接，仅作用于默认会话主界面（不影响内置浏览器标签页），数据严格隔离在 Lab 目录，不读写原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。停用上游多账号切换、免 TUN 重启、独立启动器/自更新、原版 CLI 与外部 ACP 采集、上游 SSH/多设备同步、外部子智能体 MCP 及伴生插件。Lab 通过已连接的远端语言服务获取 [SSH 用量](remote.md#ssh-用量统计)。内置更新自动保留 Powertools 变体。Powertools 不再自行翻译原版 DOM；语言下拉直接使用官方 30 种语言控制器与跟随系统，并与官方设置实时同步。
 - **「实验与风险」默认关闭项**：阶段汇报、并行检索、上下文目标、后台刷新及手动强制刷新 Google 额度、自动允许权限审批、子智能体会话的 side question 分支回退、本地 HTML 预览、联网翻译（思维过程、活动摘要、侧栏标题）与 AI 辅助、本地安全检查用量、WebDAV 同步均默认关闭，需逐项手动开启（本地界面翻译不受影响）。自定义 AI 供应商与 WebDAV 凭据经系统安全存储加密，仅在主进程使用。
 - **用量、速度表与圆环**：**概览**按 Google 订阅、ChatGPT 订阅和外接模型分别统计用量（当周配额视图默认展示 Google 订阅）；**账号与模型**仅展示各已保存 Google 账号上次活跃时的快照，不后台刷新非当前账号。点输入框旁速度表可按模型查看生成速度与缓存复用，子智能体汇总与上下文在「全部」查看；外接模型运行时区分准备工具、思考与生成。无需另装侧边面板；发送按钮旁的原生上下文与配额圆环默认开启（已手动关闭会保留）。
 - **费用估算（Powertools → 价格）**：可选 **正式标准价** 或 **含 API 优惠**，按 Standard / Fast / Ultra Fast 匹配内置费率；支持 **编辑价格** / **添加模型**（美元／百万 token，缓存读写价可选，手动价优先）及 **恢复默认**。仅作费用估算，不影响连接、额度或账单。

@@ -166,3 +166,22 @@ const state={}""").replace("const result=await status", """
         result = subprocess.run(["node", "-"], input=patched + scenario,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_243_accepts_multiline_scoped_role_catalogue_and_custom_model_lookup(self):
+        source = SOURCE.replace(
+            "const m=true,agyReady=pref(\"agyLabRoleSettingsReady\",m),r=read(local),t=flags;",
+            "const m=true,agyReady=pref(\"agyLabRoleSettingsReady\",m),r=scope(a,c),t=read(y=>m?\nscopedVisible(y, r):empty),u=flags;",
+        ).replace(
+            "v=(0,F.useMemo)(()=>{if(q&&p){var D=k?.customModels?k.customModels[p]:void 0;return D}},[q,p,k]);",
+            "v=(0,F.useMemo)(()=>{if(q&&p)return lookupInfo(p,\n{customModels:k})},[q,p,k]);",
+        ).replace("customModelInfoOverride:v", "customModelInfoOverride:v").replace(
+            "function catalog(a,b){return b===void 0?local(a):remote(a,b)}",
+            "function catalog(a,b){return b===void 0?local(a):remote(a,b)}"
+            "function scopedVisible(a,b){return b===void 0?local(a):remote(a,b).visibleModelConfigs}",
+        ).replace(
+            "v=(0,F.useMemo)(()=>{if(q&&p){var D=k?.customModels?k.customModels[p]:void 0;return D}},[q,p,k]);",
+            "v=(0,F.useMemo)(()=>{if(q&&p)return lookupInfo(p,\n{customModels:k})},[q,p,k]);",
+        ).replace("function override(c)", "function lookupInfo(label,opts){return undefined}\nfunction override(c)")
+        patched = patch_gemini_models(source)
+        self.assertIn("agyLabKeyRequest(agyRoles,t,Dc,I)", patched)
+        self.assertIn("agyLabByok", patched)

@@ -2,18 +2,35 @@
 
 const { usesResponses, usesAnthropic, usesGemini } = require('./reasoning.cjs');
 const { digest } = require('./prefix-shape.cjs');
+const { chatReasoningSignatureFrom } = require('./provider-wire.cjs');
+const { matchToolResults } = require('./tool-history.cjs');
 
 const CONTINUE = '请根据以上工具结果继续完成任务。';
 const MAX_CALLS = 4096;
 
 function trailingResults(contents) {
   const results = [];
-  for (let i = (contents?.length || 0) - 1; i >= 0; i--) {
-    const parts = contents[i].parts;
+  const list = contents || [];
+  let callIndex = list.length - 1;
+  for (; callIndex >= 0; callIndex--) {
+    const parts = list[callIndex]?.parts;
     if (!parts?.length || !parts.every(part => part.functionResponse)) break;
     for (const part of parts) results.push(part.functionResponse);
   }
-  return results;
+  return { results, callIndex };
+}
+
+function signedOwnBatch(contents, callIndex, results) {
+  if (!results.length || callIndex < 0) return false;
+  const assistant = contents[callIndex];
+  const parts = assistant?.parts;
+  if (assistant?.role !== 'model' || !Array.isArray(parts) || parts.some(part => part.functionResponse)) return false;
+  const callParts = parts.filter(part => part.functionCall);
+  if (!callParts.length || !callParts.some(part => chatReasoningSignatureFrom(part.thoughtSignature))) return false;
+  if (results.length !== callParts.length) return false;
+  const calls = callParts.map(part => ({ hostId: part.functionCall.id, name: part.functionCall.name }));
+  const matches = matchToolResults(calls, results);
+  return matches.every(Boolean) && new Set(matches).size === calls.length;
 }
 
 function continueFromResults(request) {
@@ -36,12 +53,13 @@ function createDeepSeekToolHistory() {
     if (effort === 'none' || !/(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model) ||
         usesResponses(connection, request, effort) || usesAnthropic(connection) || usesGemini(connection)) return;
     const key = call => digest(scope, call.id);
-    const results = trailingResults(request.contents);
-    const foreign = results.some(result => {
-      if (!result.id) return true;
-      const nameHash = issued.get(key(result));
-      return !nameHash || (result.name && nameHash !== digest(result.name));
-    });
+    const { results, callIndex } = trailingResults(request.contents);
+    const foreign = results.length > 0 && !signedOwnBatch(request.contents, callIndex, results) &&
+      results.some(result => {
+        if (!result.id) return true;
+        const nameHash = issued.get(key(result));
+        return !nameHash || (result.name && nameHash !== digest(result.name));
+      });
     return {
       request: foreign ? continueFromResults(request) : request,
       remember(chunk) {

@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createExternalActivityTracker, declaredToolNames, extractConversationId } = require('../lab/external-activity.cjs');
 const { generate } = require('../lab/provider.cjs');
+const { chatReasoningSignatureFor } = require('../lab/provider-wire.cjs');
 const { generateResponses } = require('../lab/responses.cjs');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 
@@ -140,5 +141,6 @@ test('Chat Completions reports reasoning, tool argument fragments, and reply del
   ], '/v1/chat/completions');
   assert.deepEqual(phases, [['thinking', ''], ['tool-args', 'inspect_fixture'], ['tool-args', 'inspect_fixture'], ['streaming', '']]);
   assert.deepEqual(chunks, [{ text: 'fixture thought', thought: true }, { text: 'fixture reply' },
-    { functionCall: { id: 'fixture-call', name: 'inspect_fixture', args: {} } }]);
+    { functionCall: { id: 'fixture-call', name: 'inspect_fixture', args: {} },
+      thoughtSignature: chatReasoningSignatureFor('fixture thought') }]);
 });
