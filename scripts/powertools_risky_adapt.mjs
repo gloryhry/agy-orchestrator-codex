@@ -34,10 +34,13 @@ function patchSettings(src, replace) {
 }
 
 function patchProviders(src, replace) {
-  src = replace(src, 'function sanitizeStoredProvider(raw) {',
+  const sanitizeAnchor = src.includes('function sanitizeStoredProviderWithReason(raw) {')
+    ? 'function sanitizeStoredProviderWithReason(raw) {'
+    : 'function sanitizeStoredProvider(raw) {';
+  src = replace(src, sanitizeAnchor,
     `const getSecretEncryption = () => globalThis.__agyLabPowertoolsPaths?.secretEncryption;
 
-function sanitizeStoredProvider(raw) {`, 'provider encryption helper');
+${sanitizeAnchor}`, 'provider encryption helper');
   src = replace(src, "  const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';",
     `  let apiKey = '';
   if (typeof raw.apiKeyEnc === 'string' && raw.apiKeyEnc) {
@@ -354,7 +357,7 @@ function patchRiskySections(src, replace) {
   src = src.replaceAll(sessionDesc, `globalThis.__agyLabManaged?text('在速度码表浮窗中显示当前会话上限切换器；需开启「速度与统计」。','Add a session context target to the speed dial popover; requires Speed & statistics.'):${sessionDesc}`);
   const branchDesc = `text('在侧栏菜单与每条回复底部提供「分支会话 (Powertools)」入口；兼容调用过子智能体的会话，并自动按序号重命名分支。','Adds "Fork conversation (Powertools)" to sidebar menus and reply footers; supports conversations with subagents and auto-numbers forked titles.')`;
   if (src.split(branchDesc).length !== 3) throw new Error('Agy Powertools adaptation anchor mismatch (conversation branching copy)');
-  src = src.replaceAll(branchDesc, `globalThis.__agyLabManaged?text('在侧栏菜单与每条回复底部提供「分支会话 (Powertools)」入口，并自动按序号重命名分支；子智能体会话分支回退需在「实验与风险」中单独开启。','Adds "Fork conversation (Powertools)" to sidebar menus and reply footers with auto-numbered titles; subagent fork fallback is opt-in under Experimental & Risky.'):${branchDesc}`);
+  src = src.replaceAll(branchDesc, `globalThis.__agyLabManaged?text('在侧栏菜单与每条回复底部提供「分支会话 (AGY Lab)」入口，并自动按序号重命名分支；子智能体会话分支回退需在「实验与风险」中单独开启。','Adds "Fork conversation (AGY Lab)" to sidebar menus and reply footers with auto-numbered titles; subagent fork fallback is opt-in under Experimental & Risky.'):${branchDesc}`);
   return replace(src, '      const trimmedQuery=searchQuery.trim();',
     `      if(globalThis.__agyLabManaged){
         const byId=new Map(sections.map(sec=>[sec.id,sec]));

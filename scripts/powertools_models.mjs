@@ -24,12 +24,14 @@ function computeModelIdentity(raw) {
   }`,
       'dashboard.mjs modelIdentity external models',
     );
-    src = replaceOnce(
-      src,
-      "    const g4=tail.match(/(?:gemini[\\s-]*4[\\s-]*)?(neon|carbon|argon|hydrogen)$/);",
-      "    const g4=tail.match(/(?:gemini[\\s-]*(?:4[\\s-]*)?)?(neon|carbon|argon|hydrogen|helium)$/);",
-      'dashboard.mjs computeModelIdentity orchestrator helium',
-    );
+    if (!src.includes('(neon|carbon|argon|hydrogen|helium)')) {
+      src = replaceOnce(
+        src,
+        "    const g4=tail.match(/(?:gemini[\\s-]*4[\\s-]*)?(neon|carbon|argon|hydrogen)$/);",
+        "    const g4=tail.match(/(?:gemini[\\s-]*(?:4[\\s-]*)?)?(neon|carbon|argon|hydrogen|helium)$/);",
+        'dashboard.mjs computeModelIdentity orchestrator helium',
+      );
+    }
     src = replaceOnce(
       src,
       `function requestQuotaPoolKey(modelLabel = '', hasArgonPool = false) {

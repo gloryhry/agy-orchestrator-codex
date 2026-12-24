@@ -2,8 +2,8 @@
   "schema_version": 1,
   "addons": {
     "powertools_url": "https://github.com/WhiteBr1ck/agy-powertools.git",
-    "powertools_commit": "41fd2a7685ce6a1a83fa10720d7973d354611f55",
-    "powertools_version": "2.20.9",
+    "powertools_commit": "598e42258bd58176ccdfacf4d2ba6c6cfae69a50",
+    "powertools_version": "2.20.21",
     "context_speed_url": "https://github.com/Fanch-hui/agy-context-speed.git",
     "context_speed_commit": "d4344b103dcb25fc97462a1142b804b3a32d3a1c"
   },

@@ -22,7 +22,7 @@ const { enablePowertools } = require('../lab/powertools.cjs');
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const STAGED_POWERTOOLS = path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools');
 
-const POWERTOOLS_VERSIONS = ['2.20.9', '2.20.5', '2.20.3'];
+const POWERTOOLS_VERSIONS = ['2.20.21', '2.20.9', '2.20.5', '2.20.3'];
 const GENERIC_POWERTOOLS_VERSION = (() => {
   const manifest = path.join(STAGED_POWERTOOLS, 'package.json');
   try {
@@ -304,6 +304,20 @@ test('build-time scope bridge leaves older bundles unchanged and dispatches stri
   assert.deepEqual([context.callPlanner(3), context.callSegment(3), context.callMenu(3, 4), context.callSidebar(3)],
     [6, 4, 12, 2]);
   assert.equal(context.__agyScopeExports.planner, context.__agyScopeOriginals.planner);
+
+  // Writable var/let hooks (as declared by Antigravity 2.41+ convActions) are wrapped; const bindings are rejected.
+  const convActionsBody = 'var Q_=(a,b)=>{return {forceStopCascadeTree:1,deleteCascadeTrajectory:1,handleMarkAsRead:1,handleMarkAsUnread:1,handleUnpin:1,onRenameClick:1};}; globalThis.callConvActions=()=>Q_(0,0);';
+  const varHookSource = CLOSED_RENDERER.replace(/if\(true\)[\s\S]*?\n\}\)\.call\(this\);$/, (tail) => convActionsBody + '\n' + tail);
+  const varInjected = injectScopeBridge(varHookSource);
+  assert.match(varInjected, /__agyBridgeHooks\["Q_"\]/);
+  const varCtx = vm.createContext({ console });
+  varCtx.globalThis = varCtx;
+  vm.runInContext(varInjected, varCtx);
+  assert.equal(varCtx.callConvActions().handleUnpin, 1);
+  varCtx.__agyScopeHooks.Q_ = () => ({ wrapped: true });
+  assert.equal(varCtx.callConvActions().wrapped, true);
+  const constHookSource = varHookSource.replace('var Q_=', 'const Q_=');
+  assert.throws(() => injectScopeBridge(constHookSource), /not a writable top-level binding/);
 });
 
 test('powertools_bundle rejects an incompatible renderer missing required markers', async t => {
@@ -322,6 +336,7 @@ test('powertools_bundle rejects an incompatible renderer missing required marker
 });
 
 const SPEED_LABELS = [
+  ['2.20.21', "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
   ['2.20.9', "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
   ['2.20.5', "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
   ['2.20.3', "}, `${liveSpeed} tok/s`)"],
@@ -1613,4 +1628,53 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   const { resolveSystemLocale } = require('../lab/powertools.cjs');
   assert.equal(resolveSystemLocale({ getPreferredSystemLanguages: () => ['C.UTF-8', 'C'], getLocale: () => 'zh-CN' }), 'zh-CN');
   assert.equal(resolveSystemLocale({ getPreferredSystemLanguages: () => ['zh-Hans-CN', 'en-CN'], getLocale: () => 'en-US' }), 'zh-Hans-CN');
+});
+
+test('bundled Powertools 2.20.21 includes approved new features within Lab risk boundaries and rebrands UI to AGY Lab', async t => {
+  const source = stagedPowertoolsFor('2.20.21');
+  if (!source) return t.skip('Powertools 2.20.21 source is not staged locally');
+  const dir = makeTempDir(t);
+  const fakeRenderer = path.join(dir, 'renderer.js');
+  fs.writeFileSync(fakeRenderer, CLOSED_RENDERER);
+  const bundledDir = path.join(dir, 'bundle');
+  const { bundlePowertools } = await import(pathToFileURL(path.join(PROJECT_ROOT, 'scripts', 'powertools_bundle.mjs')).href);
+  const { version } = await bundlePowertools(source, fakeRenderer, bundledDir);
+  assert.equal(version, '2.20.21');
+  const libDir = path.join(bundledDir, 'lib');
+
+  // v2.20.21 features: sidebarHideLocalMachine, confirmArchive, contextLimit 400K, remote-trajectory telemetry.
+  const remoteTrajectory = path.join(libDir, 'remote-trajectory.mjs');
+  assert.ok(fs.existsSync(remoteTrajectory), 'remote-trajectory.mjs must be bundled for 2.20.21');
+  const rtMod = await import(`${pathToFileURL(remoteTrajectory).href}?t=${Date.now()}`);
+  assert.equal(rtMod.isRemoteControlConversationId('rc~build~123'), true);
+  assert.equal(rtMod.isRemoteControlConversationId('conv-123'), false);
+
+  const dataDir = path.join(dir, 'data');
+  const prevPaths = globalThis.__agyLabPowertoolsPaths;
+  globalThis.__agyLabPowertoolsPaths = { dataDir };
+  t.after(() => {
+    if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
+    else globalThis.__agyLabPowertoolsPaths = prevPaths;
+  });
+  const { normalizeSettings } = await import(`${pathToFileURL(path.join(libDir, 'settings.mjs')).href}?t=${Date.now()}`);
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.sidebarHideLocalMachine, false, 'sidebarHideLocalMachine must default off');
+  assert.equal(defaults.confirmArchive, false, 'confirmArchive must default off');
+  assert.equal(normalizeSettings({ sidebarHideLocalMachine: true }).sidebarHideLocalMachine, true);
+  assert.equal(normalizeSettings({ confirmArchive: true }).confirmArchive, true);
+  assert.equal(normalizeSettings({ contextLimit: 400000 }).contextLimit, 0, 'unmigrated 400K contextLimit must reset to 0 in Lab');
+  assert.equal(normalizeSettings({ contextLimit: 400000, labRiskyMigrated: true }).contextLimit, 400000, '400K option must remain available after explicit opt-in');
+
+  // AGY Lab rebranding: UI labels render AGY Lab when __agyLabManaged is true, while About() keeps MIT attribution.
+  const panels = fs.readFileSync(path.join(libDir, 'native-panels.js'), 'utf8');
+  const ui = fs.readFileSync(path.join(libDir, 'native-ui.js'), 'utf8');
+  assert.doesNotThrow(() => new vm.Script(panels, { filename: 'native-panels.js' }));
+  assert.doesNotThrow(() => new vm.Script(ui, { filename: 'native-ui.js' }));
+  assert.ok(panels.includes("globalThis.__agyLabManaged?'AGY Lab':'Powertools'"), 'sidebar/header/title must render AGY Lab');
+  assert.ok(panels.includes("globalThis.__agyLabManaged?text('AGY Lab 快捷概览','AGY Lab quick overview')"), 'quick overview trigger must render AGY Lab');
+  assert.ok(panels.includes("globalThis.__agyLabManaged?text('AGY Lab 状态提醒','AGY Lab status alert')"), 'status alert must render AGY Lab');
+  assert.ok(ui.includes("(${globalThis.__agyLabManaged?'AGY Lab':'Powertools'})"), 'fork/response actions must render AGY Lab');
+  assert.ok(panels.includes('data-testid":"agy-project-link"') || panels.includes("'data-testid':'agy-project-link'"), 'About() must keep upstream project link');
+  assert.ok(panels.includes("'data-testid':'agy-about-version'"), 'About() must keep upstream version display');
+  assert.ok(panels.includes('Agy Powertools（MIT 许可）') && panels.includes('Agy Powertools (MIT License)'), 'About() must retain MIT license attribution');
 });

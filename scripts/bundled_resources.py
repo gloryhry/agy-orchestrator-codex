@@ -37,6 +37,10 @@ POWERTOOLS_RELEASE_SHA256 = {
         "afff56a3e0f2edae61bed22560a4711860098d2abb0cba50cbbf9023edbf29a4",
         "59dbfcf649aeb80320625ffd7e10d9d7a77440d4321f0fdd0505d410f8709f58",
     ),
+    "2.20.21": (
+        "90a42137a86a44c757005925ad79bfd874651946f762ede9ecf3ea479cf15b0e",
+        "1aa01a445701cde858bcd13df6ed3b7b235ed74825653125478b2c38985447c3",
+    ),
 }
 # Pin exact LF bytes at each reviewed Git revision, including v2.20.5 (7bad49e).
 # The upstream release ZIP uses CRLF for many of the same reviewed files.
@@ -52,6 +56,10 @@ POWERTOOLS_GIT_RELEASE_SHA256 = {
     "2.20.9": (
         "afff56a3e0f2edae61bed22560a4711860098d2abb0cba50cbbf9023edbf29a4",
         "6db318cb5fe797f24d72139d32a133c4ef06e84f46247b44847be51423c4349a",
+    ),
+    "2.20.21": (
+        "90a42137a86a44c757005925ad79bfd874651946f762ede9ecf3ea479cf15b0e",
+        "a5936f0cce2124b41b5dfed4712fcb560d997bf17e028b19bcfb1f9b26e29325",
     ),
 }
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"

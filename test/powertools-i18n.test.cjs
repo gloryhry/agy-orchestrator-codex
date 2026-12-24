@@ -534,7 +534,7 @@ test('Powertools native-panels and native-ui bridge language selection to offici
     });
     assert.deepEqual(Array.from(rows, r => r.id), ['language']);
     const rendered = rows[0].render()[0];
-    assert.equal(rendered.props.description, 'Switch display language for Powertools UI.');
+    assert.equal(rendered.props.description, 'Switch display language for AGY Lab UI.');
     const selectProps = rendered.props.rightElement.props;
     assert.equal(selectProps.value, 'zh-CN');
     assert.equal(selectProps.preserveValueText, false);
@@ -690,4 +690,242 @@ test('Powertools native-panels and native-ui bridge language selection to offici
   assert.equal(emitted, 9);
   uiCtx.offNativeI18n();
   assert.equal(unsubscribed, true);
+});
+
+test('Powertools auto-allow matches official Antigravity localized permission prompts', async t => {
+  const bundled = await bundlePowertoolsForTests(t);
+  if (!bundled) return t.skip('No local Powertools source found');
+  const file = path.join(bundled.outputDir, 'lib', 'native-auto-allow.mjs');
+  const autoAllowSource = fs.readFileSync(file, 'utf8');
+
+  // Both module import and renderer script injection paths must yield valid code.
+  const injected = autoAllowSource.replaceAll('export function', 'function');
+  assert.doesNotThrow(() => new vm.Script(injected, { filename: 'native-auto-allow.injected.js' }));
+  const mod = await import(`${pathToFileURL(file).href}?t=${Date.now()}`);
+
+  function makeCard({ submit = '提交', options = [], extraButtons = [], turbo = true, text = '允许运行命令 npm test？' }) {
+    const clicks = [];
+    const card = {
+      nodeType: 1, tagName: 'DIV', isConnected: true, parentElement: null,
+      textContent: text,
+      getAttribute: () => null, hasAttribute: () => false, closest: () => null,
+    };
+    const buttons = [];
+    const addBtn = (label, opts = {}) => {
+      const btn = {
+        nodeType: 1, tagName: 'BUTTON', parentElement: card, textContent: label,
+        disabled: Boolean(opts.disabled), isConnected: true,
+        getAttribute: name => (name === 'role' ? (opts.role ?? 'radio') : (name === 'aria-label' ? opts.ariaLabel ?? null : null)),
+        hasAttribute: () => false, closest: () => null,
+        click: () => clicks.push(label),
+      };
+      buttons.push(btn);
+      return btn;
+    };
+    for (const opt of options) addBtn(typeof opt === 'string' ? opt : opt.text, typeof opt === 'string' ? {} : opt);
+    if (submit) addBtn(submit, { role: 'button' });
+    for (const extra of extraButtons) addBtn(extra, { role: 'button' });
+    card.querySelectorAll = selector => {
+      if (selector === 'button,[role="button"]') return buttons;
+      if (selector.startsWith('button,')) return buttons.filter(b => b.getAttribute('role') !== 'button');
+      return [];
+    };
+    const doc = {
+      querySelectorAll: selector => {
+        if (selector === 'button,[role="button"]') return buttons;
+        if (selector === '.agy-composer-footer' || selector === '.surface-composer-card') {
+          return turbo ? [{
+            nodeType: 1, tagName: 'DIV', isConnected: true, parentElement: doc, textContent: '',
+            getAttribute: () => null, hasAttribute: () => false, closest: () => null,
+            querySelectorAll: sel => (sel === 'button,[role="button"]' ? [{
+              nodeType: 1, tagName: 'BUTTON', isConnected: true, parentElement: null, textContent: turbo,
+              getAttribute: name => (name === 'aria-label' ? `Mode: ${turbo}` : null),
+              hasAttribute: () => false, closest: () => null,
+            }] : []),
+          }] : [];
+        }
+        return [];
+      },
+    };
+    return { card, doc, clicks };
+  }
+
+  function runInjected(localeMessages, fn) {
+    const ctx = vm.createContext({
+      console,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      Date,
+      chrome: localeMessages ? {
+        i18n: {
+          getMessage: (id, subs) => {
+            const entry = localeMessages[id];
+            if (!entry) return '';
+            if (typeof entry === 'string') return entry;
+            let msg = entry.message;
+            for (const [k, v] of Object.entries(entry.placeholders || {})) {
+              const val = Array.isArray(subs) ? (subs[Number(String(v.content).replace('$', '')) - 1] ?? '') : (subs ?? '');
+              msg = msg.replaceAll(`$${k}$`, val);
+            }
+            return msg;
+          },
+        },
+      } : { i18n: { getMessage: () => '' } },
+    });
+    vm.runInContext(injected, ctx, { filename: 'native-auto-allow.injected.js' });
+    return fn(ctx);
+  }
+
+  // 1. zh-CN official wording without chrome.i18n (static fallback regexes).
+  {
+    assert.equal(mod.classifyApprovalOptionText('1是，仅允许这一次'), 'once');
+    assert.equal(mod.classifyApprovalOptionText('１、是，仅允许这一次'), 'once');
+    assert.equal(mod.classifyApprovalOptionText('2）是，在此对话中允许'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('３．是，儲存「npm test」的全域規則'), 'global');
+    assert.equal(mod.classifyApprovalOptionText('4、不要'), 'deny-weak');
+    assert.equal(mod.classifyApprovalOptionText('1. 是，在这次执行期间允许从 example.com 下载'), 'once');
+    runInjected(null, ctx => {
+      assert.equal(ctx.autoAllowIsTurboButton('极速模式', ''), true);
+      assert.equal(ctx.autoAllowIsTurboButton('极速模式已关闭', ''), false);
+    });
+    assert.equal(mod.classifyApprovalOptionText('2是，并在此对话中始终允许'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('2是，在此对话中允许'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('2是，在此对话中保存针对“npm test”的规则'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('3是，在此对话中允许从 example.com 下载'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('3是，并始终允许“npm test”'), 'global');
+    assert.equal(mod.classifyApprovalOptionText('3是，全局保存针对“npm test”的规则'), 'global');
+    assert.equal(mod.classifyApprovalOptionText('3是，在此项目中始终允许'), 'global');
+    assert.equal(mod.classifyApprovalOptionText('4否（告诉智能体接下来该做什么）'), 'deny-strong');
+    assert.equal(mod.classifyApprovalOptionText('是，在本次运行中允许从 example.com 下载'), 'once');
+    assert.equal(mod.classifyApprovalOptionText('是，在此任务中允许'), 'once');
+
+    // Ambiguous translations must not promote a session choice to a one-time button.
+    runInjected({ '3024810668491410782': 'Allow once' }, ctx => {
+      assert.equal(ctx.autoAllowIsInlineAllowText('Allow once'), false);
+      assert.equal(ctx.autoAllowIsInlineAllowText('Allow once', { explicit: true }), false);
+    });
+
+    // zh-TW official wording.
+    assert.equal(mod.classifyApprovalOptionText('1是，這次允許'), 'once');
+    assert.equal(mod.classifyApprovalOptionText('2是，並在此對話中一律允許'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('2是，在此對話中儲存「npm test」的規則'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('3是，並一律允許「npm test」'), 'global');
+    assert.equal(mod.classifyApprovalOptionText('3是，儲存「npm test」的全域規則'), 'global');
+    assert.equal(mod.classifyApprovalOptionText('4不要(告訴代理該怎麼做)'), 'deny-strong');
+
+    // End-to-end scan with session scope and Turbo label "极速".
+    const { card, doc, clicks } = makeCard({
+      submit: '提交',
+      options: [
+        { text: '1是，仅允许这一次' },
+        { text: '2是，并在此对话中始终允许' },
+        { text: '3是，并始终允许' },
+        { text: '4否（告诉智能体接下来该做什么）', role: 'radio' },
+        { text: '跳过', role: 'button' },
+      ],
+      turbo: '极速',
+    });
+    doc.body = card;
+    const find = mod.findApprovalCards(doc);
+    assert.equal(find.length, 1);
+    assert.equal(find[0].mode, 'options');
+    const sessionPick = mod.selectApprovalOption(find[0], 'session');
+    assert.equal(sessionPick?.kind, 'session');
+    assert.equal(mod.selectApprovalOption(find[0], 'once')?.kind, 'once');
+
+    const controller = mod.installAutoAllow(doc, {
+      getOptions: () => ({ enabled: true, autoAllow: true, autoAllowScope: 'session', autoAllowTurboOnly: true }),
+      observeDelayMs: 0, submitDelayMs: 0, pollIntervalMs: 0,
+    });
+    try {
+      controller.scan();
+      assert.deepEqual(clicks, ['2是，并在此对话中始终允许', '提交']);
+    } finally {
+      controller.dispose();
+    }
+
+    // Global-only card is never auto-approved.
+    const globalOnly = makeCard({
+      submit: '提交',
+      options: [
+        { text: '1是，并始终允许' },
+        { text: '2否（告诉智能体接下来该做什么）', role: 'radio' },
+      ],
+    });
+    assert.equal(mod.findApprovalCards(globalOnly.doc).length, 0);
+  }
+
+  // 2. Japanese official locale via runtime chrome.i18n.getMessage (including non-CJK-aware script handling).
+  {
+    const jaMessages = {
+      '4784115256611517727': '送信',
+      '5085833610773517104': 'この操作は元に戻せません。',
+      '2073993552455528047': 'スキップ',
+      '8104587503264518019': 'ターボ',
+      '7052872006247450196': '（エージェントに指示を入力）',
+      '1190890351674032105': 'いいえ',
+      '1378651726657758906': 'はい、今回のみ許可します',
+      '3024810668491410782': 'はい、この会話で常に許可します',
+      '2229803278743844538': 'はい、この会話で許可します',
+      '3482836955085591365': 'はい、この会話で許可します',
+      '6686219984427832618': 'はい、常に許可します',
+      '8485987511733139055': { message: 'はい、この会話で「$PATTERN$」のルールを保存します', placeholders: { PATTERN: { content: '$1' } } },
+      '8793178711886519027': { message: 'はい、「$PATTERN$」のルールをグローバルに保存します', placeholders: { PATTERN: { content: '$1' } } },
+      '1299636930407735965': { message: '$DOMAIN$ からのダウンロードを今回の実行で許可します', placeholders: { DOMAIN: { content: '$1' } } },
+    };
+    const { card, doc, clicks } = makeCard({
+      submit: '送信',
+      options: [
+        '1はい、今回のみ許可します',
+        '2はい、この会話で常に許可します',
+        '3はい、常に許可します',
+        '4いいえ（エージェントに指示を入力）',
+        'スキップ',
+      ],
+      turbo: 'ターボ',
+    });
+    doc.body = card;
+    runInjected(jaMessages, ctx => {
+      const prompt = makeCard({ submit: '送信', options: ['1はい、今回のみ許可します', '2いいえ'] });
+      assert.equal(ctx.classifyApprovalCard(prompt.card)?.mode, 'options');
+      prompt.card.textContent = 'この操作は元に戻せません。';
+      assert.equal(ctx.classifyApprovalCard(prompt.card), null);
+      assert.equal(ctx.autoAllowIsInlineAllowText('はい、今回のみ許可します'), true);
+      assert.equal(ctx.autoAllowIsInlineAllowText('はい、この会話で常に許可します'), false);
+      assert.equal(ctx.autoAllowIsInlineAllowText('はい、常に許可します'), false);
+      assert.equal(ctx.classifyApprovalOptionText('1はい、今回のみ許可します'), 'once');
+      assert.equal(ctx.classifyApprovalOptionText('2はい、この会話で常に許可します'), 'session');
+      assert.equal(ctx.classifyApprovalOptionText('3はい、常に許可します'), 'global');
+      assert.equal(ctx.classifyApprovalOptionText('4いいえ（エージェントに指示を入力）'), 'deny-strong');
+      assert.equal(ctx.classifyApprovalOptionText('3はい、この会話で「npm test」のルールを保存します'), 'session');
+      assert.equal(ctx.classifyApprovalOptionText('3はい、「npm test」のルールをグローバルに保存します'), 'global');
+      const controller = ctx.installAutoAllow(doc, {
+        getOptions: () => ({ enabled: true, autoAllow: true, autoAllowScope: 'session', autoAllowTurboOnly: true }),
+        observeDelayMs: 0, submitDelayMs: 0, pollIntervalMs: 0,
+      });
+      try {
+        assert.deepEqual(clicks, ['2はい、この会話で常に許可します', '送信']);
+        assert.equal(controller.getLog().some(entry => entry.event === 'approved' && entry.optionKind === 'session'), true);
+      } finally {
+        controller.dispose();
+      }
+    });
+  }
+
+  // 3. German template precedence (session vs global).
+  {
+    const deMessages = {
+      '6243707058681449913': { message: 'Ja, und „$PATTERN$“ in dieser Unterhaltung immer zulassen', placeholders: { PATTERN: { content: '$1' } } },
+      '4349849426042528615': { message: 'Ja, und „$PATTERN$“ immer zulassen', placeholders: { PATTERN: { content: '$1' } } },
+      '4180934570612426350': { message: 'Ja, $DOMAIN$ immer zulassen', placeholders: { DOMAIN: { content: '$1' } } },
+      '1190890351674032105': 'Nein',
+      '6443075641940801747': 'Endgültig löschen',
+      '5085833610773517104': 'Dies kann nicht rückgängig gemacht werden.',
+    };
+    runInjected(deMessages, ctx => {
+      assert.equal(ctx.classifyApprovalOptionText('Ja, und „npm test“ in dieser Unterhaltung immer zulassen'), 'session');
+      assert.equal(ctx.classifyApprovalOptionText('Ja, und „npm test“ immer zulassen'), 'global');
+      assert.equal(ctx.classifyApprovalOptionText('Ja, example.com immer zulassen'), 'global');
+    });
+  }
 });

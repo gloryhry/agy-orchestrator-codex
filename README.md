@@ -4,7 +4,7 @@
 
 AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。本次原生发行目标为 Antigravity 2.43.0；桌面发行包支持 macOS Apple Silicon、Windows x64 和 Linux amd64。项目也包含上游 Windows ARM64 和 Linux ARM64 支持，但这不扩大本 fork 的安装包架构范围。桌面版可在原生模型选择器和 Orchestrator 中使用第三方模型，也可保存、切换多个 Google 和 ChatGPT 账号。桌面 Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录和 `agy-lab://` 登录回调。终端 Lab 也有自己的模型配置、凭据和会话。
 
-- **原生接入第三方模型**：支持 OpenAI 兼容 API（Chat Completions / Responses）、Claude（Anthropic Messages）、Google Gemini REST API 与 ChatGPT 订阅（实验性），可与官方模型同会话交替使用，支持推理档位、Fast / Ultra Fast 加速与单会话编排选择。
+- **原生接入第三方模型**：支持 OpenAI 兼容 API（Chat Completions / Responses）、Claude（Anthropic Messages）、Google Gemini REST API 与 ChatGPT 订阅（实验性），可与官方模型同会话交替使用，支持推理档位、Fast / Ultra Fast 加速、单会话编排选择与全局子代理模型限制。
 - **多账号与额度**：保存并手动切换多个 Google 和 ChatGPT 账号，在管理页及原生配额圆环查看额度。
 - **隔离运行、按需同步**：桌面版拥有独立标识（`com.local.agy-lab`）、数据目录与 `agy-lab://` 回调，CLI 独立存放配置与会话；全局规则和 Skills 默认共享，对话、项目与全局 MCP 可按需开启同步。
 
@@ -78,7 +78,7 @@ npm ci
 python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 ```
 
-入口自动下载、校验一次原包，并连续构建基础版和增强版，输出已存在时停止。本地未提交修改会记录为 `source_dirty: true`，不能汇总为可发布资产。增强版固定使用 [Agy Powertools 2.20.9](https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.20.9)（带汉化）和 Lab 适配的 Context & Speed。CI 从 `scripts/release-inputs.json` 读取两个固定提交，在测试构建、三个平台和正式发布间复用；Powertools 文件校验、界面适配或 Context & Speed 补丁失败即停止。两个提交、Powertools 版本和补丁哈希均写入增强版构建记录。WSL 不纳入自动发行；以下可选中文界面和插件的本机构建方式继续可用。CI 的未登录启动冒烟不代表真实账号登录、Google/ChatGPT 切换或模型交接已经通过验收。
+入口自动下载、校验一次原包，并连续构建基础版和增强版，输出已存在时停止。本地未提交修改会记录为 `source_dirty: true`，不能汇总为可发布资产。增强版固定使用 [Agy Powertools 2.20.9](https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.20.21)（带汉化）和 Lab 适配的 Context & Speed。CI 从 `scripts/release-inputs.json` 读取两个固定提交，在测试构建、三个平台和正式发布间复用；Powertools 文件校验、界面适配或 Context & Speed 补丁失败即停止。两个提交、Powertools 版本和补丁哈希均写入增强版构建记录。WSL 不纳入自动发行；以下可选中文界面和插件的本机构建方式继续可用。CI 的未登录启动冒烟不代表真实账号登录、Google/ChatGPT 切换或模型交接已经通过验收。
 
 ## 上游官方原版兼容性
 
@@ -92,7 +92,7 @@ python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 | **Linux x64** | `2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（已验构建与无头启动） |
 | **Linux ARM64** | `2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（待真机验收） |
 | **SSH 远程主机** | Linux x64：`2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0`；ARM64：`2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（待真机验收） |
-| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.32`、`1.6.3` | macOS（Apple Silicon、Intel）、Windows 和 Linux（x64、ARM64）均支持 `local` 和 `google`。Intel Mac 和 Linux x64 musl 的 `google` 模式需 `1.5.32`（`1.6.3` 仅支持 darwin/linux/win32 的 x64/ARM64，不再提供 musl） |
+| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.32`、`1.6.3` | macOS（Apple Silicon、Intel）、Windows 和 Linux（x64、ARM64）均支持 `local` 和 `google`。Intel Mac 的 `google` 模式需 `1.5.32` 或 `1.6.3`；Linux x64 musl 的 `google` 模式需 `1.5.32`（`1.6.3` 仅提供 darwin/linux/win32 的 x64/ARM64 原件，不再发布 musl） |
 
 状态栏所述既有实机和启动验证来自 `2.39.0` 或更早版本。`2.40.0`、`2.41.1`、`2.41.2`、`2.42.0` 和 `2.43.0` 已完成六个平台的补丁验证，真实账号、界面及各平台功能仍待用户验收。安装器暂不支持 `2.40.1` 和 `2.41.0`。
 
@@ -103,7 +103,7 @@ python scripts/release.py --version 0.3.0-rc.1 --output dist/release
 | [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 WSL 2 或 SSH 时选用。原版与包内语言服务版本一致时，可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
 | [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
 | [桌面精简版 Lite（ZIP，约 5 MB）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
-| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 agy `1.5.25`–`1.5.32` 或 `1.5.16`，可独立于桌面版安装。 |
+| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 agy `1.5.25`–`1.5.32`、`1.6.3` 或 `1.5.16`，可独立于桌面版安装。 |
 
 
 [桌面安装](#一键安装独立版) · [CLI 安装与用法](#独立终端命令-agy-lab)
@@ -429,7 +429,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 支持在安装或构建时集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供内置 13 语言界面翻译、紧凑排版、流光动效、用量统计面板、会话分支、消息原位编辑等功能。由于其自带界面翻译，与 `--zh` 中文补丁冲突，构建与安装时只能二选一：
 
 ```sh
-git clone --branch v2.20.9 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.20.21 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 

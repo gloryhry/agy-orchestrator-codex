@@ -61,15 +61,32 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
       "const day = date || pricingDate(Date.now(), rate.timeZone);",
       'pricing.mjs current effective date of a rate',
     );
-    src = replaceOnce(
-      src,
-      "    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';",
-      "    if (/helium/i.test(raw)) return 'gemini-helium';\n    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';",
-      'pricing.mjs pricingKey orchestrator helium',
-    );
-    src = replaceOnce(
-      src,
-      `function resolveActiveRate(request, rates, options = {}) {
+    if (!src.includes("if (/helium/i.test(raw)) return 'gemini-helium';")) {
+      src = replaceOnce(
+        src,
+        "    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';",
+        "    if (/helium/i.test(raw)) return 'gemini-helium';\n    if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';",
+        'pricing.mjs pricingKey orchestrator helium',
+      );
+    }
+    const resolveActiveAnchor = src.includes('let rate = findRateByKey(key, rates);')
+      ? `function resolveActiveRate(request, rates, options = {}) {
+  if (!request || !Array.isArray(rates) || !rates.length) return null;
+  const key = pricingKey(request);
+  let rate = findRateByKey(key, rates);
+  if (!rate) {
+    if (/^gemini-4-[a-z]/.test(key)) {
+      rate = findRateByKey(\`gemini-\${key.slice('gemini-4-'.length)}\`, rates);
+    } else if (/^gemini-(?!\\d)[a-z]/.test(key)) {
+      rate = findRateByKey(\`gemini-4-\${key.slice('gemini-'.length)}\`, rates);
+    }
+  }
+  if (!rate) return null;
+  const date = request.timestampMs ? new Date(request.timestampMs).toISOString().slice(0, 10) : options?.date;
+  const pricingMode = options?.pricingMode === 'standard' ? 'standard' : 'promo';
+  return resolveRate(rate, { pricingMode, date })?.active || null;
+}`
+      : `function resolveActiveRate(request, rates, options = {}) {
   if (!request || !Array.isArray(rates) || !rates.length) return null;
   const key = pricingKey(request);
   let rate = rates.find(candidate => key === candidate.model);
@@ -84,7 +101,10 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
   const date = request.timestampMs ? new Date(request.timestampMs).toISOString().slice(0, 10) : options?.date;
   const pricingMode = options?.pricingMode === 'standard' ? 'standard' : 'promo';
   return resolveRate(rate, { pricingMode, date })?.active || null;
-}`,
+}`;
+    src = replaceOnce(
+      src,
+      resolveActiveAnchor,
       `function resolveActiveRate(request, rates, options = {}) {
   if (!request || !Array.isArray(rates) || !rates.length) return null;
   const rate = findModelRate(request.model, rates, { key: pricingKey(request), serviceTier: request.serviceTier });
@@ -121,9 +141,17 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
   ) / 1e6;`,
       'pricing.mjs estimateCost null cache fallback',
     );
-    src = replaceOnce(
-      src,
-      `  const path=join(directory,'pricing.json');
+    const storeAnchor = src.includes('canonicalRateModel(p.model) === canonicalRateModel(r.model)')
+      ? `  const path=join(directory,'pricing.json');
+  const defaults=[...baseline,...partnerBaseline];
+  const snapshot = { rates: defaults, checkedAt: verifiedAt, source: SOURCE, status: 'snapshot' };
+  const file = cachedJsonFile(path, data => {
+    if (!Array.isArray(data?.rates)) return null;
+    return { ...data, rates: [...data.rates, ...defaults.filter(r => !data.rates.some(p => canonicalRateModel(p.model) === canonicalRateModel(r.model)))] };
+  });
+  const get = () => file.read() ?? snapshot;
+  return {get,async refresh(){`
+      : `  const path=join(directory,'pricing.json');
   const defaults=[...baseline,...partnerBaseline];
   const snapshot = { rates: defaults, checkedAt: verifiedAt, source: SOURCE, status: 'snapshot' };
   const file = cachedJsonFile(path, data => {
@@ -131,19 +159,23 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
     return { ...data, rates: [...data.rates, ...defaults.filter(r => !data.rates.some(p => p.model === r.model))] };
   });
   const get = () => file.read() ?? snapshot;
-  return {get,async refresh(){`,
+  return {get,async refresh(){`;
+    src = replaceOnce(
+      src,
+      storeAnchor,
       `  const path=join(directory,'pricing.json');
   const overridesPath=join(directory,'pricing-overrides.json');
   const officialDefaults=[...baseline,...partnerBaseline];
   const defaults=[...officialDefaults,...externalBaseline];
+  const sameRate=(a,b)=>typeof canonicalRateModel==='function'?canonicalRateModel(a)===canonicalRateModel(b):a===b;
   const snapshot = { rates: defaults, checkedAt: verifiedAt, source: SOURCE, status: 'snapshot' };
   const file = cachedJsonFile(path, data => {
     if (!Array.isArray(data?.rates)) return null;
     const liveNative = data.rates.filter(r => !r?.external && !r?.custom);
-    const nativeMerged = [...liveNative, ...officialDefaults.filter(r => !liveNative.some(p => p.model === r.model))];
+    const nativeMerged = [...liveNative, ...officialDefaults.filter(r => !liveNative.some(p => sameRate(p.model, r.model)))];
     return {
       ...data,
-      rates: [...nativeMerged, ...externalBaseline.filter(r => !nativeMerged.some(p => p.model === r.model))],
+      rates: [...nativeMerged, ...externalBaseline.filter(r => !nativeMerged.some(p => sameRate(p.model, r.model)))],
     };
   });
   const overridesFile = cachedJsonFile(overridesPath, data => sanitizeOverrides(data));
@@ -249,7 +281,7 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
     return data;`,
       `    const cachedNative=(file.read()??snapshot).rates.filter(r=>!r.external&&!r.custom);
     const merged=[...rates,...(partnerRates.length?partnerRates:cachedNative.filter(r=>r.model.startsWith('claude-')))];
-    const data={rates:[...merged,...officialDefaults.filter(r=>!merged.some(p=>p.model===r.model))],checkedAt:new Date().toISOString(),source:SOURCE,status:'live'};
+    const data={rates:[...merged,...officialDefaults.filter(r=>!merged.some(p=>sameRate(p.model,r.model)))],checkedAt:new Date().toISOString(),source:SOURCE,status:'live'};
     atomicWriteJson(path,data);
     file.invalidate();
     mergedCache=null;
