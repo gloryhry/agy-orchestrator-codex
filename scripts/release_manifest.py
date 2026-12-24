@@ -2,6 +2,8 @@
 """Generate update-manifest.json for a GitHub Release of AGY Lab."""
 
 import argparse
+import gzip
+import hashlib
 import json
 import re
 import sys
@@ -10,10 +12,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_base import PROJECT_ROOT, read_lab_version, sha256_file  # noqa: E402
+from bundle_base import PROJECT_ROOT, WSL_HELPER_FILES, read_lab_version, sha256_file  # noqa: E402
+from bundle_linux_server import LINUX_ARM64_SERVER_SHA256, LINUX_X64_SERVER_SHA256  # noqa: E402
 from bundle_login import MACOS_LAYOUTS  # noqa: E402
 from bundle_macos_x64 import MACOS_X64_LAYOUTS  # noqa: E402
-from bundled_resources import MANIFEST as BUNDLED_MANIFEST, POWERTOOLS_ROOT, verified_powertools_payload  # noqa: E402
+from bundled_resources import (  # noqa: E402
+    MANIFEST as BUNDLED_MANIFEST, POWERTOOLS_ROOT, ZH_ROOT, ZH_SUBDIRS, verified_powertools_payload,
+)
 from install_cli import SUPPORTED_CLI_VERSION, SUPPORTED_CLI_VERSIONS  # noqa: E402
 from package_cli_installer import PACKAGE as CLI_PACKAGE  # noqa: E402
 from platform_linux import EXPECTED_ELECTRON_VERSION, LINUX_APP_SHA256, LINUX_ARM64_APP_SHA256  # noqa: E402
@@ -24,6 +29,12 @@ REPO_SLUG = "Fanch-hui/agy-lab"
 SSH_DESKTOP_ASSETS = {"Antigravity-Lab-Installer.zip", "Antigravity-Lab-Installer-Google-Import.zip"}
 # Single-version updaters require this exact version. Keep it until their update path is retired.
 LEGACY_CLI_SUPPORTED_VERSION = "1.5.16"
+COMPONENT_LINUX_SERVER_RE = re.compile(r"^agy-component-linux-server-(\d+\.\d+\.\d+)-(x64|arm64)\.gz$")
+COMPONENT_POWERTOOLS_RE = re.compile(r"^agy-component-powertools-(\d+(?:\.\d+)+)\.zip$")
+COMPONENT_ZH_ASSET = "agy-component-zh.zip"
+COMPONENT_GOOGLE_OAUTH_ASSET = "agy-component-google-oauth.json"
+MAX_COMPONENT_LINUX_SERVER_BYTES = 512 * 1024 * 1024
+MAX_COMPONENT_GOOGLE_OAUTH_BYTES = 64 * 1024
 
 
 def version_key(value):
@@ -58,6 +69,16 @@ def installer_root(names):
     return ""
 
 
+def verify_core_files(path):
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        prefix = installer_root(names)
+        for name in ("scripts/update_build.py", *(f"lab/{file}" for file in WSL_HELPER_FILES)):
+            filename = prefix + name
+            if names.count(filename) != 1 or not archive.getinfo(filename).file_size:
+                raise RuntimeError(f"核心安装包 {path.name} 必须恰好包含一个非空的 {name}。")
+
+
 def inspect_release_zip(path, version):
     try:
         with zipfile.ZipFile(path) as archive:
@@ -78,7 +99,11 @@ def inspect_release_zip(path, version):
             pt_prefix = prefix + POWERTOOLS_ROOT.as_posix() + "/"
             pt_files = [name.removeprefix(pt_prefix) for name in names if name.startswith(pt_prefix) and not name.endswith("/")]
             check_powertools_zip(archive, pt_prefix, pt_files, bundle.get("powertools_version"))
-            return bundle
+            zh_prefix = prefix + ZH_ROOT.as_posix() + "/"
+            zh_files = [name.removeprefix(zh_prefix) for name in names if name.startswith(zh_prefix) and not name.endswith("/")]
+            if zh_files:
+                verify_zh_layout(zh_files)
+            return bundle, bool(zh_files)
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         raise RuntimeError(f"无法验证发布资产 {path.name}：{error}") from error
 
@@ -91,6 +116,98 @@ def check_powertools_zip(archive, prefix, filenames, declared_version):
     actual, _ = verified_powertools_payload(set(filenames), lambda name: archive.read(prefix + name))
     if actual != declared_version:
         raise RuntimeError("发布 ZIP 的 Powertools 清单版本与实际资源不一致。")
+
+
+def strip_single_root(filenames):
+    files = [name for name in filenames if not name.endswith("/")]
+    if not files:
+        return "", files
+    roots = {name.split("/", 1)[0] for name in files}
+    if len(roots) == 1 and all("/" in name for name in files):
+        root = next(iter(roots))
+        return root + "/", [name[len(root) + 1:] for name in files]
+    return "", files
+
+
+def verify_gzip_raw_sha256(path, expected_sha256):
+    digest = hashlib.sha256()
+    total = 0
+    with gzip.open(path, "rb") as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_COMPONENT_LINUX_SERVER_BYTES:
+                raise RuntimeError("Linux 语言服务组件解压后体积超过上限。")
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected_sha256:
+        raise RuntimeError("Linux 语言服务组件解压后的 SHA-256 与登记值不一致。")
+    return actual
+
+
+def verify_google_oauth_component(path):
+    if path.stat().st_size > MAX_COMPONENT_GOOGLE_OAUTH_BYTES:
+        raise RuntimeError("Google 导入组件文件体积过大。")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or "web" in data:
+        raise RuntimeError("Google 导入组件必须包含有效的 installed 客户端配置。")
+    installed = data.get("installed") if isinstance(data.get("installed"), dict) else data
+    client_id = installed.get("client_id")
+    if not isinstance(client_id, str) or not client_id.strip():
+        raise RuntimeError("Google 导入组件的 client_id 无效。")
+    if "client_secret" in installed and (not isinstance(installed["client_secret"], str) or not installed["client_secret"].strip()):
+        raise RuntimeError("Google 导入组件的 client_secret 无效。")
+
+
+def verify_zh_layout(names):
+    if len(names) != len(set(names)):
+        raise RuntimeError("中文界面组件包含重复文件。")
+    for subdir in ZH_SUBDIRS:
+        if subdir in names or not any(name.startswith(subdir + "/") for name in names):
+            raise RuntimeError(f"中文界面组件缺少目录：{subdir}。")
+
+
+def verify_zh_component(path):
+    with zipfile.ZipFile(path) as archive:
+        _, names = strip_single_root(archive.namelist())
+    verify_zh_layout(names)
+    return {"format": "zip"}
+
+
+def verify_powertools_component(path, declared_version):
+    with zipfile.ZipFile(path) as archive:
+        prefix, names = strip_single_root(archive.namelist())
+        if len(names) != len(set(names)):
+            raise RuntimeError("Powertools 组件包含重复文件。")
+        actual, _ = verified_powertools_payload(set(names), lambda name: archive.read(prefix + name))
+    if actual != declared_version:
+        raise RuntimeError("Powertools 组件版本与文件名不一致。")
+    return {"format": "zip", "version": actual}
+
+
+def inspect_component_asset(path):
+    name = path.name
+    match = COMPONENT_LINUX_SERVER_RE.match(name)
+    if match:
+        version, arch = match.groups()
+        registry = LINUX_X64_SERVER_SHA256 if arch == "x64" else LINUX_ARM64_SERVER_SHA256
+        expected = registry.get(version)
+        if not expected:
+            raise RuntimeError(f"Linux {arch} 语言服务版本 {version} 未登记，无法打包组件。")
+        raw_sha256 = verify_gzip_raw_sha256(path, expected)
+        return ("linuxServer", version, arch, {"format": "gzip", "rawSha256": raw_sha256})
+    if name == COMPONENT_ZH_ASSET:
+        return ("zh", None, None, verify_zh_component(path))
+    match = COMPONENT_POWERTOOLS_RE.match(name)
+    if match:
+        version = match.group(1)
+        return ("powertools", version, None, verify_powertools_component(path, version))
+    if name == COMPONENT_GOOGLE_OAUTH_ASSET:
+        verify_google_oauth_component(path)
+        return ("googleOAuth", None, None, {"format": "json"})
+    return None
 
 
 def shared_ssh_version(bundles, metadata_key, arch):
@@ -114,6 +231,7 @@ def build_manifest(
     zh_compatible=None,
     powertools_compatible=None,
     min_updater_version=None,
+    core_asset=None,
     repo_slug=REPO_SLUG,
 ):
     version = normalized_version(read_lab_version() if lab_version is None else lab_version, "Lab 清单")
@@ -121,18 +239,36 @@ def build_manifest(
     if normalized_version(tag, "发布标签") != version:
         raise RuntimeError(f"发布标签 {tag} 与 Lab 版本 {version} 不一致。")
     assets = {}
-    desktop_bundles = []
+    desktop_bundles = {}
+    desktop_paths = {}
+    zh_assets = set()
     ssh_bundles = []
+    components = {}
+    linux_server_components = {}
     for item in asset_paths:
         path = Path(item).resolve()
         if not path.is_file():
             raise RuntimeError(f"找不到发布资产：{path}")
         if path.name in assets:
             raise RuntimeError(f"发布资产重名：{path.name}")
-        if path.suffix.lower() == ".zip":
-            bundle = inspect_release_zip(path, version)
-            if bundle is not None:
-                desktop_bundles.append(bundle)
+        component_info = inspect_component_asset(path)
+        if component_info is not None:
+            kind, comp_version, comp_arch, meta = component_info
+            entry = {"asset": path.name, **meta}
+            if kind == "linuxServer":
+                linux_server_components.setdefault(comp_version, {})[comp_arch] = entry
+            elif kind in components:
+                raise RuntimeError(f"同一发布不能包含多个 {kind} 组件：{components[kind]['asset']}、{path.name}。")
+            else:
+                components[kind] = entry
+        elif path.suffix.lower() == ".zip":
+            desktop = inspect_release_zip(path, version)
+            if desktop is not None:
+                bundle, has_zh = desktop
+                desktop_bundles[path.name] = bundle
+                desktop_paths[path.name] = path
+                if has_zh:
+                    zh_assets.add(path.name)
                 if path.name in SSH_DESKTOP_ASSETS:
                     ssh_bundles.append(bundle)
         assets[path.name] = {
@@ -141,19 +277,45 @@ def build_manifest(
             "sha256": sha256_file(path),
             "url": f"https://github.com/{repo_slug}/releases/download/{tag}/{path.name}",
         }
-    powertools_versions = {bundle.get("powertools_version") for bundle in desktop_bundles}
+    if linux_server_components:
+        components["linuxServer"] = linux_server_components
+    has_components = bool(components) or core_asset is not None
+    pt_bundles = zh_bundles = list(desktop_bundles.values())
+    if has_components:
+        core_name = "Antigravity-Lab-Installer.zip" if core_asset is None else core_asset
+        if core_name not in desktop_paths:
+            raise RuntimeError(f"发布清单包含组件资产，但缺少有效的核心安装包：{core_name}。请检查 --core-asset。")
+        verify_core_files(desktop_paths[core_name])
+        components["core"] = core_name
+        core = desktop_bundles[core_name]
+        # Only a separate core may omit UI resources supplied by components.
+        if core_name not in SSH_DESKTOP_ASSETS and core_name != "Antigravity-Lab-Installer-Lite.zip":
+            legacy = [bundle for name, bundle in desktop_bundles.items() if name != core_name]
+            if "powertools" in components and "powertools_version" not in core:
+                pt_bundles = legacy
+            if "zh" in components and core_name not in zh_assets and "zh_compatible" not in core:
+                zh_bundles = legacy
+        if core_name not in zh_assets and "zh" not in components and (
+            zh_assets or zh_compatible or any(bundle.get("zh_compatible") for bundle in zh_bundles)
+        ):
+            raise RuntimeError("核心安装包缺少中文界面资源，必须提供中文界面组件。")
+    powertools_versions = {bundle.get("powertools_version") for bundle in pt_bundles}
     if len(powertools_versions) > 1:
         raise RuntimeError("同一发布的桌面安装包必须全部关闭 Powertools，或使用相同的 Powertools 资源版本。")
     pt_version = next(iter(powertools_versions), None)
-    if desktop_bundles:
-        bundled_zh = desktop_bundles[0].get("zh_compatible")
-        if any(bundle.get("zh_compatible") != bundled_zh for bundle in desktop_bundles):
+    component_pt_version = components.get("powertools", {}).get("version")
+    if pt_version and component_pt_version and pt_version != component_pt_version:
+        raise RuntimeError("桌面安装包与独立 Powertools 组件版本不一致。")
+    effective_pt_version = pt_version or component_pt_version
+    if zh_bundles:
+        bundled_zh = zh_bundles[0].get("zh_compatible")
+        if any(bundle.get("zh_compatible") != bundled_zh for bundle in zh_bundles):
             raise RuntimeError("桌面安装包的中文界面兼容版本不一致。")
         if bundled_zh is not None:
             if zh_compatible is not None and set(zh_compatible) != set(bundled_zh):
                 raise RuntimeError("更新清单的中文界面兼容版本与安装包不一致。")
             zh_compatible = bundled_zh
-    if desktop_bundles and not pt_version and powertools_compatible:
+    if desktop_bundles and not effective_pt_version and powertools_compatible:
         raise RuntimeError("桌面安装包未包含 Powertools，不能声明兼容版本。")
     ssh_version = shared_ssh_version(ssh_bundles, "ssh_server_version", "x64")
     ssh_arm64_version = shared_ssh_version(ssh_bundles, "ssh_server_arm64_version", "ARM64")
@@ -181,16 +343,20 @@ def build_manifest(
         manifest["sshServerVersion"] = ssh_version
     if ssh_arm64_version:
         manifest["sshServerArm64Version"] = ssh_arm64_version
-    if pt_version:
-        manifest["powertoolsVersion"] = pt_version
+    if effective_pt_version:
+        manifest["powertoolsVersion"] = effective_pt_version
     if zh_compatible is not None:
         manifest["zhCompatible"] = sorted_versions(zh_compatible)
+    elif has_components and desktop_bundles and not zh_assets and "zh" not in components:
+        manifest["zhCompatible"] = []
     if powertools_compatible is not None:
         manifest["powertoolsCompatible"] = sorted_versions(powertools_compatible)
-    elif desktop_bundles and not pt_version:
+    elif desktop_bundles and not effective_pt_version:
         manifest["powertoolsCompatible"] = []
     if min_updater_version:
         manifest["minUpdaterVersion"] = min_updater_version.lstrip("v")
+    if has_components:
+        manifest["components"] = components
     return manifest
 
 
@@ -204,6 +370,7 @@ def main():
     parser.add_argument("--zh-compatible", nargs="*", help="Antigravity versions verified compatible with bundled zh")
     parser.add_argument("--powertools-compatible", nargs="*", help="Antigravity versions verified compatible with bundled Agy Powertools")
     parser.add_argument("--min-updater-version", help="Optional minimum in-app updater version required")
+    parser.add_argument("--core-asset", help="Core installer asset name for component-based releases")
     args = parser.parse_args()
     notes = args.notes_file.read_text(encoding="utf-8") if args.notes_file else ""
     try:
@@ -215,6 +382,7 @@ def main():
             zh_compatible=args.zh_compatible,
             powertools_compatible=args.powertools_compatible,
             min_updater_version=args.min_updater_version,
+            core_asset=args.core_asset,
         )
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f"{error}\n")

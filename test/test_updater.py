@@ -251,6 +251,22 @@ class BuildPatchesAndCacheTest(unittest.TestCase):
             self.assertEqual(info["antigravityVersion"], "2.38.0")
             self.assertEqual(info["zh"], True)
             self.assertEqual(info["ssh"], False)
+            self.assertEqual(info["sshArches"], [])
+            # write_build_info normalizes explicit ssh_arches when ssh is enabled.
+            bundle_base.write_build_info(
+                app_root,
+                antigravity_version="2.38.0",
+                platform_name="darwin",
+                arch="arm64",
+                electron_version="44.9.1",
+                zh=False,
+                ssh=True,
+                wsl=False,
+                google_import=False,
+                ssh_arches=["arm64", "x64", "arm64"],
+            )
+            info_with_ssh = json.loads((dist / "lab" / "build-info.json").read_text(encoding="utf-8"))
+            self.assertEqual(info_with_ssh["sshArches"], ["x64", "arm64"])
 
     def test_persistent_asar_and_linux_server_caches_are_reused(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -541,6 +557,126 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                  patch.object(update_build.subprocess, "run", side_effect=failing_run):
                 with self.assertRaisesRegex(RuntimeError, "Renderer is not compatible with the Chinese UI"):
                     update_build.update_build(source, root / "cache", root / "staged", zh=False, ssh=False)
+
+    def test_update_build_accepts_external_component_directories_and_verifies_powertools(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            source.mkdir()
+            zh_dir = root / "zh-comp"
+            for sub in ("src", "runtime", "locales"):
+                (zh_dir / sub).mkdir(parents=True)
+            pt_dir = root / "pt-comp"
+            (pt_dir / "lib").mkdir(parents=True)
+            (pt_dir / "package.json").write_text('{"version":"2.20.9"}', encoding="utf-8")
+            (pt_dir / "lib" / "native-host.mjs").write_text("// pt\n", encoding="utf-8")
+            commands = []
+
+            def fake_run(cmd, **_kwargs):
+                commands.append(cmd)
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            verified_calls = []
+
+            def fake_verify(names, reader):
+                verified_calls.append(set(names))
+                return "2.20.9", {name: reader(name) for name in names}
+
+            def fake_publish(built, target):
+                target.mkdir(parents=True, exist_ok=True)
+
+            with patch.object(update_build, "source_version", return_value="2.42.0"), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build, "publish", side_effect=fake_publish), \
+                 patch.object(update_build.subprocess, "run", side_effect=fake_run), \
+                 patch.object(update_build, "verified_powertools_payload", side_effect=fake_verify), \
+                 patch.object(update_build, "has_powertools_files", return_value=True):
+                zh_result = update_build.update_build(source, root / "cache", root / "staged-zh", zh=True, zh_dir=zh_dir, ssh=False)
+                pt_result = update_build.update_build(source, root / "cache", root / "staged-pt", powertools=True, powertools_dir=pt_dir, ssh=False)
+            self.assertTrue(zh_result["zh"])
+            self.assertEqual(commands[0][commands[0].index("--zh") + 1], str(zh_dir.resolve()))
+            self.assertTrue(pt_result["powertools"])
+            self.assertEqual(commands[1][commands[1].index("--powertools") + 1], str(pt_dir.resolve()))
+            self.assertEqual(len(verified_calls), 1)
+            self.assertIn("package.json", verified_calls[0])
+
+            with patch.object(update_build, "source_version", return_value="2.42.0"), \
+                 patch.object(update_build, "has_powertools_files", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "独立中文界面资源目录无效"):
+                    update_build.update_build(source, root / "cache", root / "bad-zh", zh=True, zh_dir=root / "missing", ssh=False)
+                with self.assertRaisesRegex(RuntimeError, "独立 Agy Powertools 资源目录无效"):
+                    update_build.update_build(source, root / "cache", root / "bad-pt", powertools=True, powertools_dir=root / "missing", ssh=False)
+
+    def test_update_build_ssh_arches_isolates_cached_arch_and_supports_wsl_ssh_mix(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            source.mkdir()
+            cache = root / "cache"
+            x64_server = root / "language_server-linux-x64"
+            arm64_server = root / "language_server-linux-arm64"
+            x64_server.write_bytes(b"x64")
+            arm64_server.write_bytes(b"arm64")
+            for arch, filename in (("x64", "language_server-linux-x64"), ("arm64", "language_server-linux-arm64")):
+                d = cache / "linux-server" / "2.42.0"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / filename).write_bytes(x64_server.read_bytes() if arch == "x64" else arm64_server.read_bytes())
+
+            commands = []
+
+            def fake_run(cmd, **_kwargs):
+                commands.append(cmd)
+                Path(cmd[cmd.index("--output") + 1]).mkdir(parents=True, exist_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def fake_publish(built, target):
+                target.mkdir(parents=True, exist_ok=True)
+
+            with patch.object(update_build, "source_version", return_value="2.42.0"), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build, "publish", side_effect=fake_publish), \
+                 patch.object(update_build.subprocess, "run", side_effect=fake_run), \
+                 patch.object(update_build, "cache_linux_server", side_effect=lambda p, _v, _c, arch="x64": p), \
+                 patch.object(update_build, "cached_linux_server", side_effect=lambda _v, _c, arch="x64": cache / "linux-server" / "2.42.0" / f"language_server-linux-{arch}"):
+                with patch.object(update_build.sys, "platform", "win32"), \
+                     patch("platform_windows.detect_source_arch", return_value="x64"):
+                    # x64-only SSH ignores cached arm64 in cache_dir!
+                    x64_res = update_build.update_build(
+                        source, cache, root / "staged-x64",
+                        ssh=True, wsl=False, ssh_arches=["x64"], preferred_wsl_arch="x64",
+                    )
+                    # Windows WSL x64 + SSH arm64 resolves both x64 (WSL) and arm64 (SSH) and passes --ssh-arches arm64.
+                    mix_res = update_build.update_build(
+                        source, cache, root / "staged-mix",
+                        ssh=True, wsl=True, ssh_arches=["arm64"], preferred_wsl_arch="x64",
+                    )
+
+            self.assertEqual(x64_res["sshArches"], ["x64"])
+            self.assertIn("--linux-server", commands[0])
+            self.assertNotIn("--linux-server-arm64", commands[0])
+            self.assertEqual(commands[0][commands[0].index("--ssh-arches") + 1], "x64")
+
+            self.assertEqual(mix_res["sshArches"], ["arm64"])
+            self.assertEqual(mix_res["wsl"], True)
+            self.assertIn("--linux-server", commands[1])
+            self.assertIn("--linux-server-arm64", commands[1])
+            self.assertEqual(commands[1][commands[1].index("--ssh-arches") + 1], "arm64")
+
+            # Missing arm64 when only x64 cached must fail instead of falling back to x64.
+            with patch.object(update_build, "source_version", return_value="2.42.0"), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build, "publish", side_effect=fake_publish), \
+                 patch.object(update_build, "cache_linux_server", side_effect=lambda p, _v, _c, arch="x64": p), \
+                 patch.object(update_build, "cached_linux_server", side_effect=lambda _v, _c, arch="x64": cache / "linux-server" / "2.42.0" / f"language_server-linux-{arch}" if arch == "x64" else None):
+                with patch.object(update_build.sys, "platform", "win32"), \
+                     patch("platform_windows.detect_source_arch", return_value="x64"), \
+                     patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch="x64": x64_server if arch == "x64" else None):
+                    with self.assertRaisesRegex(RuntimeError, "Linux arm64"):
+                        update_build.update_build(
+                            source, cache, root / "staged-missing",
+                            ssh=True, wsl=False, ssh_arches=["arm64"], preferred_wsl_arch="x64",
+                        )
 
 
 class CliInPlaceUpdateTest(unittest.TestCase):

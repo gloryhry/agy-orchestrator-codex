@@ -40,7 +40,7 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
             "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "SECURITY.md",
             "package.json", "package-lock.json", "docs", "lab", "plugins", "scripts", *exclusions,
         ], cwd=PROJECT_ROOT, check=True)
-        with zipfile.ZipFile(staged, "a") as archive:
+        with zipfile.ZipFile(staged, "a", compression=zipfile.ZIP_DEFLATED) as archive:
             if client is not None:
                 archive.writestr(prefix + INSTALLER_OAUTH_CONFIG.as_posix(), json.dumps({"installed": client}))
             manifest = {}

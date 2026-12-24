@@ -401,12 +401,16 @@ test('Powertools native-i18n maps built-in locales and bridges 2.41.x vs 2.42.0+
     assert.equal(map(''), 'en');
   }
 
-  // 2. 2.42.0+ mode: controller exposes setLocale/subscribe/getLocaleSnapshot.
+  // 2. 2.42.0+ mode: controller exposes all official supportedLocales + setLocale/subscribe/getLocaleSnapshot.
   {
+    const officialLocales = 'en en-XA fr de it zh-CN zh-TW vi ko ja pt-BR es ru id th tr hi es-419 bn pl nl fil uk ms ro sv si cs fi uz kk'.split(' ');
+    let snapshot = { locale: 'zh-TW', preference: 'zh-TW' };
     const sb = makeSandbox({ lang: 'en', apiLanguage: 'en', labManaged: true });
     sb.win.__agyLanguages = supported;
+    sb.win.chrome.i18n.getMessage = id => (id === '7158474452023953560' ? 'System default' : '');
     sb.win.__agyLabNativeI18n = {
-      getLocaleSnapshot: () => ({ locale: 'zh-TW' }),
+      supportedLocales: officialLocales,
+      getLocaleSnapshot: () => snapshot,
       setLocale: async () => true,
       subscribe: () => () => {},
     };
@@ -417,6 +421,40 @@ test('Powertools native-i18n maps built-in locales and bridges 2.41.x vs 2.42.0+
     assert.equal(sb.win.__agyI18n.nativePanelLanguage(), 'zh-TW');
     assert.equal(sb.textNode.nodeValue, 'Settings');
     assert.equal(sb.bodyObserver(), null);
+
+    const realLocales = sb.win.__agyI18n.nativeSupportedLocales();
+    assert.equal(realLocales.length, 30);
+    assert.ok(!realLocales.includes('en-XA'));
+    const items = sb.win.__agyI18n.nativeLanguageItems('跟随系统');
+    assert.equal(items.length, 31);
+    assert.deepEqual(Array.from(items[0]), ['auto', 'System default']);
+    const itemMap = new Map(items);
+    assert.equal(itemMap.get('zh-CN'), '简体中文');
+    assert.equal(itemMap.get('zh-TW'), '繁體中文');
+    assert.equal(itemMap.get('it'), 'Italiano');
+    assert.equal(itemMap.get('pl'), 'Polski');
+    assert.equal(itemMap.get('es-419'), 'Español latinoamericano');
+    assert.equal(itemMap.get('uk'), 'Українська');
+    assert.equal(itemMap.get('fil'), 'Filipino');
+
+    sb.win.chrome.i18n.getMessage = () => '';
+    assert.deepEqual(Array.from(sb.win.__agyI18n.nativeLanguageItems('跟随系统')[0]), ['auto', '跟随系统']);
+
+    snapshot = { locale: 'zh-CN', preference: null };
+    assert.equal(sb.win.__agyI18n.nativeLanguageValue(), 'auto');
+    assert.equal(sb.win.__agyI18n.nativeLocaleStateKey(), 'auto|zh-CN');
+
+    snapshot = { locale: 'pl', preference: 'pl' };
+    assert.equal(sb.win.__agyI18n.nativeLanguageValue(), 'pl');
+    assert.equal(sb.win.__agyI18n.nativeLocaleStateKey(), 'pl|pl');
+
+    snapshot = { locale: 'fr', preference: 'pl' };
+    assert.equal(sb.win.__agyI18n.nativeLanguageValue(), 'fr');
+
+    snapshot = { locale: 'en-XA', preference: null };
+    assert.equal(sb.win.__agyI18n.nativeLanguageValue(), 'en-XA');
+    const pseudoItems = sb.win.__agyI18n.nativeLanguageItems('跟随系统');
+    assert.deepEqual(Array.from(pseudoItems[pseudoItems.length - 1]), ['en-XA', 'English (Pseudo-Accents)']);
   }
 });
 
@@ -430,7 +468,7 @@ test('Powertools native-panels and native-ui bridge language selection to offici
   assert.ok(langStart >= 0 && sectionEnd > langStart, 'language rows slice should exist in native-panels.js');
   const rowSource = panelsSource.slice(langStart, sectionEnd).replace(/\],\s*$/, '').replace(/,\s*$/, '');
 
-  function evalRows({ managed, nativeLocalized, control, setLocale, envChange }) {
+  function evalRows({ managed, nativeLocalized, control, setLocale, envChange, optionsLanguage = 'zh-CN', languageValue = optionsLanguage, languageItems }) {
     const ctx = vm.createContext({
       globalThis: {
         __agyLabManaged: managed,
@@ -438,6 +476,8 @@ test('Powertools native-panels and native-ui bridge language selection to offici
         __agyI18n: {
           hasNativeI18nControl: () => control,
           isNativeLocalized: () => nativeLocalized,
+          nativeLanguageValue: () => languageValue,
+          nativeLanguageItems: fallback => languageItems || [['auto', fallback]],
         },
         __agyLabNativeI18n: control ? { setLocale } : undefined,
       },
@@ -447,26 +487,40 @@ test('Powertools native-panels and native-ui bridge language selection to offici
       UP: 'UP',
       Select: 'Select',
       toggle: (id, label) => ({ id, label }),
-      options: { language: 'zh-CN' },
+      options: { language: optionsLanguage },
       env: { change: envChange },
     });
-    return vm.runInContext(`[${rowSource}]`, ctx);
+    return vm.runInContext(`[${rowSource}].map(row => ({ id: row.id, render: () => row.render().map(item => ({ type: item.type, props: { ...item.props, rightElement: item.props.rightElement ? { type: item.props.rightElement.type, props: { ...item.props.rightElement.props, items: Array.from(item.props.rightElement.props.items, pair => Array.from(pair)) } } : undefined } })) }))`, ctx);
   }
 
-  // 2.42.0+ controlled bridge: calls setLocale without env.change, hides localizeHostUi.
+  // 2.42.0+ controlled bridge: exposes all official languages + auto, maps auto to null setLocale, hides localizeHostUi.
   {
     const setCalls = [];
     const envCalls = [];
+    const officialItems = [
+      ['auto', 'System default'],
+      ['en', 'English'],
+      ['pl', 'Polski'],
+      ['es-419', 'Español latinoamericano'],
+    ];
     const rows = evalRows({
       managed: true, nativeLocalized: true, control: true,
       setLocale: lang => setCalls.push(lang),
       envChange: patch => envCalls.push(patch),
+      languageValue: 'auto',
+      languageItems: officialItems,
     });
     assert.deepEqual(Array.from(rows, r => r.id), ['language']);
     const rendered = rows[0].render()[0];
-    assert.match(rendered.props.description, /Appearance → Language/);
-    rendered.props.rightElement.props.onChange('ja');
-    assert.deepEqual(setCalls, ['ja']);
+    assert.match(rendered.props.description, /Synced with Antigravity built-in language pack/);
+    const selectProps = rendered.props.rightElement.props;
+    assert.equal(selectProps.value, 'auto');
+    assert.equal(selectProps.preserveValueText, true);
+    assert.deepEqual(Array.from(selectProps.items, pair => Array.from(pair)), officialItems);
+    selectProps.onChange('auto');
+    selectProps.onChange('pl');
+    selectProps.onChange('es-419');
+    assert.deepEqual(setCalls, [null, 'pl', 'es-419']);
     assert.deepEqual(envCalls, []);
   }
 
@@ -481,7 +535,11 @@ test('Powertools native-panels and native-ui bridge language selection to offici
     assert.deepEqual(Array.from(rows, r => r.id), ['language']);
     const rendered = rows[0].render()[0];
     assert.equal(rendered.props.description, 'Switch display language for Powertools UI.');
-    rendered.props.rightElement.props.onChange('zh-TW');
+    const selectProps = rendered.props.rightElement.props;
+    assert.equal(selectProps.value, 'zh-CN');
+    assert.equal(selectProps.preserveValueText, false);
+    assert.deepEqual(Array.from(selectProps.items, pair => Array.from(pair)), [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['en', 'English']]);
+    selectProps.onChange('zh-TW');
     assert.deepEqual(Array.from(envCalls, item => ({ ...item })), [{ language: 'zh-TW' }]);
   }
 
@@ -498,6 +556,13 @@ test('Powertools native-panels and native-ui bridge language selection to offici
   assert.ok(acceptStart >= 0 && acceptEnd > acceptStart, 'acceptSettings header should exist');
   const acceptHead = uiSource.slice(acceptStart, acceptEnd);
 
+  const powertoolsLangs = new Set(['zh-CN', 'zh-TW', 'en', 'fr', 'ja', 'ko', 'de', 'es', 'ru', 'vi', 'pt-BR', 'tr', 'th']);
+  const mapPanel = locale => {
+    if (powertoolsLangs.has(locale)) return locale;
+    const base = String(locale || '').toLowerCase().split(/[-_]/)[0];
+    return [...powertoolsLangs].find(code => code.toLowerCase() === base) || 'en';
+  };
+  let nativeSnap = { locale: 'zh-CN', preference: null };
   let currentLocale = 'zh-CN';
   const listeners = new Set();
   const packCalls = [];
@@ -515,6 +580,7 @@ test('Powertools native-panels and native-ui bridge language selection to offici
     localizer: { onNativeLocaleChange: () => () => {} },
     offNativeLocale: null,
     offNativeI18n: null,
+    lastNativeLocaleKey: '',
     globalThis: {
       __agyLocalePack: null,
       __agyLabNativeI18n: {
@@ -523,7 +589,8 @@ test('Powertools native-panels and native-ui bridge language selection to offici
       },
       __agyI18n: {
         hasNativeI18nControl: () => true,
-        nativePanelLanguage: () => (currentLocale === 'pl' ? 'en' : currentLocale),
+        nativePanelLanguage: () => mapPanel(currentLocale),
+        nativeLocaleStateKey: () => `${nativeSnap.preference === null ? 'auto' : nativeSnap.preference}|${nativeSnap.locale}`,
       },
     },
     request: async (kind, payload) => {
@@ -541,27 +608,86 @@ test('Powertools native-panels and native-ui bridge language selection to offici
     uiCtx,
   );
   const flush = () => new Promise(resolve => setImmediate(resolve));
+  const notify = async snap => {
+    nativeSnap = snap;
+    currentLocale = snap.locale;
+    for (const fn of listeners) fn();
+    await flush();
+  };
   await flush();
   assert.equal(uiCtx.options.language, 'zh-CN');
   assert.deepEqual(packCalls, ['zh-CN']);
   assert.deepEqual(setLocaleCalls, []);
+  assert.equal(mounted, 1);
+  assert.equal(emitted, 1);
 
-  currentLocale = 'fr';
-  for (const fn of listeners) fn();
-  await flush();
+  await notify({ locale: 'fr', preference: 'fr' });
   assert.equal(uiCtx.options.language, 'fr');
   assert.equal(uiCtx.globalThis.__agyLocalePack.lang, 'fr');
   assert.deepEqual(packCalls, ['zh-CN', 'fr']);
   assert.deepEqual(setLocaleCalls, []);
+  assert.equal(mounted, 2);
+  assert.equal(emitted, 2);
+
+  // Duplicate notification with unchanged state key does not re-mount or re-emit.
+  await notify({ locale: 'fr', preference: 'fr' });
+  assert.equal(mounted, 2);
+  assert.equal(emitted, 2);
 
   // Unsupported official locale falls back to 'en' locally without calling setLocale.
-  currentLocale = 'pl';
-  for (const fn of listeners) fn();
-  await flush();
+  await notify({ locale: 'pl', preference: 'pl' });
   assert.equal(uiCtx.options.language, 'en');
   assert.deepEqual(packCalls, ['zh-CN', 'fr', 'en']);
   assert.deepEqual(setLocaleCalls, []);
-  assert.ok(mounted >= 2 && emitted >= 2);
+  assert.equal(mounted, 3);
+  assert.equal(emitted, 3);
+
+  // Switching between unsupported official locales (pl -> uk) keeps panel 'en' without reloading pack, but refreshes rows.
+  await notify({ locale: 'uk', preference: 'uk' });
+  assert.equal(uiCtx.options.language, 'en');
+  assert.deepEqual(packCalls, ['zh-CN', 'fr', 'en']);
+  assert.deepEqual(setLocaleCalls, []);
+  assert.equal(mounted, 4);
+  assert.equal(emitted, 4);
+
+  // Switching between official locales that map to the same Powertools pack (es-419 -> es) refreshes rows without reloading pack.
+  await notify({ locale: 'es-419', preference: 'es-419' });
+  assert.equal(uiCtx.options.language, 'es');
+  assert.deepEqual(packCalls, ['zh-CN', 'fr', 'en', 'es']);
+  assert.equal(mounted, 5);
+  assert.equal(emitted, 5);
+  await notify({ locale: 'es', preference: 'es' });
+  assert.equal(uiCtx.options.language, 'es');
+  assert.deepEqual(packCalls, ['zh-CN', 'fr', 'en', 'es']);
+  assert.equal(mounted, 6);
+  assert.equal(emitted, 6);
+
+  // Switching zh-CN <-> auto (when system resolves to zh-CN) refreshes rows without reloading pack.
+  await notify({ locale: 'zh-CN', preference: 'zh-CN' });
+  assert.equal(uiCtx.options.language, 'zh-CN');
+  assert.deepEqual(packCalls, ['zh-CN', 'fr', 'en', 'es', 'zh-CN']);
+  assert.equal(mounted, 7);
+  assert.equal(emitted, 7);
+  await notify({ locale: 'zh-CN', preference: null });
+  assert.equal(uiCtx.options.language, 'zh-CN');
+  assert.deepEqual(packCalls, ['zh-CN', 'fr', 'en', 'es', 'zh-CN']);
+  assert.equal(mounted, 8);
+  assert.equal(emitted, 8);
+  await notify({ locale: 'zh-CN', preference: null });
+  assert.equal(mounted, 8);
+  assert.equal(emitted, 8);
+  assert.deepEqual(setLocaleCalls, []);
+  // Returning to the loaded language needs no request, so the old request's revision is still current.
+  let finishFrench;
+  uiCtx.request = () => new Promise(resolve => { finishFrench = resolve; });
+  await notify({ locale: 'fr', preference: 'fr' });
+  await notify({ locale: 'zh-CN', preference: null });
+  finishFrench({ pack: { lang: 'fr' } });
+  await flush();
+  assert.equal(uiCtx.options.language, 'zh-CN');
+  assert.equal(uiCtx.globalThis.__agyLocalePack.lang, 'zh-CN');
+  assert.equal(mounted, 9);
+  assert.equal(emitted, 9);
   uiCtx.offNativeI18n();
   assert.equal(unsubscribed, true);
 });

@@ -11,8 +11,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_base import DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, assert_ui_exclusive, read_lab_version  # noqa: E402
-from bundled_resources import bundled_server  # noqa: E402
+from bundle_base import (  # noqa: E402
+    DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, assert_ui_exclusive, normalize_ssh_arches, read_lab_version,
+)
+from bundled_resources import (  # noqa: E402
+    ZH_SUBDIRS, bundled_server, has_powertools_files, powertools_source_paths, verified_powertools_payload,
+)
 from install import bundled_powertools, bundled_zh, publish, source_version  # noqa: E402
 from installer_dependencies import cache_linux_server, cached_linux_server, prepare_dependencies  # noqa: E402
 from installer_host import native_architecture  # noqa: E402
@@ -34,9 +38,34 @@ def resolve_linux_server(version, requested, cache_dir, arch="x64"):
     return cached_linux_server(version, cache_dir, arch=arch)
 
 
-def resolve_remote_servers(version, requested, cache_dir, *, desktop_arch, wsl_arch, ssh):
+def parse_ssh_arches(raw):
+    if raw is None:
+        return None
+    return normalize_ssh_arches(raw)
+
+
+def resolve_remote_servers(version, requested, cache_dir, *, desktop_arch, wsl_arch, ssh, ssh_arches=None):
     if not ssh and not wsl_arch:
         return {}
+    if ssh_arches is not None:
+        target_arches = set(ssh_arches)
+        if wsl_arch:
+            target_arches.add(wsl_arch)
+        if sys.platform == "linux" and desktop_arch:
+            target_arches.discard(desktop_arch)
+        resolved = {}
+        for arch in ("x64", "arm64"):
+            if arch not in target_arches:
+                continue
+            server = requested.get(arch)
+            resolved[arch] = resolve_linux_server(version, server, cache_dir, arch=arch)
+            if not resolved[arch]:
+                if wsl_arch == arch and arch not in ssh_arches:
+                    raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {arch} 语言服务，无法保留 WSL。")
+                raise RuntimeError(
+                    f"缺少与 Antigravity {version} 匹配的 Linux {arch} 语言服务，无法保留 SSH 架构配置（{', '.join(ssh_arches)}）。"
+                )
+        return resolved
     resolved = {}
     for arch, server in requested.items():
         if sys.platform == "linux" and arch == desktop_arch and server is None:
@@ -80,11 +109,35 @@ def staged_desktop_arch(built):
     return macho_arch(built / "Contents" / "MacOS" / DISPLAY_NAME)
 
 
+def resolve_zh_dir(zh_dir):
+    candidate = Path(zh_dir).expanduser().resolve()
+    if not candidate.is_dir() or not all((candidate / name).is_dir() for name in ZH_SUBDIRS):
+        raise RuntimeError(f"独立中文界面资源目录无效：{candidate}")
+    return candidate
+
+
+def resolve_powertools_dir(powertools_dir):
+    candidate = Path(powertools_dir).expanduser().resolve()
+    if not candidate.is_dir() or not has_powertools_files(candidate):
+        raise RuntimeError(f"独立 Agy Powertools 资源目录无效：{candidate}")
+    verified_powertools_payload(
+        set(powertools_source_paths(candidate)),
+        lambda name: (candidate / name).read_bytes(),
+    )
+    return candidate
+
+
 def update_build(
     source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, wsl=None,
-    linux_server=None, linux_server_arm64=None, json_progress=False, expected_arch=None, preferred_wsl_arch=None,
+    linux_server=None, linux_server_arm64=None, zh_dir=None, powertools_dir=None,
+    ssh_arches=None, json_progress=False, expected_arch=None, preferred_wsl_arch=None,
 ):
     assert_ui_exclusive(zh, powertools)
+    requested_ssh_arches = parse_ssh_arches(ssh_arches)
+    if not ssh and requested_ssh_arches:
+        raise ValueError("不能同时指定 --no-ssh 与非空 --ssh-arches")
+    if ssh and requested_ssh_arches == []:
+        raise ValueError("启用 --ssh 时 --ssh-arches 不能为空")
     source = Path(source).expanduser().resolve()
     cache_dir = Path(cache_dir).expanduser().resolve()
     output_staged = Path(output_staged).expanduser().resolve()
@@ -100,16 +153,18 @@ def update_build(
     version = source_version(source)
     desktop_arch = update_source_arch(source, expected_arch)
 
-    zh_dir = None
+    resolved_zh_dir = None
     if zh:
-        zh_dir = bundled_zh()
-        if zh_dir is None:
+        resolved_zh_dir = resolve_zh_dir(zh_dir) if zh_dir is not None else bundled_zh()
+        if resolved_zh_dir is None:
             raise RuntimeError("当前更新包未内置中文界面资源。")
 
-    powertools_dir = None
+    resolved_powertools_dir = None
     if powertools:
-        powertools_dir = bundled_powertools()
-        if powertools_dir is None:
+        resolved_powertools_dir = (
+            resolve_powertools_dir(powertools_dir) if powertools_dir is not None else bundled_powertools()
+        )
+        if resolved_powertools_dir is None:
             raise RuntimeError("当前更新包未内置 Agy Powertools 资源。")
 
     windows = sys.platform == "win32"
@@ -124,7 +179,7 @@ def update_build(
     wsl_arch = (preferred_wsl_arch or native_architecture("Windows") or desktop_arch) if include_wsl else None
     resolved = resolve_remote_servers(
         version, {"x64": linux_server, "arm64": linux_server_arm64}, cache_dir,
-        desktop_arch=desktop_arch, wsl_arch=wsl_arch, ssh=ssh,
+        desktop_arch=desktop_arch, wsl_arch=wsl_arch, ssh=ssh, ssh_arches=requested_ssh_arches,
     )
 
     emit(json_progress, "prepare_deps", "正在准备构建依赖（复用本机缓存）…")
@@ -147,16 +202,18 @@ def update_build(
             "--electron-checksums", str(checksums),
             "--output", str(built),
         ]
-        if zh_dir is not None:
-            command.extend(["--zh", str(zh_dir)])
-        if powertools_dir is not None:
-            command.extend(["--powertools", str(powertools_dir)])
+        if resolved_zh_dir is not None:
+            command.extend(["--zh", str(resolved_zh_dir)])
+        if resolved_powertools_dir is not None:
+            command.extend(["--powertools", str(resolved_powertools_dir)])
         if resolved.get("x64") is not None:
             command.extend(["--linux-server", str(resolved["x64"])])
         if resolved.get("arm64") is not None:
             command.extend(["--linux-server-arm64", str(resolved["arm64"])])
         if not ssh:
             command.append("--no-ssh")
+        elif windows and requested_ssh_arches is not None:
+            command.extend(["--ssh-arches", ",".join(requested_ssh_arches)])
         if windows and wsl is False and any(resolved.values()):
             command.append("--no-wsl-helpers")
         completed = subprocess.run(
@@ -181,13 +238,20 @@ def update_build(
         emit(json_progress, "stage", "正在校验并暂存新版本…")
         publish(built, output_staged)
 
+    actual_ssh_arches = (
+        []
+        if not ssh
+        else (requested_ssh_arches if requested_ssh_arches is not None
+              else [a for a in ("x64", "arm64") if resolved.get(a) or (sys.platform == "linux" and a == desktop_arch)])
+    )
     result = {
         "staged": str(output_staged),
         "labVersion": read_lab_version(),
         "antigravityVersion": version,
-        "zh": zh_dir is not None,
-        "powertools": powertools_dir is not None,
+        "zh": resolved_zh_dir is not None,
+        "powertools": resolved_powertools_dir is not None,
         "ssh": ssh,
+        "sshArches": actual_ssh_arches,
         "wsl": has_wsl_helpers,
     }
     if desktop_arch is not None:
@@ -207,14 +271,17 @@ def main():
     parser.add_argument("--source", type=Path, required=True, help="Official Antigravity directory")
     parser.add_argument("--cache-dir", type=Path, required=True, help="Persistent updater cache directory")
     parser.add_argument("--output-staged", type=Path, required=True, help="Staging destination for the rebuilt app")
-    parser.add_argument("--zh", dest="zh", action="store_true", help="Enable bundled Chinese UI")
+    parser.add_argument("--zh", dest="zh", action="store_true", help="Enable Chinese UI")
     parser.add_argument("--no-zh", dest="zh", action="store_false", help="Disable Chinese UI")
+    parser.add_argument("--zh-dir", type=Path, help="Optional directory for an external Chinese UI component")
     parser.set_defaults(zh=False)
-    parser.add_argument("--powertools", dest="powertools", action="store_true", help="Enable bundled Agy Powertools UI")
+    parser.add_argument("--powertools", dest="powertools", action="store_true", help="Enable Agy Powertools UI")
     parser.add_argument("--no-powertools", dest="powertools", action="store_false", help="Disable Agy Powertools UI")
+    parser.add_argument("--powertools-dir", type=Path, help="Optional directory for an external Powertools component")
     parser.set_defaults(powertools=False)
     parser.add_argument("--ssh", dest="ssh", action="store_true", help="Enable SSH support")
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="Disable SSH support")
+    parser.add_argument("--ssh-arches", help="Comma-separated SSH Linux server architectures (x64, arm64)")
     parser.add_argument("--wsl", dest="wsl", action="store_true", help="Preserve Windows WSL support")
     parser.add_argument("--no-wsl", dest="wsl", action="store_false", help="Build without Windows WSL helpers")
     parser.set_defaults(ssh=True, wsl=None)
@@ -237,6 +304,9 @@ def main():
             wsl=args.wsl,
             linux_server=args.linux_server,
             linux_server_arm64=args.linux_server_arm64,
+            zh_dir=args.zh_dir,
+            powertools_dir=args.powertools_dir,
+            ssh_arches=args.ssh_arches,
             json_progress=args.json_progress,
             expected_arch=expected_arch,
             preferred_wsl_arch=os.environ.get("AGY_LAB_UPDATE_WSL_ARCH") or None,

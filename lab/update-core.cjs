@@ -7,6 +7,11 @@ const { execFile } = require('node:child_process');
 const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { promisify } = require('node:util');
+const {
+  hasComponentLinuxServer,
+  normalizeComponents,
+  planDesktopComponents,
+} = require('./updater-components.cjs');
 
 const execFileAsync = promisify(execFile);
 
@@ -182,6 +187,7 @@ function normalizeRedirectTag(tagName) {
     cliRecommendedVersion: null,
     oauthConfigUpdatedAt: null,
     assets: Object.create(null),
+    components: null,
   };
 }
 
@@ -257,6 +263,7 @@ function normalizeManifest(raw, origin = 'https://github.com') {
   const releaseUrl = typeof raw.releaseUrl === 'string' && isAllowedReleasePage(raw.releaseUrl)
     ? raw.releaseUrl
     : `https://github.com/${REPO_SLUG}/releases/tag/${encodeURIComponent(tagName)}`;
+  const assets = normalizeAssets(raw.assets, tagName, origin);
   return {
     source: 'manifest',
     labVersion,
@@ -278,7 +285,8 @@ function normalizeManifest(raw, origin = 'https://github.com') {
       : null,
     cliRecommendedVersion: parseVersion(raw.cliRecommendedVersion) ? raw.cliRecommendedVersion.trim() : null,
     oauthConfigUpdatedAt: typeof raw.oauthConfigUpdatedAt === 'string' ? raw.oauthConfigUpdatedAt : null,
-    assets: normalizeAssets(raw.assets, tagName, origin),
+    assets,
+    components: normalizeComponents(raw.components, assets, normalizeSha256),
   };
 }
 
@@ -308,6 +316,7 @@ function normalizeGithubRelease(raw) {
     cliRecommendedVersion: null,
     oauthConfigUpdatedAt: null,
     assets: normalizeAssets(raw.assets, tagName, 'https://github.com'),
+    components: null,
   };
 }
 
@@ -500,6 +509,7 @@ function highestVersion(versions) {
 
 function releaseHasLinuxServer(release, arch, version) {
   if (!release || !version) return false;
+  if (hasComponentLinuxServer(release, arch, version)) return true;
   if (arch === 'x64') return release.sshServerVersion === version;
   if (arch === 'arm64') return release.sshServerArm64Version === version;
   return false;
@@ -513,6 +523,8 @@ function evaluateDesktopUpdate({
   cachedLinuxServerArches = null,
   hasLocalGoogleOAuth = false,
   needsCompanionLinuxServer = false,
+  neededLinuxServerArches = null,
+  sshArches = null,
   wslArch = buildInfo.platform === 'win32' && buildInfo.wsl ? (buildInfo.arch === 'arm64' ? 'arm64' : 'x64') : null,
 }) {
   const currentLab = buildInfo?.labVersion || '0.0.0';
@@ -540,11 +552,35 @@ function evaluateDesktopUpdate({
     officialUpdateAvailable && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) &&
     !release.powertoolsCompatible.includes(latestSupportedAg),
   );
+  const explicitNeeded = ['x64', 'arm64'].filter(arch => neededLinuxServerArches?.includes(arch));
+  const exactArches = Array.isArray(sshArches) || Array.isArray(buildInfo.sshArches);
+  const legacyServerVersions = !release.components && (release.sshServerVersion || release.sshServerArm64Version);
+  function planFor(targetVersion, zhIncompatible, powertoolsIncompatible, useCache) {
+    const plan = planDesktopComponents({
+      buildInfo, release, targetVersion, hasLocalGoogleOAuth, desktopAssets: DESKTOP_ASSETS,
+      useZh: Boolean(buildInfo.zh) && !zhIncompatible,
+      usePowertools: Boolean(buildInfo.powertools) && !buildInfo.zh && !powertoolsIncompatible,
+      neededLinuxServerArches: explicitNeeded,
+      cachedLinuxServerArches: useCache ? cachedLinuxServerArches || [] : [],
+    });
+    if (plan?.fallback) return { asset: plan.fallback, componentPlan: null, missingArches: [] };
+    if (plan) return { asset: plan.missingOAuth ? null : plan.core, componentPlan: plan, missingArches: plan.missingArches };
+    const asset = selectDesktopAsset(buildInfo, release, {
+      hasCachedLinuxServer: useCache && hasCachedLinuxServer, hasLocalGoogleOAuth, needsCompanionLinuxServer,
+    });
+    const missingArches = legacyServerVersions && exactArches && targetVersion
+      ? explicitNeeded.filter(arch => !releaseHasLinuxServer(release, arch, targetVersion) &&
+          !(useCache && (cachedLinuxServerArches?.includes(arch) ?? hasCachedLinuxServer)))
+      : [];
+    return { asset, componentPlan: null, missingArches };
+  }
+  const minOk = !release.minUpdaterVersion || compareVersions(release.minUpdaterVersion, currentLab) <= 0;
+  const upgrade = officialUpdateAvailable && localSource?.path && minOk
+    ? planFor(latestSupportedAg, latestAgZhIncompatible, latestAgPowertoolsIncompatible, false)
+    : null;
+  const canUpgradeOfficial = Boolean(!sourceArchMismatch && upgrade?.asset?.sha256 &&
+    !upgrade.missingArches.length);
   if (labOlder || (!labNewer && !sourceNewer)) {
-    const minOk = !release.minUpdaterVersion || compareVersions(release.minUpdaterVersion, currentLab) <= 0;
-    const upgradeAsset = officialUpdateAvailable && localSource?.path && minOk
-      ? selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer: false, hasLocalGoogleOAuth, needsCompanionLinuxServer })
-      : null;
     return {
       status: 'up-to-date',
       currentLab,
@@ -553,7 +589,7 @@ function evaluateDesktopUpdate({
       targetAg: latestSupportedAg || currentAg,
       localAntigravityVersion: sourceVersion,
       latestSupportedAg,
-      officialUpdateAvailable: Boolean(!sourceArchMismatch && officialUpdateAvailable && upgradeAsset?.sha256),
+      officialUpdateAvailable: canUpgradeOfficial,
       sourceSupported: !Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion),
       canUpdateLabOnly: false,
       latestAgZhIncompatible,
@@ -561,7 +597,7 @@ function evaluateDesktopUpdate({
       release,
     };
   }
-  if (release.minUpdaterVersion && compareVersions(release.minUpdaterVersion, currentLab) > 0) {
+  if (!minOk) {
     return { status: 'manual-required', currentLab, currentAg, release };
   }
   if (!localSource || !localSource.path) {
@@ -579,7 +615,7 @@ function evaluateDesktopUpdate({
     };
   }
   const sourceSupported = !sourceDowngrade && (!Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion));
-  if (!sourceSupported && !officialUpdateAvailable) {
+  if (!sourceSupported && !canUpgradeOfficial) {
     return {
       status: sourceDowngrade ? 'source-downgrade' : 'source-unsupported',
       currentLab,
@@ -590,14 +626,6 @@ function evaluateDesktopUpdate({
       release,
     };
   }
-  const asset = selectDesktopAsset(buildInfo, release, {
-    hasCachedLinuxServer: sourceSupported ? hasCachedLinuxServer : false,
-    hasLocalGoogleOAuth,
-    needsCompanionLinuxServer,
-  });
-  if (!asset || !asset.sha256) {
-    return { status: 'asset-missing', currentLab, currentAg, release };
-  }
   const zhIncompatible = Boolean(
     sourceSupported && buildInfo.zh && Array.isArray(release.zhCompatible) && sourceVersion &&
     !release.zhCompatible.includes(sourceVersion),
@@ -606,36 +634,50 @@ function evaluateDesktopUpdate({
     sourceSupported && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) && sourceVersion &&
     !release.powertoolsCompatible.includes(sourceVersion),
   );
-  const cachedArches = Array.isArray(cachedLinuxServerArches) ? new Set(cachedLinuxServerArches) : null;
-  const serverAvailable = arch => (
-    (cachedArches ? cachedArches.has(arch) : hasCachedLinuxServer) ||
-    releaseHasLinuxServer(release, arch, sourceVersion)
-  );
-  const hasManifestServers = Boolean(release.sshServerVersion || release.sshServerArm64Version);
-  let canBuildServer = true;
-  if (hasManifestServers && sourceVersion) {
-    if (wslArch) canBuildServer = serverAvailable(wslArch);
-    else if (buildInfo.ssh) canBuildServer = serverAvailable('x64') || serverAvailable('arm64');
+  const targetAg = sourceSupported ? (sourceVersion || currentAg) : latestSupportedAg;
+  const { asset, componentPlan, missingArches: missingLinuxServerArches } = sourceSupported
+    ? planFor(targetAg, zhIncompatible, powertoolsIncompatible, true)
+    : upgrade;
+  if (!asset?.sha256) return { status: 'asset-missing', currentLab, currentAg, release };
+  const downloadSize = componentPlan ? componentPlan.totalSize : asset.size ?? null;
+  let sshServerMismatch = missingLinuxServerArches.length > 0;
+  // Legacy manifests without architecture metadata predate exact SSH selections.
+  if (legacyServerVersions && !exactArches && sourceSupported && sourceVersion) {
+    const available = arch => (cachedLinuxServerArches?.includes(arch) ?? hasCachedLinuxServer) ||
+      releaseHasLinuxServer(release, arch, sourceVersion);
+    if (wslArch) {
+      sshServerMismatch = !available(wslArch);
+    } else if (buildInfo.ssh && buildInfo.platform !== 'linux') {
+      sshServerMismatch = !available('x64') && !available('arm64');
+    }
   }
-  const sshServerMismatch = Boolean(
-    sourceSupported && (buildInfo.ssh || (buildInfo.platform === 'win32' && buildInfo.wsl)) &&
-    buildInfo.platform !== 'linux' && hasManifestServers && sourceVersion && !canBuildServer,
-  );
-  const canUpdateLabOnly = Boolean(sourceSupported && !sshServerMismatch);
+  const canUpdateLabOnly = sourceSupported && !sshServerMismatch;
+  const resolvedSshArches = Array.isArray(sshArches)
+    ? ['x64', 'arm64'].filter(arch => sshArches.includes(arch))
+    : (Array.isArray(buildInfo.sshArches)
+      ? ['x64', 'arm64'].filter(arch => buildInfo.sshArches.includes(arch))
+      : null);
   return {
     status: 'update-available',
     reason: labNewer ? (sourceNewer ? 'both' : 'lab') : 'antigravity',
     currentLab,
     currentAg,
     targetLab: release.labVersion,
-    targetAg: sourceSupported ? (sourceVersion || currentAg) : latestSupportedAg,
+    targetAg,
     localAntigravityVersion: sourceVersion,
     latestSupportedAg,
-    officialUpdateAvailable,
+    officialUpdateAvailable: canUpgradeOfficial,
     sourceSupported,
     sourceDowngrade,
     canUpdateLabOnly,
     asset,
+    downloadSize,
+    componentPlan,
+    cachedLinuxServerArches: Array.isArray(cachedLinuxServerArches) ? cachedLinuxServerArches : [],
+    neededLinuxServerArches: explicitNeeded,
+    sshArches: resolvedSshArches,
+    missingLinuxServerArches,
+    hasLocalGoogleOAuth: Boolean(hasLocalGoogleOAuth),
     zhIncompatible,
     powertoolsIncompatible,
     latestAgZhIncompatible,

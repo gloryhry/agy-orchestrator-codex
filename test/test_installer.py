@@ -254,6 +254,29 @@ class BundledResourcesTest(unittest.TestCase):
              patch("builtins.input", return_value=""):
             self.assertFalse(install.ask_chinese())
 
+    def test_package_installer_appends_bundled_resources_with_deflate_compression(self):
+        import zipfile
+        server = self.root / "language_server-linux-x64"
+        server.write_bytes(b"A" * 4096)
+        digest = hashlib.sha256(server.read_bytes()).hexdigest()
+        out = self.root / "out.zip"
+        with patch.object(package_installer.subprocess, "run") as git_archive:
+            def write_base(cmd, **_kwargs):
+                staged = Path(cmd[cmd.index("-o") + 1])
+                with zipfile.ZipFile(staged, "w") as zf:
+                    zf.writestr("Antigravity-Lab-Installer/package.json", '{"version":"1.4.0"}')
+                    zf.writestr("Antigravity-Lab-Installer/scripts/powertools-required.json", "[]")
+
+            git_archive.side_effect = write_base
+            with patch.object(package_installer, "PROJECT_ROOT", self.root), \
+                 patch.dict(bundled_resources.LINUX_X64_SERVER_SHA256, {"2.42.0": digest}, clear=True):
+                from package_installer import package_installer as pack
+                pack(out, ssh_server=server, zh_project=None, ssh=True)
+        with zipfile.ZipFile(out) as z:
+            info = z.getinfo("Antigravity-Lab-Installer/bundled/linux-server/language_server-linux-x64")
+            self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+            self.assertLess(info.compress_size, info.file_size)
+
 
 if __name__ == "__main__":
     unittest.main()

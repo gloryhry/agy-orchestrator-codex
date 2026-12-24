@@ -314,6 +314,7 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
             ssh=ssh_enabled,
             wsl=False,
             google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
+            ssh_arches=[arch_name for arch_name in ("x64", "arm64") if arch_name in servers] if ssh else [],
         )
         shutil.copy2(app_root / "icon.png", staged / "icon.png")
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")

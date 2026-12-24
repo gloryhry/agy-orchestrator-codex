@@ -1,6 +1,7 @@
 'use strict';
 
 const { compareVersions, formatBytes, isAllowedReleasePage } = require('./update-core.cjs');
+const { latestComponentLinuxServerVersion } = require('./updater-components.cjs');
 
 const UpdateState = Object.freeze({
   Idle: 'idle',
@@ -192,7 +193,8 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       return response === 0;
     },
     async promptConfirmUpdate(evaluation) {
-      const sizeText = evaluation.asset?.size ? `下载体积：约 ${formatBytes(evaluation.asset.size)}` : '';
+      const { downloadSize: totalSize = evaluation.asset?.size } = evaluation;
+      const sizeText = totalSize ? `下载体积：约 ${formatBytes(totalSize)}` : '';
       const summary = formatReleaseSummary(evaluation.release.notes);
       const detail = [
         `当前版本：v${evaluation.currentLab}${evaluation.currentAg ? `（Antigravity ${evaluation.currentAg}）` : ''}`,
@@ -227,7 +229,8 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       } else if (evaluation.sourceSupported === false) {
         guidance = `新版 AGY Lab v${evaluation.targetLab} 已不再支持原版 ${localAg}，需先升级原版至 ${latestAg}。`;
       } else if (evaluation.sshServerMismatch) {
-        const sshVer = evaluation.release?.sshServerVersion || latestAg;
+        const sshVer = evaluation.release?.sshServerVersion ||
+          latestComponentLinuxServerVersion(evaluation.release, null, compareVersions) || latestAg;
         guidance = `当前版本启用了 SSH/WSL，发布包内置语言服务为 ${sshVer}，需先升级原版至 ${latestAg}。`;
       }
       const action = canLaunchOfficial ? '打开原版 Antigravity 更新' : '我将手动更新原版';

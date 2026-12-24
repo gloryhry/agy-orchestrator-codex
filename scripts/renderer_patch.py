@@ -13,6 +13,7 @@ from pathlib import Path
 
 from bundle_gemini_layouts import LAYOUTS as GEMINI_LAYOUTS
 from renderer_gemini import patch_gemini_models
+from renderer_model_labels import patch_model_labels
 from renderer_selection import patch_external_selection
 from renderer_roles import IDENT, patch_source as patch_orchestrator, replace_one
 
@@ -31,8 +32,10 @@ def inject_powertools_scope_bridge(source):
     return result.stdout.decode("utf-8")
 
 
-def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False):
+def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False, compact_model_labels=False):
     source = patch_orchestrator(source)
+    if compact_model_labels:
+        source = patch_model_labels(source)
     if local_gemini:
         source = patch_gemini_models(source)
     # Keep the native account preference and local switch; only default an absent value to on.
@@ -179,10 +182,14 @@ def patch_renderer(binary_path, *, version=None, powertools_scope_bridge=False, 
         with mmap.mmap(stream.fileno(), 0) as binary:
             local, central, data_start, size = find_renderer(binary)
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
-            if version in ("2.41.1", "2.41.2", "2.42.0"):
+            supported_desktop = version in ("2.41.1", "2.41.2", "2.42.0")
+            if supported_desktop:
                 source = patch_external_selection(source)
                 source = patch_native_i18n(source)
-            patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
+            patched = patch_source(
+                source, powertools_scope_bridge=powertools_scope_bridge,
+                local_gemini=local_gemini, compact_model_labels=supported_desktop,
+            )
             updated = patched.encode("utf-8")
             compressed = compress_renderer(updated, size)
             metadata = struct.pack("<III", zlib.crc32(updated), len(compressed), len(updated))
