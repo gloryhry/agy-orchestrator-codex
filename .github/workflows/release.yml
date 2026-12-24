@@ -68,9 +68,22 @@ jobs:
         name: Read pinned enhanced addon revisions
         run: python3 scripts/release_inputs.py --resolve-addons --github-output "$GITHUB_OUTPUT"
 
+  # Common Linux/Windows tests are mandatory for all platform builds.
+  # macOS tests are a separate dependency so an unavailable macOS runner
+  # cannot suppress the Linux/Windows build and installation checks.
   tests:
     needs: prepare
     uses: ./.github/workflows/test.yml
+    with:
+      lane: non-macos
+    permissions:
+      contents: read
+
+  tests-macos:
+    needs: prepare
+    uses: ./.github/workflows/test.yml
+    with:
+      lane: macos
     permissions:
       contents: read
 
@@ -281,7 +294,7 @@ jobs:
             --platform windows --publish
 
   build-macos:
-    needs: [prepare, tests]
+    needs: [prepare, tests, tests-macos]
     if: ${{ github.event_name == 'push' || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos' }}
     runs-on: macos-26
     timeout-minutes: 90
