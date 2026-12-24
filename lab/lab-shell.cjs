@@ -15,6 +15,7 @@ const SHARED_SCRIPTS = [
   'lab-panel-chatgpt.js',
   'lab-panel-models.js',
   'lab-panel-env.js',
+  'lab-panel-subagents.js',
   'lab-panel-popover.js',
 ];
 

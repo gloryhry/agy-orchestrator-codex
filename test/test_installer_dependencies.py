@@ -100,7 +100,7 @@ class ElectronPreparationTest(unittest.TestCase):
                 (source / "resources" / "bin").mkdir(parents=True)
             (windows / "Antigravity.exe").touch()
             (windows / "resources" / "bin" / "language_server.exe").write_bytes(minimal_pe(0xAA64))
-            (linux / "antigravity").touch()
+            (linux / "antigravity-app").touch()
             server = linux / "resources" / "bin" / "language_server"
             server.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183) + b"arm64")
             self.assertEqual(installer_dependencies.archive_for_source(windows), "electron-v44.9.1-win32-arm64.zip")

@@ -3,7 +3,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { digest } = require('./prefix-shape.cjs');
 const { orderedJsonValue, orderedJsonObject } = require('./canonical-json.cjs');
-const { upstreamModelParts, plainSystemInstructionText } = require('./provider-wire.cjs');
+const { upstreamModelParts, plainSystemInstructionText, modelThoughtKind, chatReasoningSignatureFrom } = require('./provider-wire.cjs');
 
 function paragraphs(instruction) {
   const parts = instruction?.parts || [];
@@ -138,10 +138,26 @@ function canonicalPart(part, ignorePlainThoughts) {
   return orderedJsonValue(part);
 }
 
+function canonicalChatParts(item, parts) {
+  if (item?.role !== 'model' || !parts?.length) return parts;
+  if (parts.some(part => modelThoughtKind(part) === 'text' && part.text)) return parts;
+  let restored;
+  for (const part of parts) {
+    const reasoning = part.functionCall && chatReasoningSignatureFrom(part.thoughtSignature);
+    if (reasoning) {
+      restored = reasoning;
+      break;
+    }
+  }
+  if (!restored) return parts;
+  return [{ text: restored, thought: true }, ...parts.filter(part => modelThoughtKind(part) !== 'text')];
+}
+
 function canonicalItem(item, ignorePlainThoughts) {
   // Keep the host's content boundaries for instruction updates; use the same model-part
   // filtering as provider-wire so hidden thoughts cannot alter tool batching and leave hashes stale.
-  const parts = item.parts ? upstreamModelParts(item, ignorePlainThoughts) : undefined;
+  let parts = item.parts ? upstreamModelParts(item, ignorePlainThoughts) : undefined;
+  if (parts && !ignorePlainThoughts) parts = canonicalChatParts(item, parts);
   return orderedKeys(item, (key, value) =>
     key === 'parts' ? parts?.map(part => canonicalPart(part, ignorePlainThoughts)) : orderedJsonValue(value));
 }

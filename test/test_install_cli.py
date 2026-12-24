@@ -54,9 +54,9 @@ class CliInstallTest(unittest.TestCase):
 
     def test_records_the_source_version_on_install_and_update(self):
         self.assertEqual(install_cli.SUPPORTED_CLI_VERSIONS, (
-            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31", "1.5.32",
+            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31", "1.5.32", "1.6.3",
         ))
-        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.5.32")
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.6.3")
         for version in install_cli.SUPPORTED_CLI_VERSIONS:
             with self.subTest(version=version):
                 self.write_source(version)
@@ -123,7 +123,7 @@ class CliInstallTest(unittest.TestCase):
         self.assertEqual(entry.read_text(), "owned by somebody else")
         self.assertFalse(self.cli_dir.exists())
         entry.unlink()
-        self.write_source("1.6.0")
+        self.write_source("1.6.2")
         supported = " / ".join(install_cli.SUPPORTED_CLI_VERSIONS)
         with self.assertRaisesRegex(RuntimeError, f"目前支持 agy {re.escape(supported)}，"):
             self.install()
@@ -181,6 +181,22 @@ class CliInstallTest(unittest.TestCase):
 
 
 class PortableGoogleLoginTest(unittest.TestCase):
+    def test_macos_arm64_rejects_unknown_contents_even_if_staging_digest_matches(self):
+        import bundle_cli
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(sys, "platform", "darwin"):
+            binary = Path(temp) / "antigravity"
+            original = bytes.fromhex("cffaedfe0c000001") + b"fixture"
+            binary.write_bytes(original)
+            digest = bundle_cli.sha256_file(binary)
+            for version in ("1.5.32", "1.6.3"):
+                with self.assertRaisesRegex(ValueError, "Apple Silicon CLI"):
+                    bundle_cli.google_login_target(binary, version)
+                with self.assertRaisesRegex(ValueError, "Apple Silicon CLI"):
+                    bundle_cli.patch_cli(binary, version, "darwin", expected_digest=digest)
+                self.assertEqual(binary.read_bytes(), original)
+
     def test_foreign_input_must_match_a_known_official_release(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -210,12 +226,16 @@ class PortableGoogleLoginTest(unittest.TestCase):
                 ("linux_arm64", "antigravity", "agy-lab"),
                 ("linux_arm64_musl", "antigravity", "agy-lab"),
             )
+            if platform != "linux_arm64_musl" or version <= "1.5.32"
         ]
         for version in install_cli.SUPPORTED_CLI_VERSIONS[install_cli.SUPPORTED_CLI_VERSIONS.index("1.5.32"):]:
             root = fixtures / f"agy-cli-{version}"
-            sources.append((version, root / "linux_x64_musl/antigravity", "agy-lab"))
+            if version == "1.5.32":
+                sources.append((version, root / "linux_x64_musl/antigravity", "agy-lab"))
             if sys.platform == "darwin":
                 sources.append((version, root / "mac_x64/antigravity", "agy-lab"))
+                if os.uname().machine == "arm64":
+                    sources.append((version, root / "mac_arm64/antigravity", "agy-lab"))
         available = [(version, source, entry) for version, source, entry in sources if source.is_file()]
         if not available:
             self.skipTest("official CLI fixtures not installed")

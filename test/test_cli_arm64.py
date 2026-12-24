@@ -18,10 +18,12 @@ from test_bundle_wsl import make_elf
 
 class Arm64CliTest(unittest.TestCase):
     def test_registered_archives_cover_each_supported_release(self):
-        variants = ("win32", "linux", "linux-musl")
-        self.assertEqual(set(ARM64_CLI_BUILDS), {
-            (variant, version) for version in install_cli.SUPPORTED_CLI_VERSIONS for variant in variants
-        })
+        expected = {
+            (variant, version)
+            for version in install_cli.SUPPORTED_CLI_VERSIONS
+            for variant in (("win32", "linux") if version == "1.6.3" else ("win32", "linux", "linux-musl"))
+        }
+        self.assertEqual(set(ARM64_CLI_BUILDS), expected)
         for (variant, version), build in ARM64_CLI_BUILDS.items():
             target = "win32" if variant == "win32" else "linux"
             with self.subTest(variant=variant, version=version):

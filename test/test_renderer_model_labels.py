@@ -298,7 +298,7 @@ class PatchModelLabelsSyntheticTest(unittest.TestCase):
 
 class RealRendererModelLabelsSmokeTest(unittest.TestCase):
     def test_real_binaries_patch_parse_and_fit(self):
-        for version in ("2.41.1", "2.41.2", "2.42.0"):
+        for version in ("2.41.1", "2.41.2", "2.42.0", "2.43.0"):
             base = ROOT / "build" / "source" / f"macos-arm64-{version}"
             binaries = list(base.rglob("language_server"))
             if not binaries:
@@ -312,7 +312,7 @@ class RealRendererModelLabelsSmokeTest(unittest.TestCase):
             patched = patch_source(
                 source,
                 compact_model_labels=True,
-                powertools_scope_bridge=(version == "2.42.0"),
+                powertools_scope_bridge=(version in ("2.42.0", "2.43.0")),
             )
             encoded = patched.encode("utf-8")
             with redirect_stdout(io.StringIO()):

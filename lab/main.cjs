@@ -53,6 +53,7 @@ const { probeAutoReview } = require('./auto-review-probe.cjs');
 const { defaultCompactConfig } = require('./compact-config.cjs');
 const { probeCompactModel } = require('./compact-probe.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
+const { readSubagentPolicy, writeSubagentPolicy } = require('./subagent-models.cjs');
 const { resetIdleProxySockets } = require('./proxy-transport.cjs');
 closeProxyOnQuit(app);
 const showErrorExport = require('./error-export.cjs').installErrorExport();
@@ -315,6 +316,19 @@ register('compact-test', async overrideConfig => {
 });
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: history.activeMode() }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
+function subagentModelsSnapshot(userData) {
+  return {
+    policy: readSubagentPolicy(userData),
+    availableModels: require('./cloud-desktop.cjs').availableSubagentModels(),
+  };
+}
+register('subagent-models', () => subagentModelsSnapshot(app.getPath('userData')));
+register('set-subagent-models', input => {
+  const userData = app.getPath('userData');
+  const policy = writeSubagentPolicy(userData, input);
+  broadcastUiEvent('agy-lab:subagent-models-changed', policy);
+  return { policy, availableModels: require('./cloud-desktop.cjs').availableSubagentModels() };
+});
 async function saveProxy(input, { onlyRestartIfChanged = false } = {}) {
   const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery, onlyRestartIfChanged });
   if (!proxyRecovery) return state;

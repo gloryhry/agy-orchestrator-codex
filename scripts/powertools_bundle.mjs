@@ -19,7 +19,7 @@ import { adaptRiskyBackend, adaptRiskyFrontend } from './powertools_risky_adapt.
 const REQUIRED_SOURCE_FILES = JSON.parse(readFileSync(new URL('./powertools-required.json', import.meta.url), 'utf8'));
 
 // Core structural signatures checked by lib/native-bindings.js at runtime.
-// Failing at build time catches Antigravity renderer breaks early, matching zh_bundle.mjs.
+// Failing at build time catches Antigravity renderer breaks early.
 const RENDERER_MARKERS = [
   'defaultOpen:',
   'matchTriggerWidth:',

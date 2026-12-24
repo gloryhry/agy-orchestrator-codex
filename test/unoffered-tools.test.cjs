@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { screenReply } = require('../lab/unoffered-tools.cjs');
 const { signatureFor, signatureFrom } = require('../lab/responses-output.cjs');
+const { chatReasoningSignatureFor, chatReasoningSignatureFrom } = require('../lab/provider-wire.cjs');
 
 const call = name => ({ functionCall: { id: `call_${name}`, name, args: {} } });
 const signedCall = (name, prefix) => ({
@@ -37,6 +38,17 @@ test('carries reasoning prefix from a dropped leading parallel call onto the nex
 
   const alreadyFirst = reply.screen(chunk([signedCall('read_file', [reasoning]), signedCall('write_file', [])]));
   assert.deepEqual(signatureFrom(alreadyFirst.candidates[0].content.parts[0].thoughtSignature).prefix, [reasoning]);
+});
+
+test('carries Chat Completions reasoning signature from a dropped parallel call onto the next kept call', () => {
+  const reply = screenReply(new Set(['read_file']));
+  const leading = { ...call('write_file'), thoughtSignature: chatReasoningSignatureFor('先检查写入限制') };
+  const trailing = { ...call('read_file'), thoughtSignature: chatReasoningSignatureFor('再读取文件') };
+  const screened = reply.screen(chunk([leading, trailing]));
+  const [kept] = screened.candidates[0].content.parts;
+  assert.equal(kept.functionCall.name, 'read_file');
+  assert.equal(chatReasoningSignatureFrom(kept.thoughtSignature), '先检查写入限制再读取文件');
+  assert.equal(reply.dropped, 1);
 });
 
 test('holds a reply of only unoffered calls and continues it after an error result', () => {

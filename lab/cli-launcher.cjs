@@ -36,6 +36,7 @@ const CLOUD_CODE_UPSTREAM = 'https://daily-cloudcode-pa.googleapis.com';
 // Variables that select another sign-in, endpoint, or shared server in the official CLI.
 const AUTH_OVERRIDES = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH',
   'AGY_LLM_GATEWAY_URL', 'AGY_CLI_CDE_AUTH_ACTION', 'CLOUD_CODE_URL', 'USE_AICODE', 'AICODE_ENDPOINT_URL',
+  'AICODE_WEBCHANNEL_URL', 'AGY_CLI_EMBEDDED',
   'AGY_USE_BAIC_FETCH_CONFIG', 'AGY_USE_BAIC_FETCH_DEFAULT_CONFIG', 'AGY_CDE_ENTERPRISE_AUTH',
   'AGY_CDE_SEAMLESS_AUTH', 'AGY_ACP_ENABLE_GATEWAY_AUTH', 'AGY_ENABLE_SHARED_SERVER', 'AGY_ENABLE_HUB', 'AGY_UNIFIED_LOGIN'];
 const MODE_FILE = 'mode.json';
@@ -43,7 +44,9 @@ const MODE_HINT = 'agy-lab mode google   使用 Google 登录，Google 模型与
   'agy-lab mode local    只使用 Lab 模型，不需要 Google 登录（默认）';
 const MODEL_HINT = '运行 agy-lab models 查看可用模型，再用 agy-lab --model <ID> 选择。';
 const ROLE_LIMIT = '本地模式不支持原生 Orchestrator。运行 agy-lab mode google 改用 Google 登录模式。';
-const VALUE_FLAGS = new Set(['add-dir', 'agent', 'conversation', 'r', 'resume', 'effort', 'i', 'input-format',
+const SERVER_LIMIT = 'agy-lab 的模型代理仅在当前进程中有效，不支持共享 CLI 服务。请直接运行 agy-lab。';
+const FALSE_FLAGS = new Set(['0', 'f', 'F', 'false', 'False', 'FALSE']);
+const VALUE_FLAGS = new Set(['add-dir', 'agent', 'conversation', 'r', 'resume', 'effort', 'hub-port', 'i', 'input-format',
   'json-schema', 'log-file', 'mode', 'model', 'output-format', 'p', 'print', 'print-timeout',
   'project', 'prompt', 'prompt-interactive']);
 
@@ -70,9 +73,10 @@ function sessionOptions(args) {
     if (['settings', 'gemini_dir', 'app_data_dir', 'remote-agent'].includes(name)) {
       throw new Error('agy-lab 管理本机专用配置，不能指定 ' + arg.split('=')[0] + '。');
     }
+    if (name === 'server' && !command && !FALSE_FLAGS.has(inline)) throw new Error(SERVER_LIMIT);
     if (name === 'remote-control') {
       // Leave flag parsing to agy; explicit false values do not request a remote session.
-      remoteControl = !['0', 'f', 'F', 'false', 'False', 'FALSE'].includes(inline);
+      remoteControl = !FALSE_FLAGS.has(inline);
       continue;
     }
     if (!VALUE_FLAGS.has(name)) continue;
@@ -182,7 +186,7 @@ function setMode(data, args, googleLogin) {
   }
   if (args.length !== 1 || !['google', 'local'].includes(args[0])) throw new Error(MODE_HINT);
   if (args[0] === 'google' && !googleLogin) {
-    throw new Error('此构建不支持 Google 登录。请按安装包内 INSTALL-CLI.txt 列出的官方 agy 版本重新构建。Intel Mac 和 Linux x64 musl 请使用官方 agy 1.5.32。');
+    throw new Error('此构建不支持 Google 登录。请按安装包内 INSTALL-CLI.txt 列出的官方 agy 版本重新构建。Intel Mac 请使用官方 agy 1.5.32 或 1.6.3，Linux x64 musl 请使用 1.5.32。');
   }
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(data, MODE_FILE), JSON.stringify({ mode: args[0] }) + '\n', { mode: 0o600 });
@@ -275,6 +279,7 @@ async function main(args, directory = __dirname) {
     return problems.length ? 1 : 0;
   }
   const options = sessionOptions(args);
+  if (options.command === 'server') throw new Error(SERVER_LIMIT);
   if (options.command === 'remote-control') {
     throw new Error('Lab 仅支持当前会话远控。请用 agy-lab --remote-control 启动交互会话。');
   }
@@ -305,6 +310,8 @@ async function main(args, directory = __dirname) {
   for (const name of Object.keys(env)) {
     if (capabilities.has(process.platform === 'win32' ? name.toUpperCase() : name)) delete env[name];
   }
+  // The per-launch proxy and credentials cannot be reused by a background server.
+  env.AGY_CLI_EMBEDDED = '1';
   const noProxy = [env.NO_PROXY, env.no_proxy, '127.0.0.1', 'localhost'].filter(Boolean).join(',');
   env.NO_PROXY = env.no_proxy = noProxy;
   if (googleMode && !(args.length === 1 && args[0] === 'models')) {

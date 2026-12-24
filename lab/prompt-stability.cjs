@@ -13,9 +13,24 @@ const TOOL_SEEN_WRITE_INTERVAL = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+// The host may enumerate the same subagent models in a different order. Preserve the
+// warm order only when every other field (including defaults and descriptions) agrees.
+function sameParameters(left, right, subagent) {
+  if (isDeepStrictEqual(left, right)) return true;
+  if (!subagent) return false;
+  const before = left?.properties?.Model?.enum;
+  const after = right?.properties?.Model?.enum;
+  if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return false;
+  if (!before.every(value => typeof value === 'string') || !after.every(value => typeof value === 'string')) return false;
+  if (!isDeepStrictEqual([...before].sort(), [...after].sort())) return false;
+  const properties = { ...right.properties, Model: { ...right.properties.Model, enum: before } };
+  return isDeepStrictEqual(left, { ...right, properties });
+}
+
 function sameToolSchema(left, right) {
-  return isDeepStrictEqual(left.parameters, right.parameters)
-    && isDeepStrictEqual(left.parametersJsonSchema, right.parametersJsonSchema);
+  const subagent = left.name === 'invoke_subagent';
+  return sameParameters(left.parameters, right.parameters, subagent)
+    && sameParameters(left.parametersJsonSchema, right.parametersJsonSchema, subagent);
 }
 
 function updateTools(catalog, declarations, now, persistSeen = false) {
@@ -51,14 +66,26 @@ function sessionKey(key) {
   return JSON.stringify(parts);
 }
 
-function allowsCheckpointTools(warmTools, callableTools) {
-  if (!warmTools?.length) return false;
-  if (!callableTools.length) return true;
+function hasPlanTools(tools) {
+  return tools.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
+}
+
+function checkpointTools(warmTools, callableTools, canExtend) {
+  if (!warmTools?.length) return;
+  if (!callableTools.length) return warmTools;
   const byName = new Map(warmTools.map(tool => [tool.name, tool]));
-  return callableTools.every(tool => {
+  const additions = [];
+  for (const tool of callableTools) {
     const warm = byName.get(tool.name);
-    return warm && sameToolSchema(warm, tool);
-  });
+    if (warm && !sameToolSchema(warm, tool)) return;
+    if (!warm) additions.push(tool);
+  }
+  if (!additions.length) return warmTools;
+  if (!canExtend) return;
+  // A mode switch can replace enter_plan_mode with exit_plan_mode. Preserve the
+  // opening + tool order, but never seed the active lane with checkpoint-only tools.
+  if (additions.length === callableTools.length && !(hasPlanTools(warmTools) && hasPlanTools(callableTools))) return;
+  return [...warmTools, ...additions];
 }
 
 function withoutToolNameFilter(toolConfig, mode) {
@@ -117,7 +144,7 @@ class PromptStability {
         if (index < 0) session.sessionTools.push(structuredClone(declaration));
         else {
           const previous = session.sessionTools[index];
-          if (freezeDescription && sameToolSchema(previous, declaration)) continue;
+          if ((freezeDescription || (declaration.name === 'invoke_subagent' && previous.description === declaration.description)) && sameToolSchema(previous, declaration)) continue;
           if (!isDeepStrictEqual(previous, declaration)) session.sessionTools[index] = structuredClone(declaration);
         }
       }
@@ -173,20 +200,24 @@ class PromptStability {
       : plain;
     if (!sessionId) return fallback();
 
-    const planTools = offered.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
+    const planTools = hasPlanTools(offered);
     // Isolate plan workflows, regular tool conversations, and tool-less auxiliary calls
     // even when they share a host session ID.
     const isCheckpoint = requestType === 'checkpoint';
     const lane = planTools ? 'plan' : offered.length ? 'tools' : 'plain';
-    let session, hashes;
+    let session, hashes, tools;
     if (isCheckpoint) {
       if (!offered.length && mode && mode !== 'AUTO' && mode !== 'NONE') return plain;
       const prepared = this.checkpointHistoryFor(connectionId, sessionId, lane, request.contents, {
         subscription: sessionOnly, normalizeToolJson, ignorePlainThoughts, isolateTools, callableTools,
       });
       if (!prepared) return fallback();
-      ({ session, hashes } = prepared);
+      ({ session, hashes, tools } = prepared);
       if (!offered.length) toolConfig = withoutToolNameFilter(toolConfig, 'NONE');
+      // A gateway without allowed_tools must not be forced to choose a stale tool.
+      if (describeUnavailable && mode !== 'NONE' && (mode === 'ANY' || requested.size)) {
+        tools = tools.filter(tool => allowed.has(tool.name));
+      }
     } else {
       session = this.sessionFor(connectionId, sessionId, lane);
       // Persisted catalog-backed lanes can contain definitions from a different project.
@@ -198,12 +229,11 @@ class PromptStability {
       }
     }
 
-    let tools, unavailable;
+    let unavailable;
     const stable = prepareInstructions(session, request, {
       planTools, subscription: sessionOnly, normalizeToolJson, ignorePlainThoughts, isCheckpoint, hashes,
       unavailableFor: freezeDescription => {
-        tools = isCheckpoint ? session.sessionTools
-          : this.sessionToolsFor(connectionId, session, offered, Date.now(), isolateTools, freezeDescription);
+        if (!isCheckpoint) tools = this.sessionToolsFor(connectionId, session, offered, Date.now(), isolateTools, freezeDescription);
         unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
         // A cached tool table must not advertise a different client's search.
         // Keep the unavailable list above so stale calls are still screened.
@@ -238,16 +268,17 @@ class PromptStability {
     for (const [key, session] of this.sessions) {
       const lane = lanes.get(key);
       if (!lane || !session.history?.initial || !Array.isArray(session.lastHashes) ||
-          Date.now() - (session.updatedAt || 0) > SESSION_TTL_MS || Boolean(session.toolsIsolated) !== isolateTools ||
-          !allowsCheckpointTools(session.sessionTools, callableTools)) continue;
+          Date.now() - (session.updatedAt || 0) > SESSION_TTL_MS || Boolean(session.toolsIsolated) !== isolateTools) continue;
       hashes ??= contentHashes(contents, subscription, normalizeToolJson, ignorePlainThoughts);
       const prefix = commonPrefixLength(session.lastHashes, hashes);
       if (prefix < bestPrefix || (prefix === bestPrefix && bestLane === preferredLane && lane !== preferredLane)) continue;
-      best = session;
+      const tools = checkpointTools(session.sessionTools, callableTools, lane === preferredLane && prefix > 0);
+      if (!tools) continue;
+      best = { session, hashes, tools };
       bestLane = lane;
       bestPrefix = prefix;
     }
-    if (best) return { session: best, hashes };
+    return best;
   }
 
   sessionFor(connectionId, sessionId, lane) {

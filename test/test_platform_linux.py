@@ -49,13 +49,14 @@ class BuildDispatchTest(unittest.TestCase):
                     main.assert_called_once_with()
 
     def test_macos_dispatches_linux_source_to_linux_builder(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary)
-            (source / "antigravity").touch()
-            with patch("sys.platform", "darwin"), patch("sys.argv", ["build_app.py", "--source", str(source)]), \
-                 patch("platform_linux.main") as main:
-                build_app.main()
-            main.assert_called_once_with()
+        for name in ("antigravity", "antigravity-app"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                source = Path(temporary)
+                (source / name).touch()
+                with patch("sys.platform", "darwin"), patch("sys.argv", ["build_app.py", "--source", str(source)]), \
+                     patch("platform_linux.main") as main:
+                    build_app.main()
+                main.assert_called_once_with()
 
 
 class InstallerPackageTest(unittest.TestCase):
@@ -98,21 +99,15 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertEqual(config, {"installed": client})
             self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
 
-    def test_embeds_ssh_server_and_chinese_resources(self):
+    def test_embeds_ssh_server(self):
         prefix = "Antigravity-Lab-Installer/"
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             server = root / "language_server-linux-x64"
             server.write_bytes(b"fake linux server")
-            zh = root / "antigravity-zh"
-            for name in ("src", "runtime", "locales"):
-                (zh / name).mkdir(parents=True)
-            (zh / "src" / "runtime-script.mjs").write_text("// runtime")
-            (zh / "runtime" / "translator.js").write_text("// translator")
-            (zh / "locales" / "desktop-0.json").write_text("[]")
             output = root / "installer.zip"
             with patch("package_installer.ssh_server_version", return_value="2.36.0"):
-                package_installer(output, ssh_server=server, zh_project=zh, zh_compatible=["2.36.0"])
+                package_installer(output, ssh_server=server)
             with zipfile.ZipFile(output) as archive:
                 names = set(archive.namelist())
                 manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
@@ -121,10 +116,7 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertIn(prefix + "lab/wsl-http-peer.py", names)
             self.assertIn(prefix + "lab/wsl-history.py", names)
             self.assertIn(prefix + "lab/wsl-mcp.py", names)
-            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
-            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/runtime/translator.js", names)
-            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/locales/desktop-0.json", names)
-            self.assertEqual(manifest, {"ssh_server_version": "2.36.0", "zh_compatible": ["2.36.0"]})
+            self.assertEqual(manifest, {"ssh_server_version": "2.36.0"})
 
 
     def test_packages_arm64_server_with_its_own_version(self):
@@ -144,18 +136,12 @@ class InstallerPackageTest(unittest.TestCase):
                 self.assertEqual(manifest["ssh_server_arm64_version"], "2.39.0")
                 self.assertEqual(archive.read(prefix + "bundled/linux-server/language_server-linux-arm64"), b"arm64 server")
 
-    def test_slim_package_omits_ssh_but_keeps_chinese(self):
+    def test_slim_package_omits_ssh(self):
         prefix = "Antigravity-Lab-Installer/"
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            zh = root / "antigravity-zh"
-            for name in ("src", "runtime", "locales"):
-                (zh / name).mkdir(parents=True)
-            (zh / "src" / "runtime-script.mjs").write_text("// runtime")
-            (zh / "runtime" / "translator.js").write_text("// translator")
-            (zh / "locales" / "desktop-0.json").write_text("[]")
             output = root / "installer.zip"
-            package_installer(output, ssh=False, zh_project=zh)
+            package_installer(output, ssh=False)
             with zipfile.ZipFile(output) as archive:
                 names = set(archive.namelist())
                 manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
@@ -165,7 +151,6 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertNotIn(prefix + "lab/wsl-http-peer.py", names)
             self.assertNotIn(prefix + "lab/wsl-history.py", names)
             self.assertNotIn(prefix + "lab/wsl-mcp.py", names)
-            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
             self.assertEqual(manifest, {"ssh_disabled": True})
 
 
@@ -549,6 +534,13 @@ class LinuxSourceTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, r'app\.asar\.unpacked SHA-256 tree mismatch'):
                         identify_verified_source(self.source)
 
+    def test_renamed_linux_executable_still_requires_verified_resources(self):
+        (self.source / "antigravity").rename(self.source / "antigravity-app")
+        self.assertEqual(identify_verified_source(self.source), "2.36.0")
+        self.archive.write_bytes(b"tampered")
+        with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
+            identify_verified_source(self.source)
+
     def test_accepts_verified_arm64_inputs(self):
         arm_header = b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183)
         self.server.write_bytes(arm_header + b"arm64 server")
@@ -585,12 +577,12 @@ class LinuxVersionAndArchiveTest(unittest.TestCase):
         for version, digest in LINUX_X64_SERVER_SHA256.items():
             if version in VERSIONS:
                 self.assertEqual(VERSIONS[version]["files"]["bin/language_server"], digest)
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0", "2.43.0"})
 
     def test_registered_app_versions_are_supported_by_the_shared_elf_patch(self):
-        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(VERSIONS) | {"2.38.0", "2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0", "2.43.0"})
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
-        self.assertEqual({"2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0"}, set(LINUX_ARM64_APP_SHA256))
+        self.assertEqual({"2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0", "2.43.0"}, set(LINUX_ARM64_APP_SHA256))
         self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256) | {"2.35.1", "2.35.2"})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")

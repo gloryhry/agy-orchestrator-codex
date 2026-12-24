@@ -236,7 +236,7 @@ def patch_trigger_button(source):
         rf'(?<![\w$])orchestratorPlanners:(?P<plan>{IDENT}),'
         rf'orchestratorExecutors:(?P<exec>{IDENT}),orchestratorPlannerIndex:(?P<planIdx>{IDENT}),'
         rf'orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),orchestratorPick:(?P<pick>{IDENT}),'
-        rf'contextWindow:(?P<mid>{IDENT}(?:,[^{{}};]{{0,250}})?\}}={IDENT}\(\),[^;]{{0,450}}?;\s*(?:[^;]{{0,120}};)?)'
+        rf'contextWindow:(?P<mid>{IDENT}(?:,[^{{}};]{{0,250}})?\}}={IDENT}\(\),[^;]{{0,450}}?;\s*(?:[^;]{{0,120}};){{0,2}})'
         rf'(?P<setting>{IDENT})=(?P<hook>{IDENT}\((?P=plan),[^;]+?\));'
         rf'var (?P<isDef>{IDENT})=(?P=setting)\.isServerDefault,(?P<curPlan>{IDENT})=(?P=setting)\.planner,'
         rf'(?P<between>.{{0,2600}}?)'
@@ -362,7 +362,7 @@ def patch_orchestrator_row(source):
         rf'(?<![\w$])orchestratorPlanners:(?P<plan>{IDENT}),'
         rf'orchestratorExecutors:(?P<exec>{IDENT}),orchestratorPlannerIndex:(?P<planIdx>{IDENT}),'
         rf'orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),orchestratorPick:(?P<pick>{IDENT}),'
-        rf'(?P<mid>(?:hasModelIcons:{IDENT},)?contextWindow:{IDENT}\}}={IDENT}\(\),[^;]{{0,450}}?)'
+        rf'(?P<mid>(?:hasModelIcons:{IDENT},)?contextWindow:{IDENT}(?:,enableVeLogging:{IDENT})?\}}={IDENT}\(\),[^;]{{0,450}}?)'
         rf'\{{defaultPlanner:(?P<setPlan>{IDENT}),isSettingsCustom:(?P<custom>{IDENT}),'
         rf'isServerDefault:(?P<isDef>{IDENT}),planner:(?P<curPlan>{IDENT}),setOverride:(?P<setOv>{IDENT})\}}'
         rf'(?P<hook>={IDENT}\((?P=plan),(?P<isOrch>{IDENT}),(?P=pick),(?P=exec),{IDENT}\)),'
@@ -389,7 +389,7 @@ def patch_orchestrator_row(source):
             rf'onPick:(?P<opt>{IDENT})=>\{{(?P=opt)=(?P=opt)\.value;(?P=setOv)\('
             rf'\({IDENT}\?{IDENT}&&(?P=opt)===(?P=defPlanOpt)\?\.value:(?P=opt)===(?P=defPlanOpt)\?\.value\)'
             rf'\?{UNSPECIFIED}:(?P=opt)\);(?P=selectModel)\((?P=kept)\)\}},'
-            rf'(?P<slcTail>submenuCollisionBoundary:"viewport"(?:,hideThinkingEffort:(?P=hide),veKey:"v211")?)(?=\}}\))'
+            rf'(?P<slcTail>submenuCollisionBoundary:"viewport"(?:,hideThinkingEffort:(?P=hide),veKey:(?:{IDENT}\?"v211":void 0|"v211"))?)(?=\}}\))'
         )
         return replace_one(
             source, row_pattern,
@@ -400,7 +400,7 @@ def patch_orchestrator_row(source):
         rf'(?<![\w$])orchestratorPlanners:(?P<plan>{IDENT}),'
         rf'orchestratorExecutors:(?P<exec>{IDENT}),orchestratorPlannerIndex:(?P<planIdx>{IDENT}),'
         rf'orchestratorDefaultPlanner:(?P<defPlan>{IDENT}),orchestratorPick:(?P<pick>{IDENT}),'
-        rf'(?P<mid>(?:hasModelIcons:{IDENT},)?contextWindow:{IDENT}\}}={IDENT}\(\),[^;]{{0,450}}?)'
+        rf'(?P<mid>(?:hasModelIcons:{IDENT},)?contextWindow:{IDENT}(?:,enableVeLogging:{IDENT})?\}}={IDENT}\(\),[^;]{{0,450}}?)'
         rf'(?P<setting>{IDENT})=(?P<hook>{IDENT}\((?P=plan),(?P<isOrch>{IDENT}),(?P=pick),(?P=exec),{IDENT}\)),'
         rf'(?P<setPlan>{IDENT})=(?P=setting)\.defaultPlanner,(?P<custom>{IDENT})=(?P=setting)\.isSettingsCustom,'
         rf'(?P<isDef>{IDENT})=(?P=setting)\.isServerDefault,(?P<curPlan>{IDENT})=(?P=setting)\.planner,'
@@ -426,7 +426,7 @@ def patch_orchestrator_row(source):
         rf'onPick:(?P<opt>{IDENT})=>\{{(?P=opt)=(?P=opt)\.value;(?P=setOv)\('
         rf'\({IDENT}\?{IDENT}&&(?P=opt)===(?P=defPlanOpt)\?\.value:(?P=opt)===(?P=defPlanOpt)\?\.value\)'
         rf'\?{UNSPECIFIED}:(?P=opt)\);(?P=selectModel)\((?P=kept)\)\}},'
-        rf'(?P<slcTail>submenuCollisionBoundary:"viewport"(?:,hideThinkingEffort:(?P=hide),veKey:"v211")?)(?=\}}\))'
+        rf'(?P<slcTail>submenuCollisionBoundary:"viewport"(?:,hideThinkingEffort:(?P=hide),veKey:(?:{IDENT}\?"v211":void 0|"v211"))?)(?=\}}\))'
     )
 
     def replace_modern_row(m):
@@ -512,10 +512,10 @@ def patch_request_config(source):
     # 2.39+ builds the cached and live config separately; both must preserve the blocked state.
     modern_cfg = (
         rf'(?P<memo>\(0,{IDENT}\.useMemo\)\(\(\)=>\{{\s*)'
-        rf'(?P<mbody>if\({IDENT}\)return {IDENT}\([^)]+?,(?P<roles>{IDENT})\)\}},\['
+        rf'(?P<mbody>\s*if\({IDENT}\)return {IDENT}\([^)]+?,(?P<roles>{IDENT})(?:,{IDENT})?\)\}},\['
         rf'[^\]]+?\]\),(?P<cbVar>{IDENT})=\(0,{IDENT}\.useCallback\)\(\(\)=>\{{\s*)'
-        rf'(?P<cbody>if\({IDENT}&&{IDENT}\)\{{[^}}]+?{IDENT}\([^)]+?,(?P=roles)\)\}}\}},'
-        rf'\[[^\]]+?\]\),{IDENT}={IDENT}\?(?P=roles):void 0;return\(0,{IDENT}\.useMemo\)\(\(\)=>\(\{{config:{IDENT},orchestratorRequest:{IDENT},getLiveConfig:(?P=cbVar)\}}\))'
+        rf'(?P<cbody>\s*if\({IDENT}&&{IDENT}\)\{{[^}}]+?{IDENT}\([^)]+?,(?P=roles)(?:,{IDENT})?\)\}}\}},'
+        rf'\[[^\]]+?\]\),{IDENT}={IDENT}\?(?P=roles):void 0;return\(0,{IDENT}\.useMemo\)\(\(\)=>\(\{{config:{IDENT},\s*orchestratorRequest:{IDENT},getLiveConfig:(?P=cbVar)\}}\))'
     )
     return replace_one(
         source, modern_cfg,
@@ -545,7 +545,7 @@ def patch_sends(source):
     modern_reason = (config_prefix + rf'.{{0,2000}}?,\s*{IDENT}='
                      rf'(?={IDENT}\?(?:{IDENT}|"[^"]+"):\s*[^\n;]{{0,220}}"The models of this machine are still loading\.")')
     # 2.41+ localizes the loading reason before combining it with workspace/branch restrictions.
-    localized_reason = (config_prefix + rf'.{{0,1700}}?,(?P<loading>{IDENT})=chrome\.i18n\.getMessage\("\d+"\),'
+    localized_reason = (config_prefix + rf'.{{0,2400}}?,\s*(?P<loading>{IDENT})=chrome\.i18n\.getMessage\("\d+"\),'
                         rf'[^;]{{0,640}}?,\s*{IDENT}=(?=(?:{IDENT}\?{IDENT}:)+{IDENT}\?\?{IDENT}'
                         rf'\?\?\({IDENT}\?(?P=loading):void 0\),\{{dismissed:)')
     pattern = legacy_reason if re.search(legacy_reason, source) else modern_reason

@@ -7,6 +7,7 @@ const { createHash } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
+const { createWireCacheObserver } = require('./wire-cache-observer.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply, isPlanningTurn, restrictPlanningTools } = require('./unoffered-tools.cjs');
@@ -115,6 +116,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
               result.attemptsTruncated = true;
             }
           }
+          options.wire?.post();
           // A failed attempt may have held an unoffered tool call without forwarding it.
           if (reply.rejected.length || reply.dropped) reply = createReply();
         },
@@ -138,6 +140,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
           if (status === 'invalid_or_inconsistent') sawInvalidUsage = true;
         },
         onChunk: async chunk => {
+          options.wire.chunk(chunk);
           const screened = reply.screen(chunk);
           if (!screened) return;
           await stream.forward(screened);
@@ -218,6 +221,7 @@ function createNativeRoute({
   onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
   autoReview, compact, compactTracker,
 }) {
+  const observeWire = createWireCacheObserver();
   const hostStreamRetries = new Map();
   const deepSeekHistory = createDeepSeekToolHistory();
 
@@ -397,13 +401,17 @@ function createNativeRoute({
     const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools, planning });
     let liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
+    const wire = observeWire(result, sessionId ? digest(stabilityId, sessionId, connection.model) : undefined, "wirePrefix");
     let responseHeaders;
     let limitHit = false;
     try {
       await generateWithOfferedTools(generate, {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
-        signal: controller.signal, cache, onPhase: liveActivity?.update,
-        onResponseHeaders: headers => { responseHeaders = headers; },
+        signal: controller.signal, cache, wire, onPhase: liveActivity?.update,
+        onResponseHeaders: headers => {
+          responseHeaders = headers;
+          wire.headers(headers);
+        },
       }, createReply, stream, result, deepSeekHistory(connection, request, variant.effort,
         [stabilityId, cacheScope, sessionId || original.sessionId || extractConversationId(envelope), variant.effort]));
       if (stream.draining) await stream.draining;

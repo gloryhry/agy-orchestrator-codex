@@ -11,11 +11,11 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2411_ASAR_SHA256,
-    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256,
+    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256, ANTIGRAVITY_2430_ASAR_SHA256,
     ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, LINUX_SOURCE_LAUNCHERS, PROJECT_ROOT, assert_ui_exclusive, bundle_chinese,
     bundle_context_speed, bundle_powertools, extract_zip_safely, find_asar, has_linux_source_launcher, install_lab, patch_preload_powertools,
-    run, sha256_file, verified_electron_archive, write_build_info,
+    run, sha256_file, tree_sha256, verified_electron_archive, write_build_info,
 )
 from bundle_binary import elf_arch
 from bundle_linux import ELF64Image, VERSIONS
@@ -31,6 +31,7 @@ DEFAULT_SOURCE = PROJECT_ROOT / "build" / "source" / "Antigravity-x64"
 EXPECTED_ELECTRON_VERSION = "44.9.1"
 DEFAULT_ARCHIVE = PROJECT_ROOT / "build" / "source" / f"electron-v{EXPECTED_ELECTRON_VERSION}-linux-x64.zip"
 DEFAULT_OUTPUT = PROJECT_ROOT / "dist" / DISPLAY_NAME
+LINUX_EXECUTABLE_NAMES = ("antigravity-app", "antigravity")
 LINUX_APP_SHA256 = {
     **{version: entry["files"]["app.asar"] for version, entry in VERSIONS.items()},
     "2.38.0": ANTIGRAVITY_2380_ASAR_SHA256,
@@ -39,6 +40,7 @@ LINUX_APP_SHA256 = {
     "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
     "2.41.2": ANTIGRAVITY_2412_ASAR_SHA256,
     "2.42.0": ANTIGRAVITY_2420_ASAR_SHA256,
+    "2.43.0": ANTIGRAVITY_2430_ASAR_SHA256,
 }
 LINUX_ARM64_APP_SHA256 = {
     "2.39.0": ANTIGRAVITY_2390_ASAR_SHA256,
@@ -46,6 +48,7 @@ LINUX_ARM64_APP_SHA256 = {
     "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
     "2.41.2": ANTIGRAVITY_2412_ASAR_SHA256,
     "2.42.0": ANTIGRAVITY_2420_ASAR_SHA256,
+    "2.43.0": ANTIGRAVITY_2430_ASAR_SHA256,
 }
 LINUX_UNPACKED_TREE_SHA256 = {
     **{version: entry["unpacked_sha256"] for version, entry in VERSIONS.items()},
@@ -55,7 +58,12 @@ LINUX_UNPACKED_TREE_SHA256 = {
     "2.41.1": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.41.2": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.42.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.43.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
+
+
+def has_linux_executable(source):
+    return any((source / name).is_file() and not (source / name).is_symlink() for name in LINUX_EXECUTABLE_NAMES)
 
 
 def detect_source_arch(source):
@@ -91,7 +99,7 @@ def tree_sha256(root, *, normalized=False):
 
 def identify_source_version(source):
     source = Path(source)
-    if not has_linux_source_launcher(source):
+    if not has_linux_executable(source):
         raise RuntimeError("The source must be an extracted Linux Antigravity directory")
     resources = source / "resources"
     if resources.is_symlink() or (resources / "app.asar").is_symlink():
@@ -309,7 +317,6 @@ def build(source, archive, checksums, output, zh_project=None, context_speed_pro
             platform_name="linux",
             arch=arch,
             electron_version=EXPECTED_ELECTRON_VERSION,
-            zh=zh_project is not None,
             powertools=powertools_project is not None,
             ssh=ssh_enabled,
             wsl=False,

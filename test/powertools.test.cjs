@@ -285,20 +285,6 @@ test('powertools-electron scopes strictly to default-session loopback HTTP or HT
   bridge.dispose();
 });
 
-test('enablePowertools refuses to activate alongside zh-runtime.js', t => {
-  const dir = makeTempDir(t);
-  const ptDir = path.join(dir, 'powertools');
-  fs.mkdirSync(path.join(ptDir, 'lib'), { recursive: true });
-  fs.writeFileSync(path.join(ptDir, 'lib', 'native-host.mjs'), 'export function startNativeIntegration() {}\n');
-  const zhFile = path.join(dir, 'zh-runtime.js');
-  fs.writeFileSync(zhFile, '// zh\n');
-
-  const app = new EventEmitter();
-  const ipcMain = new EventEmitter();
-  const started = enablePowertools(app, { defaultSession: {} }, ipcMain, { powertoolsDir: ptDir, zhFile });
-  assert.equal(started, false);
-});
-
 test('build-time scope bridge leaves older bundles unchanged and dispatches strict-mode function hooks', async () => {
   const { injectScopeBridge } = await import('../scripts/powertools_scope_bridge.mjs');
   const legacy = 'var example = () => 42;\n';
@@ -406,6 +392,8 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.match(panelsSrc, /function LabChatgptAccountsHost\(/);
   assert.match(panelsSrc, /function LabModelsHost\(/);
   assert.match(panelsSrc, /function LabEnvHost\(/);
+  assert.match(panelsSrc, /function LabSubagentModelsHost\(/);
+  assert.match(panelsSrc, /id:'lab-subagent-models'/);
   assert.match(panelsSrc, /pricing\.setOverride/);
   assert.match(panelsSrc, /pricing\.resetOverride/);
   assert.match(panelsSrc, /agy-price-add/);

@@ -10,6 +10,11 @@ const SPLIT_INPUT_FIELDS = [
   ['input', 'input_tokens'], ['read', 'cache_read_input_tokens'], ['write', 'cache_creation_input_tokens'],
 ];
 
+function cacheReadFields(usage) {
+  return [usage.input_tokens_details?.cached_tokens, usage.prompt_tokens_details?.cached_tokens,
+    usage.prompt_cache_hit_tokens, usage.cache_read_input_tokens].filter(value => value != null);
+}
+
 function classifyUsageCounts(counts, hadInvalid = false) {
   if (hadInvalid) return 'invalid_or_inconsistent';
   if (!counts || counts.promptTokenCount === undefined) return 'no_usage';
@@ -45,9 +50,7 @@ function usageTracker(onUsage, { onDiagnostic } = {}) {
       promptTokenCount,
       outputTokenCount: usage.output_tokens ?? usage.completion_tokens,
       totalTokenCount: usage.total_tokens,
-      cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ??
-        usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ??
-        usage.cache_read_input_tokens ?? usage.cached_tokens,
+      cachedContentTokenCount: cacheReadFields(usage)[0] ?? usage.cached_tokens,
       thoughtsTokenCount: usage.output_tokens_details?.reasoning_tokens ?? usage.completion_tokens_details?.reasoning_tokens,
       cacheWriteTokens: usage.input_tokens_details?.cache_write_tokens ?? usage.input_tokens_details?.cache_creation_tokens ??
         usage.prompt_tokens_details?.cache_write_tokens ?? usage.cache_creation_input_tokens,
@@ -100,4 +103,4 @@ function cacheSample(usage) {
   });
 }
 
-module.exports = { usageTracker, cacheSample, validCacheSample, classifyUsageCounts };
+module.exports = { usageTracker, cacheSample, validCacheSample, classifyUsageCounts, cacheReadFields };

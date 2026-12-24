@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-This fork prepares native release packages for Antigravity 2.42.0 on macOS Apple Silicon, Windows x64, and Linux amd64. It also carries upstream Windows ARM64 and Linux ARM64 support; that does not expand the fork installer architectures. The desktop app integrates third-party models in the native model picker and Orchestrator and can switch between saved Google and ChatGPT accounts. The desktop app has its own identifier (`com.local.agy-lab`), data directory, and `agy-lab://` sign-in callback. The CLI keeps its own model configuration, credentials, and sessions.
+This fork prepares native release packages for Antigravity 2.43.0 on macOS Apple Silicon, Windows x64, and Linux amd64. It also carries upstream Windows ARM64 and Linux ARM64 support; that does not expand the fork installer architectures. The desktop app integrates third-party models in the native model picker and Orchestrator and can switch between saved Google and ChatGPT accounts. The desktop app has its own identifier (`com.local.agy-lab`), data directory, and `agy-lab://` sign-in callback. The CLI keeps its own model configuration, credentials, and sessions.
 
 - **Native Third-Party Models**: Connect OpenAI-compatible APIs (Chat Completions / Responses), Claude (Anthropic Messages), Google Gemini REST API, and ChatGPT subscriptions (experimental) alongside official models in the same session, with reasoning levels, Fast / Ultra Fast speed variants, and per-conversation Orchestrator picks.
 - **Multi-Account & Quotas**: Save and manually switch between multiple Google and ChatGPT accounts, with quota views in settings and the native indicator.
@@ -25,6 +25,8 @@ This fork prepares native release packages for Antigravity 2.42.0 on macOS Apple
 
 [Download this fork’s native installers](https://github.com/gloryhry/agy-orchestrator-codex/releases/latest)
 
+Upstream’s v1.4.0 component installer and updater no longer offer standalone Chinese localization. This fork’s Enhanced edition still includes Powertools localization and Context & Speed. Legacy manual build code does not establish standalone localization support for current official inputs.
+
 Each release includes a basic and an enhanced package for Windows x64, Ubuntu amd64, and macOS Apple Silicon. Both editions use the same installation and profile paths. The enhanced edition bundles [Agy Powertools 2.20.9](https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.20.9) with Chinese localization and the Lab-adapted Context & Speed panel. Branch and tagged builds use the same addon commits pinned in `scripts/release-inputs.json`. Intel Macs are supported by the local builder.
 
 | Platform | Basic | Enhanced |
@@ -35,23 +37,23 @@ Each release includes a basic and an enhanced package for Windows x64, Ubuntu am
 
 Run the Windows installer for your user account, install the Linux package with `sudo apt install ./agy-lab-<version>-linux-amd64.deb`, or drag the macOS app from the DMG into Applications. Windows installers are unsigned. macOS packages are ad-hoc signed. Verify each platform's package checksums against its `SHA256SUMS-<platform>.txt` (`SHA256SUMS-linux.txt`, `SHA256SUMS-windows.txt`, or `SHA256SUMS-macos.txt`). To migrate from a user-installed Linux directory build, run that copy's `install.py --uninstall` before installing the DEB.
 
-The **Native release** workflow uses the latest Antigravity version supported by all three release platforms, currently **2.42.0**, with Electron 44.9.1 and NSIS 3.13. Verified inputs are registered in `scripts/release-inputs.json`. A preflight check rejects stale release inputs when support for a newer shared version is added, preventing publication with an older Antigravity version. Linux, Windows, and macOS each build, verify, and publish their basic and enhanced packages (plus per-platform `build-info-<platform>.json` and `SHA256SUMS-<platform>.txt`) independently to the same version-tag release without waiting for other platforms. Manual workflow runs can target `all` or a single platform and retain the packages as Actions artifacts. A PR from a branch in this repository with a title starting with `[native-check]` can also run all three native builds and installation checks without publishing a Release. See the [release workflow details](README.md#构建与发布流程).
+The **Native release** workflow uses the latest Antigravity version supported by all three release platforms, currently **2.43.0**, with Electron 44.9.1 and NSIS 3.13. Verified inputs are registered in `scripts/release-inputs.json`. A preflight check rejects stale release inputs when support for a newer shared version is added, preventing publication with an older Antigravity version. Linux, Windows, and macOS each build, verify, and publish their basic and enhanced packages (plus per-platform `build-info-<platform>.json` and `SHA256SUMS-<platform>.txt`) independently to the same version-tag release without waiting for other platforms. Manual workflow runs can target `all` or a single platform and retain the packages as Actions artifacts. A PR from a branch in this repository with a title starting with `[native-check]` can also run all three native builds and installation checks without publishing a Release. See the [release workflow details](README.md#构建与发布流程).
 
 ## Compatibility with upstream Antigravity
 
 | Platform / Target | Supported Official Versions | Status |
 | --- | --- | --- |
-| **macOS Apple Silicon** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Verified on real hardware |
-| **macOS Intel** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Build & Rosetta launch verified; post-login unverified |
-| **Windows x64** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Build & signed-out launch verified; post-login unverified |
-| **Windows ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (real-device verification pending) |
-| **Windows WSL 2** | x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
-| **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (build & Xvfb launch verified) |
-| **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (real-device verification pending) |
-| **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (unverified on real hosts) |
-| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.32` | Both `local` and `google` on macOS (Apple Silicon and Intel), Windows and Linux (x64 and ARM64). Google mode requires `1.5.32` on Intel Macs and Linux x64 musl. |
+| **macOS Apple Silicon** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Verified on real hardware |
+| **macOS Intel** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Build & Rosetta launch verified; post-login unverified |
+| **Windows x64** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Build & signed-out launch verified; post-login unverified |
+| **Windows ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (real-device verification pending) |
+| **Windows WSL 2** | x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
+| **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (build & Xvfb launch verified) |
+| **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (real-device verification pending) |
+| **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (unverified on real hosts) |
+| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.32`, `1.6.3` | Both `local` and `google` on macOS (Apple Silicon and Intel), Windows and Linux (x64 and ARM64). Google mode requires `1.5.32` on Intel Macs and Linux x64 musl (`1.6.3` supports darwin/linux/win32 x64/ARM64 only; musl is no longer published). |
 
-The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Patch verification for `2.40.0`, `2.41.1`, `2.41.2` and `2.42.0` passes on all six targets. Real accounts, UI and device-specific behavior still need testing (`2.42.0` standalone `--zh` requires an updated upstream Chinese pack). The installer does not support `2.40.1` or `2.41.0`.
+The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Patch verification for `2.40.0`, `2.41.1`, `2.41.2`, `2.42.0` and `2.43.0` passes on all six targets. Real accounts, UI and device-specific behavior still need testing. The installer does not support `2.40.1` or `2.41.0`.
 
 ## Upstream source installers
 

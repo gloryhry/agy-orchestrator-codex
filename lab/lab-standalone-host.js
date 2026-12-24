@@ -1,8 +1,7 @@
 'use strict';
 
-// Standalone in-app sidebar entry and management page for non-Powertools desktop builds
-// (original English UI and antigravity-zh Chinese UI). Reuses __agyLabUi modules directly
-// without depending on Powertools or minified renderer symbols.
+// Standalone in-app sidebar entry and management page for non-Powertools desktop builds.
+// Reuses __agyLabUi modules directly without depending on Powertools or minified renderer symbols.
 (() => {
   if (typeof window === 'undefined' || window !== window.top) return;
   if (globalThis.__agyLabManaged || globalThis.__agyLabStandaloneInstalled) return;
@@ -26,13 +25,20 @@
   let navButton = null;
   let navWrap = null;
   let trackedPath = location.pathname;
+  let renderedLang = '';
+  let offNativeI18n = null;
+  let langObserver = null;
 
   function currentLang() {
-    const nav = String(navigator.language || '').trim();
-    if (/^zh\b/i.test(nav)) return nav;
+    const nativeLocale = String(
+      globalThis.__agyLabNativeI18n?.getLocaleSnapshot?.()?.locale
+      || globalThis.chrome?.i18n?.getUILanguage?.()
+      || ''
+    ).trim();
+    if (nativeLocale) return nativeLocale;
     const htmlLang = String(document.documentElement?.lang || '').trim();
-    if (/^zh\b/i.test(htmlLang)) return htmlLang;
-    return nav || htmlLang || 'zh-CN';
+    if (htmlLang) return htmlLang;
+    return String(navigator.language || '').trim() || 'zh-CN';
   }
 
   function isHorizontalRow(node) {
@@ -148,6 +154,7 @@
   function renderPage() {
     if (!open || !pageEl) return;
     const lang = currentLang();
+    renderedLang = lang;
     const txt = makeText(lang);
     const tabs = [
       ['accounts', txt('账号与模型', 'Accounts & Models')],
@@ -198,7 +205,12 @@
       const modelsMount = ui.mountModelsPanel(modelsSlot, { api, lang, scope: 'api' });
       activeMount = { destroy() { accountsMount.destroy(); modelsMount.destroy(); } };
     } else {
-      activeMount = ui.mountEnvPanel(bodyEl, { api, lang, showTools: true });
+      const subagentsSlot = el('div', null);
+      const envSlot = el('div', null);
+      bodyEl.append(el('div', { className: 'agy-lab-stack' }, subagentsSlot, envSlot));
+      const subagentsMount = ui.mountSubagentModelsPanel?.(subagentsSlot, { api, lang });
+      const envMount = ui.mountEnvPanel(envSlot, { api, lang, showTools: true });
+      activeMount = { destroy() { subagentsMount?.destroy?.(); envMount?.destroy?.(); } };
     }
   }
 
@@ -215,6 +227,17 @@
       document.body.appendChild(pageEl);
     }
     open = true;
+    if (!offNativeI18n) {
+      offNativeI18n = globalThis.__agyLabNativeI18n?.subscribe?.(() => {
+        if (open && currentLang() !== renderedLang) renderPage();
+      }) || null;
+    }
+    if (!langObserver && typeof MutationObserver === 'function' && document.documentElement) {
+      langObserver = new MutationObserver(() => {
+        if (open && currentLang() !== renderedLang) renderPage();
+      });
+      langObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+    }
     applyPageBounds();
     if (typeof ResizeObserver === 'function' && !layoutObserver) {
       layoutObserver = new ResizeObserver(() => applyPageBounds());
@@ -229,6 +252,10 @@
   function closePage() {
     if (!open) return;
     open = false;
+    offNativeI18n?.();
+    offNativeI18n = null;
+    langObserver?.disconnect?.();
+    langObserver = null;
     unmountActiveTab();
     layoutObserver?.disconnect?.();
     layoutObserver = null;

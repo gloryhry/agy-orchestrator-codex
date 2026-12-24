@@ -102,6 +102,18 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载 AGY Lab 设置…','Loading AGY Lab settings…'));
       return h('div',{ref:hostRef});
     }
+    function LabSubagentModelsHost({lang}){
+      const hostRef=R.useRef(null);
+      const hasUi=useLabUiReady('mountSubagentModelsPanel');
+      R.useEffect(()=>{
+        const node=hostRef.current;
+        if(!node||!hasUi||!globalThis.__agyLabUi?.mountSubagentModelsPanel)return;
+        const handle=globalThis.__agyLabUi.mountSubagentModelsPanel(node,{lang});
+        return()=>{handle?.destroy?.();};
+      },[lang,hasUi]);
+      if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载 AGY Lab 设置…','Loading AGY Lab settings…'));
+      return h('div',{ref:hostRef});
+    }
     function Quotas({dashboard:quotaDashboard=null}={}){`,
     'native-panels.js Lab React host wrappers',
   );
@@ -148,6 +160,12 @@ function patchPanels(src, replaceOnce) {
           id:'general-main',`,
     `      const sections=[
         ...(globalThis.__agyLabManaged?[{
+          id:'lab-subagent-models',
+          category:'lab',
+          custom:true,
+          search:['AGY Lab','Lab',text('子代理模型限制','Subagent Model Policy'),text('子代理','Subagent'),text('子智能体','Subagents'),text('模型限制','Model Policy'),'subagent','inherit','model policy'],
+          render:()=>h(LabSubagentModelsHost,{key:'lab-subagent-models',lang:options.language})
+        },{
           id:'lab-environment',
           category:'lab',
           custom:true,

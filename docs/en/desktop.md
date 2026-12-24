@@ -4,7 +4,7 @@
 
 ## Settings Entry Points
 
-| Task | Default English / Chinese UI | Agy Powertools |
+| Task | Default Native UI | Agy Powertools |
 | --- | --- | --- |
 | Accounts, quota, adding and testing models | Sidebar **AGY Lab** (below **Customizations**) → **Accounts & Models** | **Powertools → Accounts & Models** |
 | Proxy, conversation/project & MCP sync, diagnostics, updates | Sidebar **AGY Lab → Environment & Tools** | **Powertools → Settings → AGY Lab** |
@@ -25,7 +25,7 @@ You can also open **Accounts & Model Connections…** (*账号与模型连接…
    - **ChatGPT Subscription (Experimental)**: Click **Sign in with ChatGPT**, approve authorization and subscription sharing in your browser, then click **Fetch models** in the same section. Availability depends on account eligibility, authorization, and server support; uses shared subscription quota and never automatically falls back to API billing.
 3. Select models, click **Add selected** (*添加所选模型*), and **restart Lab** (adding or removing connections requires a restart). Models and reasoning levels appear in the native model picker and **Settings → Models → Orchestrator Settings**.
 
-On desktop `2.38.0`–`2.40.0`, `2.41.1`–`2.41.2` or `2.42.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions.
+On desktop `2.38.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` or `2.43.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions.
 
 **Orchestrator with a Gemini API key (experimental)** lets you use Gemini or a Lab model in either role on the local desktop. For example, open **Orchestrator**, select Gemini or another Lab model under **Orchestrator Model**, then choose GPT under **Executor Model**. Each role uses its own connection’s credentials and quota. Orchestrator-only models are available for both roles. Execution uses the connection’s Orchestrator context setting.
 
@@ -154,35 +154,23 @@ Under **MCP & Plugins**, set **Global MCP with Original Antigravity** to **Share
 
 ## UI Modes and Optional Extensions
 
-Desktop installers and local builds offer three UI modes (**Standalone Chinese** and **Agy Powertools** are mutually exclusive):
+Desktop installers and local builds offer two UI modes:
 
 | UI Mode | Installer Option | Local Build Flag | Highlights |
 | --- | --- | --- | --- |
-| **Native UI** | Default (press Enter) | None | Original native UI |
-| **Standalone Chinese (`antigravity-zh`)** | Interactive choice | `--zh <dir>` | Lightweight Chinese UI translation only |
-| **Agy Powertools** | Interactive choice | `--powertools <dir>` | 13-language panels, compact layout, usage/speed dial, session branching, cost estimates |
-
-### Standalone Chinese UI (`antigravity-zh`)
-
-Provided by [antigravity-zh](https://github.com/Fanch-hui/antigravity-zh) (MIT license) by the same author. One-click installers bundle its assets; for local builds, clone a trusted copy and pass `--zh`:
-
-```sh
-git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-zh
-python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
-```
-
-The build runs the localization compatibility check first and stops if unsupported (wait for `antigravity-zh` to support new Antigravity releases). The script runs only after the main UI loads, opens no debugging ports, and ignores built-in browser tabs; when upstream activates a built-in non-English UI language, the script automatically yields to avoid overriding it.
+| **Native UI** | Default (press Enter) | None | Original native UI with built-in official 30-language i18n and automatic system language detection |
+| **Agy Powertools** | Interactive choice | `--powertools <dir>` | Reuses official 30-language i18n (including System default) plus compact layout, usage/speed dial, session branching, cost estimates, etc. |
 
 ### Agy Powertools Enhanced UI
 
-Integrates [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT license) for 13-language panels, compact layout, border beams, usage dashboard, session branching, and in-place message editing. One-click installers bundle verified sources; for local builds:
+Integrates [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT license) for official 30-language switching & auto-detection, compact layout, border beams, usage dashboard, session branching, and in-place message editing. One-click installers bundle verified sources; for local builds:
 
 ```sh
 git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-- **Lab Isolation & Security**: Adapted at build time to an in-process Electron IPC bridge with **no CDP debugging port**, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside Lab's data directory (original `~/.gemini/antigravity`, `~/.codex`, and keychains are untouched). Upstream account switching, no-TUN relaunch, standalone launchers/updaters, original CLI & external ACP tracking, upstream SSH and multi-device sync, external subagent MCP, and companion plugins are disabled. Lab reads [SSH usage](remote.md#ssh-usage) via the connected language server. Lab's updater preserves the Powertools variant. When upstream activates a built-in non-English UI language, native host-UI translation automatically yields while Powertools keeps its own panel language setting.
+- **Lab Isolation & Security**: Adapted at build time to an in-process Electron IPC bridge with **no CDP debugging port**, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside Lab's data directory (original `~/.gemini/antigravity`, `~/.codex`, and keychains are untouched). Upstream account switching, no-TUN relaunch, standalone launchers/updaters, original CLI & external ACP tracking, upstream SSH and multi-device sync, external subagent MCP, and companion plugins are disabled. Lab reads [SSH usage](remote.md#ssh-usage) via the connected language server. Lab's updater preserves the Powertools variant. Powertools no longer overrides host DOM translation; its language selector directly uses the official 30-language controller and System default, staying in sync with official settings.
 - **Experimental & Risky (Off by Default)**: Stage updates, parallel search/read, context targets, background Google quota refresh & manual forced refresh, auto-allow permission prompts, side-question fork fallback for subagent sessions, local HTML previews, online translation (reasoning, activity summaries, sidebar titles) & AI assistance, local safety-check usage, and WebDAV sync are all off by default and opted in individually (local UI translation is unaffected). Custom AI provider and WebDAV credentials are encrypted via system secure storage and used only in the main process.
 - **Usage, Speed Dial & Indicator**: **Overview** separates Google subscription, ChatGPT subscription, and external model usage (weekly quota defaults to Google subscription); **Accounts & Models** shows each saved Google account's last active snapshot without refreshing inactive accounts in the background. Open the dial next to the composer for per-model generation speed and cache reuse, and **All** for subagent summary and context usage; external models distinguish tool prep, thinking, and generation. No separate side-panel extension is needed, and the native context/quota indicator is enabled by default (preserving manual opt-outs).
 - **Pricing Estimates (`Powertools → Pricing`)**: Switch between **Standard** and **API promo** rates matched to Standard / Fast / Ultra Fast tiers where available. Use **Edit price** or **Add model** (USD per million tokens, optional cache read/write prices; manual overrides take precedence) and **Reset to default** to revert. Estimates only—never affects connections, quotas, or provider bills.

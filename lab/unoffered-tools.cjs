@@ -6,7 +6,7 @@
 const { signatureFor, signatureFrom } = require('./responses-output.cjs');
 const { anthropicSignatureFor, anthropicSignatureFrom } = require('./anthropic-output.cjs');
 const { geminiSignatureFrom, geminiSignatureFor } = require('./gemini-output.cjs');
-const { plainSystemInstructionText } = require('./provider-wire.cjs');
+const { plainSystemInstructionText, chatReasoningSignatureFor, chatReasoningSignatureFrom } = require('./provider-wire.cjs');
 
 // The native plan_mode_gate checks these names even if the request declares them.
 // An automatic review can change roles without an enter_plan_mode call. Inspect only
@@ -45,6 +45,7 @@ function unavailableResult(part, planning) {
 function rebaseSignature(partsValues) {
   const openai = [];
   const anthropic = [];
+  const chat = [];
   let gemini;
   for (const signature of partsValues) {
     const openaiMeta = signatureFrom(signature);
@@ -53,23 +54,26 @@ function rebaseSignature(partsValues) {
     if (anthropicMeta?.prefix?.length) anthropic.push(...anthropicMeta.prefix);
     const geminiSig = geminiSignatureFrom(signature);
     if (geminiSig) gemini = geminiSig;
+    const chatReasoning = chatReasoningSignatureFrom(signature);
+    if (chatReasoning) chat.push(chatReasoning);
   }
-  return { openai, anthropic, gemini };
+  return { openai, anthropic, gemini, chat };
 }
 
 // Preserves reasoning/message prefixes from dropped leading calls on the next kept call.
 function filterOfferedParts(parts, permits) {
   const kept = [];
-  const pending = { openai: [], anthropic: [], gemini: undefined };
+  const pending = { openai: [], anthropic: [], gemini: undefined, chat: [] };
   for (const part of parts) {
     if (part.functionCall && !permits(part.functionCall.name)) {
       const extra = rebaseSignature([part.thoughtSignature]);
       pending.openai.push(...extra.openai);
       pending.anthropic.push(...extra.anthropic);
+      pending.chat.push(...extra.chat);
       if (extra.gemini) pending.gemini = extra.gemini;
       continue;
     }
-    if (part.functionCall && (pending.openai.length || pending.anthropic.length || pending.gemini)) {
+    if (part.functionCall && (pending.openai.length || pending.anthropic.length || pending.gemini || pending.chat.length)) {
       const metadata = signatureFrom(part.thoughtSignature);
       if (pending.openai.length) {
         const prefix = [...pending.openai, ...(metadata?.prefix || [])];
@@ -95,6 +99,13 @@ function filterOfferedParts(parts, permits) {
         const sig = geminiSignatureFrom(part.thoughtSignature);
         kept.push({ ...part, thoughtSignature: geminiSignatureFor(sig || pending.gemini) });
         pending.gemini = undefined;
+        continue;
+      }
+      if (pending.chat.length) {
+        const existing = chatReasoningSignatureFrom(part.thoughtSignature);
+        const merged = [...pending.chat, ...(existing ? [existing] : [])].join('');
+        kept.push({ ...part, thoughtSignature: chatReasoningSignatureFor(merged) });
+        pending.chat = [];
         continue;
       }
     }

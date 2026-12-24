@@ -202,7 +202,7 @@ class Inventory {
     durationMs, hostKeepalives, transportFailures, subscription, systemUpdateBytes, sessionSingleTool,
     attemptUsage, recoveredTerminal, recoveredToolCalls, hostRetryHint, phaseTools,
     autoReview, originalModel, compact, compactFallback, autoCompactTriggered,
-    wire, usageStatus, attempts, attemptsTruncated,
+    wire, wirePrefix, usageStatus, attempts, attemptsTruncated,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
@@ -261,6 +261,7 @@ class Inventory {
       requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
       ...(phaseTools && { phaseTools }),
+      ...(wirePrefix?.length && { wirePrefix }),
       ...(autoReview ? { autoReview: true } : {}),
       ...(originalModel ? { originalModel } : {}),
       ...(compact ? { compact: true } : {}),

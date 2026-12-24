@@ -8,7 +8,7 @@
 
 1. 在仓库根目录运行 `npm ci` 安装锁定版本的构建工具（或使用 `PATH` 中全局安装的 `asar`）。
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1) 下载对应平台的 Electron ZIP 与 `SHASUMS256.txt` 放入 `build/source/`，将校验清单重命名为 `electron-44.9.1-SHASUMS256.txt`。
-3. 按下方平台命令构建。已有产物不会被覆盖；需并排构建时用 `--output` 指定 `dist/` 下其他路径。界面扩展参数（`--zh` / `--powertools`）见[界面模式与可选扩展](desktop.md#界面模式与可选扩展)。
+3. 按下方平台命令构建。已有产物不会被覆盖；需并排构建时用 `--output` 指定 `dist/` 下其他路径。界面扩展参数（`--powertools`）见[界面模式与可选扩展](desktop.md#界面模式与可选扩展)。
 
 ---
 
@@ -20,6 +20,7 @@
 | --- | --- | --- |
 | `2.41.2` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/linux-x64/Antigravity.tar.gz) |
 | `2.42.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/linux-x64/Antigravity.tar.gz) |
+| `2.43.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/linux-x64/Antigravity.tar.gz) |
 | `2.41.1` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-x64/Antigravity.tar.gz) |
 | `2.40.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/linux-x64/Antigravity.tar.gz) |
 | `2.39.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/linux-x64/Antigravity.tar.gz) |
@@ -29,6 +30,7 @@
 
 ARM64 `2.41.2`：[Linux ARM64 语言服务](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/unsigned/language_server-linux-arm64) · [Linux ARM64 桌面原版包](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/linux-arm/Antigravity.tar.gz)。
 ARM64 `2.42.0`：[Linux ARM64 语言服务](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/unsigned/language_server-linux-arm64) · [Linux ARM64 桌面原版包](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/linux-arm/Antigravity.tar.gz)。
+ARM64 `2.43.0`：[Linux ARM64 语言服务](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/unsigned/language_server-linux-arm64) · [Linux ARM64 桌面原版包](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/linux-arm/Antigravity.tar.gz)。
 
 ARM64 `2.41.1`：[Linux ARM64 语言服务](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/unsigned/language_server-linux-arm64) · [Linux ARM64 桌面原版包](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-arm/Antigravity.tar.gz)。
 
@@ -56,7 +58,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-serv
 
 ### Windows x64 / ARM64
 
-需要对应架构的原版 Windows Antigravity 安装目录；ARM64 支持 `2.39.0`、`2.40.0`、`2.41.1`、`2.41.2` 和 `2.42.0`。输出免安装目录 `dist\Antigravity Lab\`：
+需要对应架构的原版 Windows Antigravity 安装目录；ARM64 支持 `2.39.0`、`2.40.0`、`2.41.1`、`2.41.2`、`2.42.0` 和 `2.43.0`。输出免安装目录 `dist\Antigravity Lab\`：
 
 ```powershell
 # 基础构建
@@ -99,7 +101,19 @@ python3 scripts/build_app.py --source build/source/Antigravity-arm64 --output "d
 
 ## 打包一键安装包（维护者）
 
-在仓库根目录运行：
+### 组件化发布
+
+提交版本及构建改动后，在仓库根目录运行以下命令，输出目录必须尚不存在：
+
+```sh
+python3 scripts/package_components.py --output dist/release-X.Y.Z
+```
+
+- 命令从 Git `HEAD` 生成核心包、保留旧文件名的三个桌面引导包、CLI、独立组件及更新清单。将整个目录中的文件原名上传至对应 `vX.Y.Z` 的同一份 Release，检查齐全后再公开。不要单独替换同一标签下的组件，旧包已固定摘要。
+- 提供下方列出的界面源码、已获准公开分发的 Google installed 客户端配置及两种架构的 Linux 服务。`--linux-server` 和 `--linux-server-arm64` 各可重复传入多版本原件，每种架构首项供旧更新器识别。`--powertools-compatible` 指定实测兼容的原版版本。
+- 首次安装和旧版自动升级只从当前标签补齐选中功能，复用已校验缓存。标准版和导入版默认支持两种 SSH 架构，安装时可传 `--ssh-arches x64` 或 `--ssh-arches arm64`；Windows 另保留本机 WSL 需要的服务。Lite 首装不下载远程服务。
+
+### 传统整包（备用，不与引导包混发）
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
@@ -108,8 +122,8 @@ python3 scripts/package_installer.py --no-ssh --output dist/installers/Antigravi
 python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-Lab-CLI-Installer.zip
 ```
 
-- **中文与 Powertools 资源**：默认内嵌仓库旁 `agy汉化补丁`（或 `AGY_LAB_ZH_PROJECT` / `--zh-project`）与 `build/source/agy-powertools`（或仓库旁 `agy-powertools`、`AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`，可加 `--no-powertools` 省略）。发布包仅接受已登记摘要的 Powertools 源码，同次发布的三个桌面包须统一内嵌或省略；本地 `--powertools <目录>` 构建仍可使用自选检出。发布打包用 `--zh-compatible` 列出已验证独立汉化的原版版本（安装器与更新清单共用）。
-- **SSH 语言服务**：标准版与 Google 导入版需要 `build/source/linux-server-2.42.0/language_server-linux-x64`（或 `AGY_LAB_LINUX_SERVER` / `--linux-server`）；如有同版本 `language_server-linux-arm64`，默认一并内嵌，也可通过 `AGY_LAB_LINUX_SERVER_ARM64` / `--linux-server-arm64` 指定。均按登记哈希核验；精简版传 `--no-ssh`。
+- **Powertools 资源**：默认内嵌 `build/source/agy-powertools`（或仓库旁 `agy-powertools`、`AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`，可加 `--no-powertools` 省略）。发布包仅接受已登记摘要的 Powertools 源码，同次发布的三个桌面包须统一内嵌或省略；本地 `--powertools <目录>` 构建仍可使用自选检出。发布打包用 `--powertools-compatible` 列出已验证 Powertools 的原版版本（安装器与更新清单共用）。
+- **SSH 语言服务**：标准版与 Google 导入版需要 `build/source/linux-server-2.43.0/language_server-linux-x64`（或 `AGY_LAB_LINUX_SERVER` / `--linux-server`）；如有同版本 `language_server-linux-arm64`，默认一并内嵌，也可通过 `AGY_LAB_LINUX_SERVER_ARM64` / `--linux-server-arm64` 指定。均按登记哈希核验；精简版传 `--no-ssh`。
 - **Google RT / JSON 导入配置**：默认构建不启用（界面隐藏入口）。需要时将获准随桌面应用分发且与 RT 签发/原生续期一致的 Google **installed** 客户端 JSON 放入 `build/source/google-oauth-client.json`（或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`），打包时加 `--google-import`。
 
 ---

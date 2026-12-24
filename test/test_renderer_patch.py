@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -144,3 +145,36 @@ class RendererPatchTest(unittest.TestCase):
             'X=(globalThis.__agyLabNativeI18n=dRe({enabled:!0,appConfigLocale:window.__APP_CONFIG__?.locale||void 0}))',
             patched_legacy,
         )
+
+    def test_patch_native_i18n_post_tos_enables_and_bypasses_deferred_gates(self):
+        snippet = (
+            'let fa=Promise.resolve(!1),'
+            'ua=q7e({enabled:fa,storageService:aa(),'
+            'appConfigLocale:window.__APP_CONFIG__?.locale||void 0,autoSwitchMode:"post_tos"}),'
+            'qa=!1,ma=ua.setAutoSwitchReady;'
+            'ua.setAutoSwitchReady=bb=>{qa=bb;return ma(qa&&!bb);};'
+        )
+        patched = renderer_patch.patch_native_i18n(snippet)
+        self.assertNotIn('autoSwitchMode:"post_tos"', patched)
+        self.assertIn('globalThis.__agyLabNativeI18n=', patched)
+        self.assertIn('enabled:!0', patched)
+        harness = (
+            'const calls=[];'
+            'const q7e=(opts)=>({opts,setEnabled:(a,b)=>calls.push(["setEnabled",a,b]),'
+            'setAutoSwitchReady:(a)=>{calls.push(["setAutoSwitchReadyRaw",a]);return "raw";}});'
+            'window={__APP_CONFIG__:{locale:"zh-CN"}};'
+            'const aa=()=>"storage";'
+            + patched
+            + '\n'
+            'ua.setEnabled(false,"zh-CN");'
+            'const readyResult=ua.setAutoSwitchReady(false);'
+            'console.log(JSON.stringify({opts:ua.opts,calls,readyResult,labName:typeof globalThis.__agyLabNativeI18n}));'
+        )
+        out = subprocess.check_output(["node", "-e", harness], text=True)
+        import json
+        data = json.loads(out)
+        self.assertEqual(data["labName"], "object")
+        self.assertTrue(data["opts"]["enabled"])
+        self.assertEqual(data["opts"]["appConfigLocale"], "zh-CN")
+        self.assertEqual(data["calls"], [["setEnabled", True, "zh-CN"], ["setAutoSwitchReadyRaw", True]])
+        self.assertEqual(data["readyResult"], "raw")

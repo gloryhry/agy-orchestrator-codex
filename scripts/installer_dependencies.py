@@ -29,7 +29,8 @@ def archive_for_source(source):
         server = source / "resources" / "bin" / "language_server.exe"
         arch = pe_arch(server) if server.is_file() else "x64"
         return f"electron-v44.9.1-win32-{arch}.zip"
-    if has_linux_source_launcher(source):
+    from platform_linux import has_linux_executable
+    if has_linux_executable(source):
         server = source / "resources" / "bin" / "language_server"
         arch = elf_arch(server) if server.is_file() else "x64"
         return f"electron-v44.9.1-linux-{arch}.zip"

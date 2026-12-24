@@ -317,11 +317,43 @@ MACOS_CLI_1_5_32 = MacLayout(
     ),
 )
 
+MACOS_CLI_1_6_3 = MacLayout(
+    cave_offset=0xD6EE100,
+    native_account_offset=0x5180BFC,
+    native_fallback_offset=0x5119758,
+    native_plugin_offset=0x523DF74,
+    native_byok_offset=0x51FF984,
+    native_unified_offset=0x523D134,
+    loads=(
+        MacLoad(0xC72214, "412e02f021d03d91620280d2", 1, "plugin"),
+        MacLoad(0xC725C4, "632802d063f02f91640180d2", 3, "account"),
+        MacLoad(0xC72AA4, "632802d063f02f91640180d2", 3, "account"),
+        MacLoad(0xC73F18, "632802b063f02f91640180d2", 3, "account"),
+        MacLoad(0xF02D38, "e31302d063f02f91640180d2", 3, "account"),
+        MacLoad(0x2C56354, "402901d000f02f91610180d2", 0, "account"),
+        MacLoad(0x2C56370, "402901d000f02f91610180d2", 0, "account"),
+        MacLoad(0x2C563A0, "422901d042f02f91630180d2", 2, "account"),
+        MacLoad(0x2C564B8, "282f01f008d10491690280d2", 8, "unified"),
+        MacLoad(0x2C956E8, "402701f000f02f91610180d2", 0, "account"),
+        MacLoad(0x2C9AD2C, "232701d063f02f91640180d2", 3, "account"),
+        MacLoad(0x2C9CD94, "042d01b084d004910a000014", 4, "unified"),
+        MacLoad(0x2C9D998, "002701f000f02f91610180d2", 0, "account"),
+        MacLoad(0x3654948, "68d9009008f12f91e710889a", 8, "account"),
+        MacLoad(0x22222C4, "a57701f0a5601d91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x2268EFC, "857501b0a5601d91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x2273338, "237501d063601d91e40b40b2", 3, "fallback", 4),
+    ),
+    pointers=(
+        MacPointer(0xD7028B0, "plugin"),
+        MacPointer(0xD7028C0, "byok"),
+    ),
+)
+
 # utils.GetCheckpointConfig, the same code as the desktop server (bundle_context.MACOS_CAP_CODE).
 MACOS_CLI_CAP_OFFSETS = {
     "1.5.16": 0x13F9BE4, "1.5.25": 0x14C30D4, "1.5.26": 0x140BB84, "1.5.27": 0x1424A84,
     "1.5.28": 0x1465224, "1.5.29": 0x14990D4, "1.5.30": 0x14B9004, "1.5.31": 0x14D8FB0,
-    "1.5.32": 0x14F2880,
+    "1.5.32": 0x14F2880, "1.6.3": 0x15360A0,
 }
 MACOS_CLI_LAYOUTS = {
     "1.5.16": MACOS_CLI_1_5_16,
@@ -333,6 +365,7 @@ MACOS_CLI_LAYOUTS = {
     "1.5.30": MACOS_CLI_1_5_30,
     "1.5.31": MACOS_CLI_1_5_31,
     "1.5.32": MACOS_CLI_1_5_32,
+    "1.6.3": MACOS_CLI_1_6_3,
 }
 
 
@@ -358,6 +391,9 @@ X64_INPUT_SHA256 = {
     ("linux", "1.5.32"): "810cd92324540c2299b72c291ff4fb10c2f688aa7cfbd4291be5ec030aec41a0",
     ("linux-musl", "1.5.32"): "c182cbbc78b5c07469bc4a3bb3bee3c40f59440ecfb0a2010abd11335d563ff8",
     ("darwin", "1.5.32"): "5f83d858970591da146711de6df21ef4ae14ed92d4ab8cbcf6028121efa1c655",
+    ("darwin", "1.6.3"): "69dcc8da35595171a789abf3d0a167dc6604e166917a114d8eb6144fae4a56c6",
+    ("linux", "1.6.3"): "a62a01d46bbcd45ddc9a22cb67c187fcf1691158fb0a8eeb4b445146943c7feb",
+    ("win32", "1.6.3"): "9f3b942adc734bc916ee36238b067e23db4aa74da8e444358c0ce131b5e85a48",
 }
 
 
@@ -439,12 +475,26 @@ def identify_foreign_cli(binary, versions, *, portable=False, digest=None):
     raise ValueError(f"跨平台构建需要校验匹配的官方 {' / '.join(versions)} x64 或 ARM64 CLI。")
 
 
+# Older Apple Silicon releases predate the archived input digest table.
+MACOS_ARM64_INPUT_SHA256 = {
+    "1.5.32": "1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5",
+    "1.6.3": "04122726aecd3b9da4511a490d336ef3357a3771a228763305dc5b279cf9d28e",
+}
+
+
+def verify_macos_arm64_input(binary, version, digest):
+    expected = MACOS_ARM64_INPUT_SHA256.get(version)
+    if expected and (digest or sha256_file(binary)) != expected:
+        raise ValueError(f"Apple Silicon CLI 与已核验的官方 {version} 原件不匹配。")
+
+
 def google_login_target(binary, version, *, digest=None):
     target = cli_platform(binary)
     if target == "darwin":
         if sys.platform != "darwin":
             return None
         if cli_arch(binary) == "arm64":
+            verify_macos_arm64_input(binary, version, digest)
             return target if version in MACOS_CLI_LAYOUTS else None
     if target and verified_cli_variant(target, version, digest or sha256_file(binary)):
         return target
@@ -479,6 +529,7 @@ def patch_cli(binary, version, target, *, expected_digest=None):
         return
     with binary.open("r+b") as stream:
         if target == "darwin" and cli_arch(binary) == "arm64":
+            verify_macos_arm64_input(binary, version, digest)
             patch_macos_layout(stream, MACOS_CLI_LAYOUTS[version], CLI_STORAGE_LITERALS)
             patch_macos_cap(stream, MACOS_CLI_CAP_OFFSETS[version])
         else:

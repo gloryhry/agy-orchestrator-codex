@@ -1,5 +1,6 @@
 """Patch the macOS x64 language server."""
 
+import struct
 from pathlib import Path
 
 from bundle_base import PROJECT_ROOT
@@ -235,6 +236,35 @@ MACOS_X64_LAYOUTS = {
             X64Pointer(0x998BB10, "byok", "authstore.NewGeminiAPIKeyStore"),
         ),
     ),
+    "2.43.0": X64Layout(
+        cave_rva=0x9CA9A40, account_rva=0x9CA9A40, fallback_rva=0x9CA9A4C,
+        plugin_rva=0x9CA9A55, byok_rva=0x9CA9A69, unified_rva=0x9CA9A7A,
+        original_account_rva=0x4A9E076, original_fallback_rva=0x4A3CCC2,
+        original_plugin_rva=0x4B4DE2B, original_byok_rva=0x4B14269, original_unified_rva=0x4B4CECE,
+        loads=(
+            X64LeaPatch(0x22E4ED1, "488d059e917b02", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x22E4EFB, "488d0574917b02", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x22E4F3F, "488d0d30917b02", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x22E50DB, "488d15ec7d8602", "unified", "authclient.NewAuthClient"),
+            X64LeaPatch(0xE84B66, "488d150995c103", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0xE85066, "488d150990c103", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0xE86731, "488d153e79c103", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x115E0B1, "488d15beff9303", "account", "sandboxproxy.defaultNeedsAuthCachePath"),
+            X64LeaPatch(0x223B8E1, "488d15da138002", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x229110B, "488d15b0bb7a02", "fallback", "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LeaPatch(0x229C747, "488d1574057a02", "fallback", "codeassistclient.DefaultTokenFilePath"),
+            X64LeaPatch(0xE847B9, "488d1d6b96cc03", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x223B8D8, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2291102, "48c744244007000000", 5, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            X64LengthPatch(0x229C73E, "48c744244007000000", 5, "codeassistclient.DefaultTokenFilePath"),
+        ),
+        pointers=(
+            X64Pointer(0x9CBAE10, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x9CBAE20, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 MACOS_X64_CAP_PATCHES = {
@@ -246,7 +276,23 @@ MACOS_X64_CAP_PATCHES = {
     "2.41.1": X64ContextCapPatch(sequence_rva=0x1819C3E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x1819C4D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.41.2": X64ContextCapPatch(sequence_rva=0x1819C3E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x1819C4D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.42.0": X64ContextCapPatch(sequence_rva=0x18653FE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x186540D, original_hex=WINDOWS_CAP_ORIGINAL),
+    "2.43.0": X64ContextCapPatch(sequence_rva=0x188EEFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x188EF0D, original_hex=WINDOWS_CAP_ORIGINAL),
 }
+
+
+def _check_macos_x64_2430_padding(stream):
+    # The last compressed __unwind_info page ends at 0x9CA9A30, leaving 880 zero
+    # bytes before __TEXT end 0x9CAA000 for both storage and executor literals.
+    start = 0x9C9EFC4
+    stream.seek(start)
+    if stream.read(28) != struct.pack("<7I", 1, 28, 18, 100, 1, 104, 8):
+        raise ValueError("unexpected macOS x64 2.43.0 unwind header")
+    stream.seek(start + 104 + 6 * 12)
+    if stream.read(24) != struct.pack("<6I", 0x49ABAB0, 0x9DD8, 0x3470, 0x4A0954C, 0, 0x3DD8):
+        raise ValueError("unexpected macOS x64 2.43.0 final unwind index or sentinel")
+    stream.seek(start + 0x9DD8)
+    if stream.read(12) != struct.pack("<I4H", 3, 12, 802, 3220, 0):
+        raise ValueError("unexpected macOS x64 2.43.0 compressed unwind page")
 
 
 def patch_macos_x64_server(binary_path, version):
@@ -257,6 +303,8 @@ def patch_macos_x64_server(binary_path, version):
     if version not in MACOS_X64_LAYOUTS or version not in MACOS_X64_CAP_PATCHES:
         raise ValueError(f"unsupported language server version: {version!r}")
     with binary.open("r+b") as stream:
+        if version == "2.43.0":
+            _check_macos_x64_2430_padding(stream)
         image = MachOX64Image(stream)
         patch_x64_layout(image, MACOS_X64_LAYOUTS[version])
         patch_x64_cap(image, MACOS_X64_CAP_PATCHES[version], WINDOWS_TARGET_FUNCTION)

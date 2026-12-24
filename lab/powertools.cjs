@@ -1,7 +1,7 @@
 'use strict';
 
-// Optional Agy Powertools integration (MIT, WhiteBr1ck/agy-powertools). Mutually exclusive with
-// the built-in Chinese UI (zh-runtime.js). Runs entirely inside AGY Lab's isolated userData
+// Optional Agy Powertools integration (MIT, WhiteBr1ck/agy-powertools).
+// Runs entirely inside AGY Lab's isolated userData
 // profile using the in-process Electron bridge (no CDP port, no original keychain/config access).
 
 const fs = require('node:fs');
@@ -14,7 +14,6 @@ const chatgptQuotaDesktop = require('./chatgpt-quota-desktop.cjs');
 const googleQuotaDesktop = require('./google-quota-desktop.cjs');
 
 const POWERTOOLS_DIR = path.join(__dirname, 'powertools');
-const ZH_RUNTIME_FILE = path.join(__dirname, 'zh-runtime.js');
 
 function readPrecomputedNames(filePath) {
   try {
@@ -125,14 +124,8 @@ function enablePowertools(app, session, ipcMain, options = {}) {
   const parserEntry = path.join(powertoolsDir, 'lib', 'session-parser.mjs');
   const cacheEntry = path.join(powertoolsDir, 'lib', 'native-cache.mjs');
   const declaredFile = path.join(powertoolsDir, 'declared-names.json');
-  const zhFile = options.zhFile ?? ZH_RUNTIME_FILE;
 
   if (!fs.existsSync(hostEntry)) return false;
-  if (fs.existsSync(zhFile)) {
-    console.error('[agy-lab] Powertools disabled: cannot coexist with Chinese UI (zh-runtime.js).');
-    return false;
-  }
-
   let stopHost = null;
   let sshUsage;
   let preview = null;
