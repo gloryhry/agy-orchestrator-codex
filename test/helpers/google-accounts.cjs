@@ -19,7 +19,7 @@ function value(email, token = 'refresh-fixture') {
 function legacy(email, token) {
   return { email, value: encoded({ token: { refresh_token: token }, id_token_email: email }) };
 }
-function fixture(t, { refresh, verifyAccess } = {}) {
+function fixture(t, { refresh, verifyAccess, verifyBeforeSwitch, logFailure } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-google-accounts-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const storageFile = path.join(directory, 'google-accounts.json');
@@ -49,7 +49,7 @@ function fixture(t, { refresh, verifyAccess } = {}) {
   };
   const restart = { count: 0, gate: undefined };
   const restartWith = async action => { restart.count++; await restart.gate; return action(); };
-  const accounts = createGoogleAccounts({ storageFile, encryption, slot, restartWith, refresh, verifyAccess });
+  const accounts = createGoogleAccounts({ storageFile, encryption, slot, restartWith, refresh, verifyAccess, verifyBeforeSwitch, logFailure });
   const stored = () => JSON.parse(encryption.decrypt(Buffer.from(JSON.parse(fs.readFileSync(storageFile)).encrypted, 'base64')));
   const seedStore = data => fs.writeFileSync(storageFile, JSON.stringify({
     version: 1, encrypted: encryption.encrypt(JSON.stringify(data)).toString('base64'),

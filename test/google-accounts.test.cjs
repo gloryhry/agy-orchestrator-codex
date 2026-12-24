@@ -124,7 +124,7 @@ test('an in-flight background renewal cannot overwrite a removed and newly impor
   await accounts.restore(saved);
   resume.resolve();
   await round;
-  assert.deepEqual(stored().accounts, [{ email: saved.id_token_email, value: encoded(saved) }]);
+  assert.deepEqual(stored().accounts, [{ email: saved.id_token_email, renewalSource: 'oauth', value: encoded(saved) }]);
 });
 
 test('switches a removed and re-added email using its new authorization while the old request is pending', async t => {
@@ -210,7 +210,7 @@ test('retains a rotated token when a same-token reimport replaces the saved acce
   await accounts.restore(reimport);
   resume.resolve();
   await round;
-  assert.deepEqual(stored().accounts, [{ email: saved.id_token_email, value: encoded(reimport), pendingRefreshToken: 'rotated' }]);
+  assert.deepEqual(stored().accounts, [{ email: saved.id_token_email, renewalSource: 'oauth', value: encoded(reimport), pendingRefreshToken: 'rotated' }]);
 });
 
 test('switching a reimport with the same authorization waits and then uses the rotated token', async t => {
@@ -290,7 +290,7 @@ test('captures current login encrypted and updates refreshed credentials', async
   assert.equal(writes(), 1);
   slot.value = value('a@example.test', 'refreshed-secret');
   await accounts.list();
-  assert.deepEqual(stored(), { accounts: [{ email: 'a@example.test', value: slot.value }] });
+  assert.deepEqual(stored(), { accounts: [{ email: 'a@example.test', renewalSource: 'native', value: slot.value }] });
   assert.equal(writes(), 2);
 });
 
@@ -385,7 +385,7 @@ test('stores and switches raw JSON credentials with a Windows-style slot', async
   slot.value = second;
   await accounts.list();
   assert.deepEqual(stored().accounts, [
-    { email: '一@example.test', value: first }, { email: 'two@example.test', value: second },
+    { email: '一@example.test', renewalSource: 'native', value: first }, { email: 'two@example.test', renewalSource: 'native', value: second },
   ]);
   await accounts.switchTo('一@example.test');
   assert.equal(slot.value, first);
@@ -634,7 +634,7 @@ test('a new native login replaces an incomplete credential for the same account'
   const current = value(old.email, 'new');
   slot.value = current;
   assert.deepEqual((await accounts.list()).accounts, [{ email: old.email, current: true }]);
-  assert.deepEqual(stored().accounts, [{ email: old.email, value: current }]);
+  assert.deepEqual(stored().accounts, [{ email: old.email, renewalSource: 'native', value: current }]);
 });
 
 test('switches a previously saved complete account', async t => {
@@ -676,7 +676,7 @@ test('restores an encrypted backup and switches only on request', async t => {
   assert.equal(slot.writes, 0);
   assert.equal(restart.count, 0);
   assert.doesNotMatch(fs.readFileSync(storageFile, 'utf8'), /imported@example\.test|imported-refresh/);
-  assert.deepEqual(stored().accounts, [{ email: 'imported@example.test', value: encoded(profile) }]);
+  assert.deepEqual(stored().accounts, [{ email: 'imported@example.test', renewalSource: 'oauth', value: encoded(profile) }]);
   assert.deepEqual((await accounts.list()).accounts, [{ email: 'imported@example.test', current: false }]);
 
   await accounts.switchTo('imported@example.test');
@@ -695,8 +695,8 @@ test('restoring replaces a saved incomplete account and removes matching token a
 
   assert.deepEqual(await accounts.restore(profile), { email: 'saved@example.test', current: false });
   assert.deepEqual(stored().accounts, [
-    { email: 'saved@example.test', value: encoded(profile) },
-    { email: 'current@example.test', value: slot.value },
+    { email: 'saved@example.test', renewalSource: 'oauth', value: encoded(profile) },
+    { email: 'current@example.test', renewalSource: 'native', value: slot.value },
   ]);
   assert.equal(slot.writes, 0);
   assert.equal(restart.count, 0);
@@ -711,7 +711,7 @@ test('restoring preserves the current native credential and rejects credentials 
   assert.deepEqual(await accounts.restore(payload('current@example.test', 'other-token')),
     { email: 'current@example.test', current: true });
   await assert.rejects(accounts.restore(payload('alias@example.test', 'current-token')), /另一个已保存/);
-  assert.deepEqual(stored().accounts, [{ email: 'current@example.test', value: current }]);
+  assert.deepEqual(stored().accounts, [{ email: 'current@example.test', renewalSource: 'native', value: current }]);
   assert.equal(slot.value, current);
   assert.equal(slot.writes, 0);
   assert.equal(restart.count, 0);

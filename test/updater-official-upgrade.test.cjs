@@ -870,3 +870,77 @@ test('update guidance distinguishes a kernel downgrade from an interrupted swap'
   await dialogs.showPreviousSwapFailure({ recoveryPath: '/fixture/recover-update.sh', error: 'fixture failure' });
   assert.match(calls.at(-1).detail, /fixture failure[\s\S]*recover-update\.sh/);
 });
+
+test('manual update can use system networking for the rest of one operation', async t => {
+  const h = await createTestHarness(t, { supportedAg: ['2.37.0'] });
+  let prompts = 0;
+  let attempts = 0;
+  const system = 'http://system.test:8888';
+  const updater = h.makeUpdater({
+    promptConfirmUpdate: async () => true,
+    promptSystemRetry: async () => { prompts++; return true; },
+  }, {
+    updateNetwork: () => ({
+      fetchImpl: async () => { attempts++; throw new Error('net::ERR_PROXY_CONNECTION_FAILED'); },
+      retrySystem: () => ({
+        fetchImpl: h.fetchImpl,
+        resolveProxy: () => ({ type: 'http', url: system }),
+      }),
+    }),
+    fetchImpl: async () => assert.fail('unexpected default session'),
+    onBuildEnv(env) {
+      assert.equal(env.HTTPS_PROXY, system);
+      assert.equal(env.npm_config_https_proxy, system);
+      assert.equal(env.npm_config_proxy, system);
+    },
+  });
+  await updater.checkForUpdates(false);
+  assert.equal(prompts, 0);
+  await updater.checkForUpdates(true);
+  assert.equal(attempts, 2);
+  assert.equal(prompts, 1);
+  assert.equal(h.fetchCalls.length, 2);
+  assert.equal(h.buildCalls.length, 1);
+  assert.equal(h.states.at(-1).type, UpdateState.Ready);
+});
+
+test('declining the system retry ends the check without another dialog or a route change', async t => {
+  const h = await createTestHarness(t);
+  const prompts = [];
+  const updater = h.makeUpdater({
+    promptSystemRetry: async () => { prompts.push('retry'); return false; },
+    showCheckError: async () => prompts.push('error'),
+  }, {
+    updateNetwork: () => ({
+      fetchImpl: async () => { throw new Error('net::ERR_TIMED_OUT'); },
+      retrySystem: () => prompts.push('system'),
+    }),
+  });
+  await updater.checkForUpdates(true);
+  assert.deepEqual(prompts, ['retry']);
+  assert.equal(h.states.at(-1).type, UpdateState.Idle);
+  assert.equal(h.fetchCalls.length, 0);
+});
+
+test('unsupported custom build route offers one system attempt and retains the confirmed asset', async t => {
+  const h = await createTestHarness(t, { supportedAg: ['2.37.0'] });
+  const prompts = [];
+  const updater = h.makeUpdater({
+    promptConfirmUpdate: async () => { prompts.push('confirm'); return true; },
+    promptSystemRetry: async () => { prompts.push('retry'); return true; },
+    showBuildError: async message => prompts.push(message),
+  }, {
+    updateNetwork: () => ({
+      fetchImpl: h.fetchImpl,
+      resolveProxy: () => ({ type: 'socks5', url: 'socks5://proxy.test:1080' }),
+      retrySystem: () => ({
+        fetchImpl: async () => { throw new Error('net::ERR_CONNECTION_RESET'); },
+        resolveProxy: () => ({ type: 'direct' }),
+      }),
+    }),
+  });
+  await updater.checkForUpdates(true);
+  assert.deepEqual(prompts, ['confirm', 'retry', 'net::ERR_CONNECTION_RESET']);
+  assert.equal(h.states.at(-1).type, UpdateState.Downloaded);
+  assert.equal(h.buildCalls.length, 0);
+});

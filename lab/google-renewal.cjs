@@ -24,9 +24,18 @@ function needsSavedRenewal(row, credential, margin) {
   return !credential.expiry || needsRefresh(credential, margin);
 }
 
+// Only account-store metadata can select an imported login. Never trust a backup's own flags.
+function renewalSource(row) {
+  if (row.renewalSource === 'native' || row.renewalSource === 'oauth') return row.renewalSource;
+  if (row.imported === true) return 'oauth';
+  if (Number.isFinite(row.nativeVerifiedAt)) return 'native';
+  return undefined;
+}
+
 function matchesRenewal(row, job) {
   return Boolean(row && job && !job.removed && row.value === job.value &&
-    row.pendingRefreshToken === job.pendingRefreshToken && row.nativeVerifiedAt === job.nativeVerifiedAt);
+    row.pendingRefreshToken === job.pendingRefreshToken && row.nativeVerifiedAt === job.nativeVerifiedAt &&
+    renewalSource(row) === renewalSource(job));
 }
 function pausedRenewal(row) {
   if (!row.reauthRequired) return undefined;
@@ -59,13 +68,28 @@ function markRenewed(row, credential, verifiedNativeSession) {
 }
 
 async function refreshStoredAccount(token, options) {
-  if (!isConfigured()) {
+  const native = () => {
+    options.onRoute?.('native');
     return require('./google-native-refresh.cjs').refreshWithLanguageServer(token, options);
-  }
+  };
+  const source = options.renewalSource;
+  if (!isConfigured() || source === 'native' || (!source && options.savedProfile?.unified === true)) return native();
+  options.onRoute?.('oauth');
   // A candidate is local to this exact saved credential. Never install it until both checks pass.
   const pending = options.pendingVerification;
-  const candidate = pending?.expiresAt > Date.now() + 60_000
-    ? pending : await requestGoogleToken(token, options);
+  let candidate = pending;
+  if (!(pending?.expiresAt > Date.now() + 60_000)) {
+    try {
+      candidate = await requestGoogleToken(token, options);
+    } catch (error) {
+      // Older stores did not record login provenance. Retry only an explicit client refusal,
+      // never a transport failure, an invalid grant or a failure after token exchange.
+      if (source || error.renewalStage !== 'token' || error.oauth?.format !== 'oauth' ||
+          error.oauth.code !== 'unauthorized_client' || ![400, 401].includes(error.httpStatus)) throw error;
+      if (!await options.canUseNative?.()) throw error;
+      return native();
+    }
+  }
   try {
     return await verifyGoogleToken(candidate, token, options);
   } catch (error) {
@@ -85,6 +109,7 @@ function renewalFailure(job, error, previous) {
   const retryAt = reauth ? Infinity : Date.now() + delay;
   const message = error.renewalHint || (reauth ? '请重新登录这个 Google 账号。' : '自动续期未成功，点「切换」可重试。');
   return {
+    renewalSource: renewalSource(job), route: job.route,
     value: job.value, pendingRefreshToken: job.pendingRefreshToken, nativeVerifiedAt: job.nativeVerifiedAt,
     pendingVerification: job.pendingVerification, attempts, retryAt, rejected: job.rejected,
     message: job.background || job.rejected || reauth || previous?.message ? message : undefined,
@@ -93,5 +118,5 @@ function renewalFailure(job, error, previous) {
 
 module.exports = {
   REFRESH_MARGIN, needsRefresh, needsSavedRenewal, matchesRenewal, pausedRenewal,
-  backgroundPriority, markRenewed, refreshStoredAccount, renewalFailure,
+  backgroundPriority, markRenewed, refreshStoredAccount, renewalFailure, renewalSource,
 };

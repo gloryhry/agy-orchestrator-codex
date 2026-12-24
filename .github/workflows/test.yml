@@ -5,12 +5,18 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      lane:
+        description: 'Test lane: all (default), non-macos, or macos.'
+        type: string
+        default: all
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: inputs.lane != 'macos'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -34,6 +40,7 @@ jobs:
       - run: python3 -m py_compile scripts/*.py
 
   windows-cli-entry:
+    if: inputs.lane != 'macos'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,16 +61,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: Linux
-            runner: ubuntu-24.04-arm
-            python: python3
-          - os: Windows
-            runner: windows-11-arm
-            python: python
-          - os: macOS
-            runner: macos-15
-            python: python3
+        include: >-
+          ${{ fromJSON(inputs.lane == 'macos' &&
+              '[{"os":"macOS","runner":"macos-15","python":"python3"}]' ||
+              inputs.lane == 'non-macos' &&
+              '[{"os":"Linux","runner":"ubuntu-24.04-arm","python":"python3"},{"os":"Windows","runner":"windows-11-arm","python":"python"}]' ||
+              '[{"os":"Linux","runner":"ubuntu-24.04-arm","python":"python3"},{"os":"Windows","runner":"windows-11-arm","python":"python"},{"os":"macOS","runner":"macos-15","python":"python3"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

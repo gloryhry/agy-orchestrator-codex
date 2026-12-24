@@ -217,6 +217,15 @@ function overrideModelKey(label) {
   return modelKey(raw);
 }
 
+function geminiCodenameAlias(k) {
+  if (!k) return '';
+  const short = k.match(/^gemini-(neon|carbon|argon|hydrogen|helium)(-.*)?$/);
+  if (short) return 'gemini-4-' + short[1] + (short[2] || '');
+  const numbered = k.match(/^gemini-4-(neon|carbon|argon|hydrogen|helium)(-.*)?$/);
+  if (numbered) return 'gemini-' + numbered[1] + (numbered[2] || '');
+  return '';
+}
+
 function findModelRate(label, rates, { key = modelKey(label), serviceTier } = {}) {
   const inferredTier = PRICING_SPEED_SUFFIX.test(key) ? '' : normalizeServiceTier(serviceTier);
   let exactKey = overrideModelKey(label);
@@ -225,6 +234,8 @@ function findModelRate(label, rates, { key = modelKey(label), serviceTier } = {}
     exactKey = overrideModelKey(label + (inferredTier === 'ultrafast' ? ' Ultra Fast' : ' Fast'));
   }
   const tailKey = key.includes('/') ? key.slice(key.lastIndexOf('/') + 1) : '';
+  const aliasKey = geminiCodenameAlias(key);
+  const aliasTailKey = geminiCodenameAlias(tailKey);
   const matchExact = (k, custom) => k && rates.find(rate =>
     Boolean(rate.custom) === custom && (rate.model === k || rate.overrideKey === k));
   const speedSuffix = key.match(PRICING_SPEED_SUFFIX)?.[0] || '';
@@ -246,12 +257,20 @@ function findModelRate(label, rates, { key = modelKey(label), serviceTier } = {}
   return matchExact(exactKey, true)
     || matchExact(key, true)
     || matchExact(tailKey, true)
+    || matchExact(aliasKey, true)
+    || matchExact(aliasTailKey, true)
     || matchPrefix(key, true)
     || matchPrefix(tailKey, true)
+    || matchPrefix(aliasKey, true)
+    || matchPrefix(aliasTailKey, true)
     || matchExact(key, false)
     || matchExact(tailKey, false)
+    || matchExact(aliasKey, false)
+    || matchExact(aliasTailKey, false)
     || matchPrefix(key, false)
     || matchPrefix(tailKey, false)
+    || matchPrefix(aliasKey, false)
+    || matchPrefix(aliasTailKey, false)
     || null;
 }
 

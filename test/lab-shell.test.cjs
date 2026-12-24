@@ -208,7 +208,11 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
     discover: async input => { calls.push(input); return [model]; },
     saveDiscovered: async input => {
       calls.push(input);
-      const saved = nextSaved ? nextSaved() : savedModel('new-api', model.id, baseUrl, 'api');
+      const source = input.connectionId ? rows.find(r => r.id === input.connectionId) : null;
+      const saved = nextSaved ? nextSaved() : {
+        ...savedModel('new-api', input.models[0].id, source?.baseUrl || input.baseUrl || baseUrl, 'api'),
+        ...((source?.wireApi || input.wireApi) ? { wireApi: source?.wireApi || input.wireApi } : {}),
+      };
       rows.push(saved);
       return [saved];
     },
@@ -263,14 +267,35 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   assert.equal(findButton(picker, 'Add selected').disabled, false);
   await submitModel(picker, model);
   assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { baseUrl, apiKey: 'example-only', models: [model] });
-  assert.equal(picker.hidden, true);
-  assert.equal(endpoint.value, '');
+  assert.equal(picker.hidden, false, 'picker stays open for adding more models without refetching');
+  assert.equal(endpoint.value, baseUrl);
+  assert.equal(endpoint.disabled, true);
   assert.equal(keyInput.value, '');
-  assert.equal(filter.value, '');
+  assert.equal(keyInput.disabled, true);
+  assert.equal(keyInput.placeholder, 'Uses saved key');
+  assert.equal(findButton(body, 'New endpoint').hidden, false);
+  assert.match(picker.textContent, /Added/);
+  assert.equal(filter.value, model.id);
+  assert.equal(findButton(picker, 'Add selected').disabled, true);
   assert.equal(findNode(body, node => node.type === 'url'), endpoint);
   for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
   assert.match(body.textContent, /Saved 1 model/);
   assert.match(body.textContent, /example-model/);
+  // Closing the picker keeps the saved source active so refetching reuses connectionId.
+  calls.length = 0;
+  findButton(picker, 'Close').listeners.get('click')();
+  assert.equal(picker.hidden, true);
+  assert.equal(endpoint.value, baseUrl);
+  assert.equal(endpoint.disabled, true);
+  fetchFromForm();
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...calls.shift() }, { connectionId: 'new-api' });
+  findButton(body, 'New endpoint').listeners.get('click')();
+  assert.equal(picker.hidden, true);
+  assert.equal(endpoint.value, '');
+  assert.equal(endpoint.disabled, false);
+  assert.equal(keyInput.disabled, false);
+  assert.equal(filter.value, '');
 
   // Selecting Claude / Gemini sends wireApi and auto-detects from URL when untouched.
   const formatSelect = findNode(body, node => node.tagName === 'select' && node.attrs['aria-label'] === 'API Format');
@@ -318,15 +343,22 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   assert.deepEqual(JSON.parse(JSON.stringify(calls.shift())), {
     baseUrl: geminiUrl, apiKey: 'gem-key', wireApi: 'gemini', models: [{ id: 'gemini-2.5-pro' }], manual: true,
   });
+  // After manual save on a new endpoint, the saved source stays active for further additions.
+  assert.equal(endpoint.value, geminiUrl);
+  assert.equal(endpoint.disabled, true);
+  assert.equal(keyInput.value, '');
+  assert.equal(keyInput.placeholder, 'Uses saved key');
+  const manualRow = findNode(body, node => node.dataset.testid === 'agy-lab-manual-model');
+  assert.equal(manualRow.hidden, false);
+  findButton(body, 'New endpoint').listeners.get('click')();
 
   // Manual row stays reachable on a saved source (not only custom) and sends connectionId.
   const list = findNode(body, node => node.tagName === 'ul');
-  const fetchSavedBtn = findButton(list, 'Fetch');
+  const fetchSavedBtn = findButton(list, 'Use saved key');
   fetchSavedBtn.listeners.get('click')();
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   calls.length = 0;
-  const manualRow = findNode(body, node => node.dataset.testid === 'agy-lab-manual-model');
   assert.equal(manualRow.hidden, true);
   findButton(body, 'Add manually').listeners.get('click')();
   assert.equal(manualRow.hidden, false);
@@ -337,6 +369,13 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   await new Promise(setImmediate);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.shift())), {
     connectionId: 'api-saved', models: [{ id: 'manual-saved-model' }], manual: true,
+  });
+  assert.equal(endpoint.value, baseUrl);
+  assert.equal(findButton(body, 'New endpoint').hidden, false);
+  // Saving another model on the active saved source keeps the original connectionId.
+  await submitModel(picker, model);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.shift())), {
+    connectionId: 'api-saved', models: [model],
   });
 
   // Manual addition on a private cleartext HTTP endpoint warns about plaintext transport.
@@ -536,7 +575,7 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   assert.doesNotMatch(modelsRoot.textContent, /ChatGPT 订阅|api\.openai\.com/);
   assert.match(subscription.textContent, /Saved 1 model/);
   assert.equal(modelsRoot.hidden, false);
-  assert.equal(findButton(subscription, 'Fetch'), undefined, 'only the section header fetches subscription models');
+  assert.equal(findButton(subscription, 'Use saved key'), undefined, 'only the section header fetches subscription models');
   accounts.destroy();
 });
 

@@ -127,6 +127,17 @@ function dashboardTukeyFence(values) {
   return Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
 }
 
+function dashboardSustainedAnchor(item) {
+  return item.output >= 100 && (
+    item.streamMs >= 3000
+    || (item.streamMs >= 500 && (!(item.fullDuration > 0) || item.streamMs >= item.fullDuration * 0.5))
+  );
+}
+
+function dashboardReliableBaseline(baseline, group) {
+  return baseline.length > 0 && (group.length < 5 || baseline.length * 4 >= group.length);
+}
+
 function filterDashboardSpeedOutliers(list, { checkBurst = false } = {}) {
   const groups = new Map();
   for (const item of list) {
@@ -136,13 +147,25 @@ function filterDashboardSpeedOutliers(list, { checkBurst = false } = {}) {
   }
   const kept = new Set();
   for (const group of groups.values()) {
-    const sustained = group.filter(item => item.streamMs >= 3000 && item.output >= 100);
-    const sustainedTps = sustained.map(item => item.tps);
-    const sustainedRef = sustained.length >= 5 ? dashboardTukeyFence(sustainedTps) : Math.max(...sustainedTps);
+    const sustained = group.filter(dashboardSustainedAnchor);
+    const sustainedRef = checkBurst && dashboardReliableBaseline(sustained, group)
+      ? (sustained.length >= 5 ? dashboardTukeyFence(sustained.map(item => item.tps)) : Math.max(...sustained.map(item => item.tps)))
+      : null;
+    const medium = !sustained.length
+      ? group.filter(item => item.streamMs >= 500 && item.output >= 100)
+      : [];
+    const mediumRef = checkBurst && !sustained.length && dashboardReliableBaseline(medium, group)
+      ? (medium.length >= 5 ? dashboardTukeyFence(medium.map(item => item.tps)) : Math.max(...medium.map(item => item.tps)))
+      : null;
     const withoutBursts = group.filter(item => {
-      const short = item.streamMs < 3000 || item.output < 100;
-      return !(checkBurst && sustained.length && short && item.fullDuration > 0 && item.streamMs > 0 &&
-        item.streamMs < item.fullDuration * 0.5 && item.tps > sustainedRef * 2);
+      const isTailBurst = item.fullDuration > 0 && item.streamMs > 0 && item.streamMs < item.fullDuration * 0.5;
+      if (sustainedRef != null && !dashboardSustainedAnchor(item)) {
+        return !(isTailBurst && item.tps > sustainedRef * 2);
+      }
+      if (mediumRef != null && item.streamMs < 500) {
+        return !(isTailBurst && item.tps > mediumRef * 2);
+      }
+      return true;
     });
     const fence = dashboardTukeyFence(withoutBursts.map(item => item.tps));
     for (const item of withoutBursts) if (item.tps <= fence) kept.add(item);
@@ -157,10 +180,13 @@ function summarizeSpeedBuckets(rows = []) {
     const output = Number(r.outputTokens);
     if (!(output > 0) || !Number.isFinite(output)) continue;
     const fullDuration = requestDuration(r);
-    const streamMode = r.tpsMode === 'stream' || (r.tpsMode == null && r.streamingMs > 0 && r.tpsDurationMs === r.streamingMs);
+    const qualifiedShortStream = Number.isFinite(r.streamingMs) && r.streamingMs >= 100 && output >= 20;
+    const streamMode = r.tpsMode === 'stream'
+      || (r.tpsMode == null && r.streamingMs > 0 && r.tpsDurationMs === r.streamingMs)
+      || (r.tpsMode === 'whole' && qualifiedShortStream);
     const bufferedTail = streamMode && isBufferedTailFlush(output, r.streamingMs, fullDuration);
     const isStream = streamMode && !bufferedTail;
-    const duration = bufferedTail ? fullDuration : (r.tpsDurationMs > 0 ? r.tpsDurationMs : (isStream && r.streamingMs > 0 ? r.streamingMs : fullDuration));
+    const duration = bufferedTail ? fullDuration : (isStream && r.streamingMs > 0 ? r.streamingMs : (r.tpsDurationMs > 0 ? r.tpsDurationMs : fullDuration));
     if (!(duration > 0) || !Number.isFinite(duration)) continue;
     const tps = output * MS_PER_SECOND / duration;
     const bucket = isStream ? streamRows : wholeRows;

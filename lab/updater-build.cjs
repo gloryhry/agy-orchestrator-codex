@@ -29,6 +29,21 @@ async function resolveBuildProxyEnv(resolveProxy, signal) {
   return proxyEnvFor(first, process.env.no_proxy || process.env.NO_PROXY);
 }
 
+// npm configuration takes precedence over HTTPS_PROXY. Keep overrides local
+// to this child so a one-time system retry cannot change the main process.
+function isolatedBuildEnv(proxyEnv) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(?:npm_config_)?(?:(?:https?|all|no)_?)?proxy$/i.test(key)) delete env[key];
+  }
+  const proxy = proxyEnv.HTTPS_PROXY;
+  const bypass = proxy ? '127.0.0.1,localhost,::1' : '*';
+  return {
+    ...env, ...proxyEnv, NO_PROXY: bypass, no_proxy: bypass, npm_config_noproxy: bypass,
+    ...(proxy && { npm_config_proxy: proxy, npm_config_https_proxy: proxy }),
+  };
+}
+
 function validateBuildInfo(info, expected, subject, { allowMissingWsl = false } = {}) {
   if (!sameLabVersion(info?.labVersion, expected.labVersion) || info.antigravityVersion !== expected.antigravityVersion) {
     throw new Error(`${subject}的版本与已确认的更新目标不一致（预期 Lab v${expected.labVersion} / Antigravity ${expected.antigravityVersion}）。`);
@@ -46,7 +61,7 @@ function validateBuildInfo(info, expected, subject, { allowMissingWsl = false } 
 
 async function buildFromZip({
   evaluation, expected, localSource, workDir, cacheDir, stagedPath, logStream, signal,
-  platform, labDir, fetchImpl, allowLoopback, pythonEnsurer, zipExtractor, resolveProxy, buildRunner, onBuilding,
+  platform, labDir, fetchImpl, allowLoopback, pythonEnsurer, zipExtractor, resolveProxy, buildRunner, onBuilding, isolatedNetwork,
 }) {
   const proxyEnv = await resolveBuildProxyEnv(resolveProxy, signal);
   signal.throwIfAborted();
@@ -68,10 +83,9 @@ async function buildFromZip({
   signal.throwIfAborted();
   const oauthTempFile = evaluation.buildInfo.googleImport ? wrapGoogleOAuthForBuild(labDir, workDir) : null;
   const buildEnv = {
-    ...process.env,
+    ...(isolatedNetwork ? isolatedBuildEnv(proxyEnv) : { ...process.env, ...proxyEnv }),
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
-    ...proxyEnv,
     // Older build scripts ignore this variable, unlike a new command-line flag.
     AGY_LAB_UPDATE_CURRENT_ARCH: expected.arch,
     AGY_LAB_UPDATE_WSL_ARCH: evaluation.wslArch || '',
@@ -102,7 +116,7 @@ async function buildFromZip({
 function createDesktopBuildRunner(deps) {
   const { platform, targetWriteCheck } = deps;
   return async function prepareBuild({
-    evaluation, target, userData, cacheDir, useZh, usePowertools, controller, onBuilding, onLogOpened,
+    evaluation, target, userData, cacheDir, useZh, usePowertools, controller, onBuilding, onLogOpened, network,
   }) {
     const updaterRoot = updaterDir(userData);
     const workBase = path.join(updaterRoot, 'work');
@@ -136,7 +150,7 @@ function createDesktopBuildRunner(deps) {
         wsl: evaluation.buildInfo.wsl,
       };
       const pythonCmd = await buildFromZip({
-        ...deps, evaluation, expected, localSource: evaluation.localSource, workDir, cacheDir, stagedPath, logStream,
+        ...deps, ...network, isolatedNetwork: Boolean(network), evaluation, expected, localSource: evaluation.localSource, workDir, cacheDir, stagedPath, logStream,
         signal: controller.signal, onBuilding,
       });
       logStream.end();

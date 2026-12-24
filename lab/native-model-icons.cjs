@@ -175,7 +175,7 @@ const LEAF_ICON_RULES = [
   [/^(?:kimi|moonshot)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.kimi],
   [/^(?:minimax(?:\d|[-.\s_]|$)|abab\d)/, PROVIDER_ICONS.minimax],
   [/^(?:doubao(?:\d|[-.\s_]|$)|seed-(?:\d|coder|oss|pro|flash|thinking|vision)(?:[-.\s_]|$))/, PROVIDER_ICONS.doubao],
-  [/^(?:code)?llama(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.meta],
+  [/^(?:(?:code)?llama|muse)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.meta],
   [/^(?:open-)?(?:mistral|mixtral|codestral|pixtral|ministral|devstral|magistral|mathstral|voxtral)(?:\d|[-.\s_]|$)/, PROVIDER_ICONS.mistral],
   [/^(?:command(?:$|[-._](?:a|r(?:\d+[a-z]?)?|light|nightly|vision|reasoning|translate)(?:[-.\s_]|$))|c4ai(?:[-.\s_]|$)|aya-(?:expanse|vision|23)(?:[-.\s_]|$))/, PROVIDER_ICONS.cohere],
   [/^(?:sonar|pplx)(?:[-.\s_]|$)/, PROVIDER_ICONS.perplexity],

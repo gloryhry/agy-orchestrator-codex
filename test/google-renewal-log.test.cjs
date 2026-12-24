@@ -23,16 +23,16 @@ test('renewal log allows only diagnostic fields and locally pseudonymizes accoun
   const error = Object.assign(new Error(secret), {
     renewalHint: email, renewalStage: 'userinfo', renewalReason: 'rate_limit', httpStatus: 429,
   });
-  createRenewalLogger(dir)({ email, error, background: true, retryAt });
+  createRenewalLogger(dir)({ email, error, background: true, retryAt, route: 'native' });
   const log = createRenewalLogger(dir);
-  log({ email: email.toUpperCase(), error: { renewalStage: email, renewalReason: secret, httpStatus: secret }, retryAt: Infinity });
+  log({ email: email.toUpperCase(), route: secret, error: { renewalStage: email, renewalReason: secret, httpStatus: secret }, retryAt: Infinity });
   log({ email: 'second@example.test', error: { code: 'GOOGLE_REAUTH_REQUIRED' } });
   const [first, second, third] = read();
   assert.match(first.account, /^[a-f0-9]{24}$/);
   assert.equal(first.account, second.account);
   assert.notEqual(first.account, third.account);
   assert.deepEqual(first, {
-    time: first.time, account: first.account, source: 'background', stage: 'userinfo', reason: 'rate_limit',
+    time: first.time, account: first.account, source: 'background', route: 'native', stage: 'userinfo', reason: 'rate_limit',
     httpStatus: 429, retryAt,
   });
   assert.deepEqual(second, {

@@ -1,4 +1,5 @@
 'use strict';
+const { oauthDetails, tokenMessage } = require('./google-oauth-diagnostics.cjs');
 const { proxyFetch } = require('./proxy-transport.cjs');
 
 const fs = require('node:fs');
@@ -73,22 +74,25 @@ async function googleJson(stage, url, options, fetchImpl, parentSignal) {
     throw failure(stage, 'network', '无法连接 Google 或读取响应，请检查网络后重试。', response?.status);
   }
   const { status } = response;
-  if (status === 429 || status >= 500 || status === 408) {
-    throw failure(stage, status === 429 ? 'rate_limit' : 'unavailable', 'Google 服务暂时不可用，请稍后重试。', status);
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw failure(stage, 'malformed_response', 'Google 返回的数据格式异常，请稍后重试。', status);
+  const temporary = status === 429 || status >= 500 || status === 408;
+  const malformed = !body || typeof body !== 'object' || Array.isArray(body);
+  if (temporary || malformed) {
+    const error = temporary
+      ? failure(stage, status === 429 ? 'rate_limit' : 'unavailable', 'Google 服务暂时不可用，请稍后重试。', status)
+      : failure(stage, 'malformed_response', 'Google 返回的数据格式异常，请稍后重试。', status);
+    error.oauth = oauthDetails(response, body);
+    throw error;
   }
   return { response, body };
 }
 
-function tokenError({ status }, body) {
-  if (body?.error === 'invalid_client') return failure('token', 'invalid_client', 'Google 未接受 OAuth 客户端配置。', status);
-  if (body?.error === 'invalid_grant' || status === 401) {
-    const reason = body?.error === 'invalid_grant' ? 'invalid_grant' : 'unauthorized';
-    return failure('token', reason, 'Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。', status);
-  }
-  return failure('token', 'rejected', `Google 拒绝了令牌请求（HTTP ${status}）。`, status);
+function tokenError(response, body) {
+  const { status } = response;
+  const oauth = oauthDetails(response, body);
+  // Keep retry decisions tied to explicit OAuth errors, never to text matches.
+  let reason = status === 401 ? 'unauthorized' : 'rejected';
+  if (body.error === 'invalid_client' || body.error === 'invalid_grant') reason = body.error;
+  return Object.assign(failure('token', reason, tokenMessage(oauth, status), status), { oauth });
 }
 
 function googleTokenInfo(accessToken, fetchImpl, signal, stage = 'identity') {
@@ -107,7 +111,10 @@ async function requireDesktopScope(token, fetchImpl, signal) {
   if (scopes == null) {
     const { response, body } = await googleTokenInfo(token.access_token, fetchImpl, signal, 'scope');
     status = response.status;
-    if (!response.ok) throw failure('scope', 'rejected', `无法向 Google 核实账号授权范围（HTTP ${status}），请稍后重试。`, status);
+    if (!response.ok) {
+      const error = failure('scope', 'rejected', `无法向 Google 核实账号授权范围（HTTP ${status}），请稍后重试。`, status);
+      throw Object.assign(error, { oauth: oauthDetails(response, body) });
+    }
     scopes = body?.scope;
   }
   if (typeof scopes !== 'string' || !scopes.trim()) throw failure('scope', 'missing_scope_data', 'Google 未返回账号授权范围，请稍后重试。', status);
@@ -162,7 +169,8 @@ async function verifyGoogleToken({ token: body, expiresAt }, refreshToken, {
     headers: { authorization: `Bearer ${body.access_token}` },
   }, fetchImpl, signal);
   if (!info.response.ok) {
-    throw failure('userinfo', 'rejected', '无法读取 Google 账号信息，请使用「添加 Google 账号」重新授权。', info.response.status);
+    const error = failure('userinfo', 'rejected', '无法读取 Google 账号信息，请检查账号授权。', info.response.status);
+    throw Object.assign(error, { oauth: oauthDetails(info.response, info.body) });
   }
   const email = typeof info.body?.email === 'string' ? info.body.email.trim().toLowerCase() : '';
   if (typeof info.body.email_verified !== 'boolean' || !/^[^\s@]+@[^\s@]+$/.test(email)) {

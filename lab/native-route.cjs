@@ -9,7 +9,7 @@ const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
-const { screenReply } = require('./unoffered-tools.cjs');
+const { screenReply, isPlanningTurn, restrictPlanningTools } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -19,6 +19,7 @@ const { extractConversationId, declaredToolNames } = require('./external-activit
 const { isCompactRequest, isCountableConversationRequest } = require('./compact-config.cjs');
 const { conversationKeyOf } = require('./compact-tracker.cjs');
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
+const { createDeepSeekToolHistory } = require('./deepseek-tool-history.cjs');
 const { adaptHistoryAttachments } = require('./history-attachments.cjs');
 
 const MAX_HOST_STREAM_RETRIES = 2;
@@ -59,10 +60,10 @@ function addReportedUsage(result, usage, attemptUsageStatus) {
   }
 }
 
-async function generateWithOfferedTools(generate, options, createReply, stream, result) {
+async function generateWithOfferedTools(generate, options, createReply, stream, result, history) {
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
-  let request = options.request;
+  let request = history?.request ?? options.request;
   let sawInvalidUsage = false;
   for (;;) {
     // A screened-out tool call can finish without forwarding any payload.
@@ -70,7 +71,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
     if (stream.draining) await stream.draining;
     options.signal.throwIfAborted();
     let reply = createReply();
-    let usage, cacheWriteTokens, attemptUsageStatus, currentAttempt;
+    let usage, cacheWriteTokens, attemptUsageStatus, currentAttempt, status;
     const flushAttemptUsage = () => {
       addReportedUsage(result, usage, attemptUsageStatus);
       if (Number.isFinite(cacheWriteTokens)) {
@@ -95,6 +96,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
         canRetryStream: () => !reply.blocked && stream.canRetryStream(),
         // Counts every initiated POST attempt (including pre-send connect failures; see attempts[].failedBeforeSending).
         onPost: wire => {
+          status = undefined;
           flushAttemptUsage();
           result.postAttempts++;
           if (wire) {
@@ -117,6 +119,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
           if (reply.rejected.length || reply.dropped) reply = createReply();
         },
         onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
+          if (stage === 'http_response') status = httpStatus;
           (result.transportFailures ??= []).push({
             attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
           });
@@ -138,6 +141,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
           const screened = reply.screen(chunk);
           if (!screened) return;
           await stream.forward(screened);
+          history?.remember(screened);
         },
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
@@ -146,6 +150,11 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
       if (outcome?.recoveredToolCalls) {
         result.recoveredToolCalls = (result.recoveredToolCalls ?? 0) + outcome.recoveredToolCalls;
       }
+    } catch (error) {
+      const recovery = history?.recover(request, error, status ?? error?.httpStatus);
+      if (!recovery || !stream.canRetryStream() || stream.headersSent || options.signal.aborted) throw error;
+      request = recovery;
+      continue;
     } finally {
       // Stream usage is cumulative within a POST; count its last report once.
       flushAttemptUsage();
@@ -210,6 +219,7 @@ function createNativeRoute({
   autoReview, compact, compactTracker,
 }) {
   const hostStreamRetries = new Map();
+  const deepSeekHistory = createDeepSeekToolHistory();
 
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
@@ -243,7 +253,10 @@ function createNativeRoute({
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
     });
-    const original = structuredClone(envelope.request || {});
+    const hostRequest = structuredClone(envelope.request || {});
+    const hostTools = callableToolNames(hostRequest);
+    const planning = isPlanningTurn(hostRequest, hostTools);
+    const original = planning ? restrictPlanningTools(hostRequest, hostTools) : hostRequest;
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     const convKey = conversationKeyOf(envelope, cacheSessionId);
     let isReview = Boolean(autoReview && isAutoReviewRequest(original) && autoReview.isActive());
@@ -379,9 +392,9 @@ function createNativeRoute({
     };
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
-    const allowed = offered ?? callableToolNames(original);
+    const allowed = offered ?? (planning ? callableToolNames(original) : hostTools);
     const phaseTools = {};
-    const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools });
+    const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools, planning });
     let liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     let responseHeaders;
@@ -391,7 +404,8 @@ function createNativeRoute({
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
         signal: controller.signal, cache, onPhase: liveActivity?.update,
         onResponseHeaders: headers => { responseHeaders = headers; },
-      }, createReply, stream, result);
+      }, createReply, stream, result, deepSeekHistory(connection, request, variant.effort,
+        [stabilityId, cacheScope, sessionId || original.sessionId || extractConversationId(envelope), variant.effort]));
       if (stream.draining) await stream.draining;
       controller.signal.throwIfAborted();
       const produced = stream.sentChunk;

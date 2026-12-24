@@ -112,6 +112,7 @@ function createNativeStream(response, { geminiRest, signatureContext, controller
   return {
     forward,
     get sentChunk() { return sentChunk; },
+    get headersSent() { return response.headersSent; },
     get draining() { return draining; },
     // A heartbeat alone doesn't commit model output. Don't replay into a blocked host.
     canRetryStream: () => !sentChunk && !draining,

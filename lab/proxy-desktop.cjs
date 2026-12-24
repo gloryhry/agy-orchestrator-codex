@@ -168,6 +168,7 @@ function initProxy(app, session, {
   else app.once('ready', ready);
   desktop = {
     getProxyState,
+    customProxy: () => config?.mode === 'custom' ? config.url : undefined,
     saveProxySettings,
     languageServerProxyEnv,
     childProxyEnvFor,
@@ -185,4 +186,4 @@ function childProxyEnvFor(...args) {
   return desktop.childProxyEnvFor(...args);
 }
 
-module.exports = { initProxy, applyEnv: applyProxyEnv, languageServerProxyEnv, childProxyEnvFor };
+module.exports = { customProxy: () => desktop?.customProxy(), initProxy, applyEnv: applyProxyEnv, languageServerProxyEnv, childProxyEnvFor };

@@ -63,6 +63,23 @@ function tukeyUpperFence(values) {
   return Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
 }
 
+function isSustainedAnchor(m) {
+  return m.out >= SUSTAINED_MIN_OUTPUT && (
+    m.streamMs >= SUSTAINED_MIN_MS
+    || (m.streamMs >= MIN_STREAM_MS && (m.effectiveMs == null || m.streamMs >= m.effectiveMs * 0.5))
+  );
+}
+
+function isReliableBaseline(baseline, measured) {
+  return baseline.length > 0
+    && (measured.length < MIN_OUTLIER_SAMPLES || baseline.length * 4 >= measured.length);
+}
+
+function baselineUpperRef(baseline) {
+  const values = baseline.map(m => m.tps);
+  return baseline.length >= MIN_OUTLIER_SAMPLES ? tukeyUpperFence(values) : Math.max(...values);
+}
+
 export function filterSpeedOutliers(items, {
   groupBy, tpsOf = item => item.out * 1000 / item.streamMs,
   streamMsOf = item => item.streamMs, outOf = item => item.out,
@@ -77,14 +94,19 @@ export function filterSpeedOutliers(items, {
   }
   const kept = new Set();
   for (const measured of groups.values()) {
-    const sustained = measured.filter(m => m.streamMs >= SUSTAINED_MIN_MS && m.out >= SUSTAINED_MIN_OUTPUT);
-    const sustainedTps = sustained.map(m => m.tps);
-    const sustainedRef = sustained.length >= MIN_OUTLIER_SAMPLES
-      ? tukeyUpperFence(sustainedTps) : Math.max(...sustainedTps);
+    const sustained = measured.filter(isSustainedAnchor);
+    const sustainedRef = isReliableBaseline(sustained, measured) ? baselineUpperRef(sustained) : null;
+    const medium = sustained.length ? [] : measured.filter(m => m.streamMs >= MIN_STREAM_MS && m.out >= SUSTAINED_MIN_OUTPUT);
+    const mediumRef = !sustained.length && isReliableBaseline(medium, measured) ? baselineUpperRef(medium) : null;
     const withoutBursts = measured.filter(m => {
-      const short = m.streamMs < SUSTAINED_MIN_MS || m.out < SUSTAINED_MIN_OUTPUT;
-      return !(sustained.length && short && m.effectiveMs > 0 && m.streamMs > 0 &&
-        m.streamMs < m.effectiveMs * 0.5 && m.tps > sustainedRef * 2);
+      const isTailBurst = m.effectiveMs > 0 && m.streamMs > 0 && m.streamMs < m.effectiveMs * 0.5;
+      if (sustainedRef != null && !isSustainedAnchor(m)) {
+        return !(isTailBurst && m.tps > sustainedRef * 2);
+      }
+      if (mediumRef != null && m.streamMs < MIN_STREAM_MS) {
+        return !(isTailBurst && m.tps > mediumRef * 2);
+      }
+      return true;
     });
     const fence = tukeyUpperFence(withoutBursts.map(m => m.tps));
     for (const measurement of withoutBursts) {
@@ -104,8 +126,7 @@ function historyPoint({ request, idx, tps, out, ttftMs, usedDurationMs }, mode) 
 
 export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
   const calls = items.map(classify).filter(Boolean);
-  const sustained = calls.filter(item => item.sustainedStream);
-  const streamed = sustained.length ? sustained : calls.filter(item => item.shortStream);
+  const streamed = calls.filter(item => item.shortStream);
   const streaming = streamed.length > 0;
   let pool = streaming ? streamed : calls.filter(item => item.effectiveMs != null);
   let peak = null;
