@@ -304,9 +304,15 @@ function patchHost(src, replaceOnce) {
     `  const labSpeed = buildLabSpeedSession(parsed, { estimateCost, shortModelName, modelIdentity, rates, pricingOptions, cacheSavingsUsd });
   const modelBreakdown = buildSessionModelBreakdown(labSpeed.overall.breakdown, requests);
   return { ...parsed, turns, costUsd: labSpeed.overall.cost.totalUsd ?? (requests.length ? null : 0), cacheSavingsUsd, modelBreakdown, labSpeed, settings };`, 'priced session speed');
-  src = replaceOnce(src,
-    "import { encodeCompactRows, extractAccountSwitchTimestamps, isBufferedTailFlush, modelIdentity, summarizeResponseModels } from './dashboard.mjs';",
-    "import { encodeCompactRows, extractAccountSwitchTimestamps, modelIdentity, summarizeResponseModels } from './dashboard.mjs';", 'host model speed imports');
+  const modernImport = "import { encodeCompactRows, extractAccountSwitchTimestamps, isBufferedTailFlush, modelIdentity, modelDisplayName, summarizeResponseModels } from './dashboard.mjs';";
+  if (src.includes(modernImport)) {
+    src = replaceOnce(src, modernImport,
+      "import { encodeCompactRows, extractAccountSwitchTimestamps, modelIdentity, modelDisplayName, summarizeResponseModels } from './dashboard.mjs';", 'host model speed imports');
+  } else {
+    src = replaceOnce(src,
+      "import { encodeCompactRows, extractAccountSwitchTimestamps, isBufferedTailFlush, modelIdentity, summarizeResponseModels } from './dashboard.mjs';",
+      "import { encodeCompactRows, extractAccountSwitchTimestamps, modelIdentity, summarizeResponseModels } from './dashboard.mjs';", 'host model speed imports');
+  }
   return replaceOnce(src, "'native-sidebar-monitor.js', 'native-ui.js'", "'native-sidebar-monitor.js', 'lab-speed-ui.js', 'native-ui.js'", 'renderer bundle');
 }
 

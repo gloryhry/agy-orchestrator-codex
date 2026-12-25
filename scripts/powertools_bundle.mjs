@@ -14,6 +14,9 @@ import { adaptChatgptQuota } from './powertools_quota_adapt.mjs';
 import { adaptOverviewSources } from './powertools_overview_adapt.mjs';
 import { adaptLabIntegration } from './powertools_lab_adapt.mjs';
 import { adaptI18nBackend, adaptI18nFrontend } from './powertools_i18n_adapt.mjs';
+import { adaptAutoAllowI18n } from './powertools_auto_allow_adapt.mjs';
+import { adaptDomI18n } from './powertools_dom_i18n_adapt.mjs';
+import { adaptLabBranding } from './powertools_branding_adapt.mjs';
 import { adaptRiskyBackend, adaptRiskyFrontend } from './powertools_risky_adapt.mjs';
 
 const REQUIRED_SOURCE_FILES = JSON.parse(readFileSync(new URL('./powertools-required.json', import.meta.url), 'utf8'));
@@ -213,7 +216,7 @@ async function adaptBackendModules(libDir) {
           else if (request.method === 'update.dismiss' || request.method === 'update.localizeNotes') reply = { ok: true, notes: '', labManaged: true };
           else if (request.method === 'update.install') throw new Error('请通过 AGY Lab 内置更新功能检查和安装更新');
           else if (request.method === 'proxy.status') reply = { configured: false, active: false, mismatch: false, reason: 'disabled', isRemoteSsh: false, canRelaunch: false, relaunching: false, labManaged: true };
-          else if (request.method.startsWith('proxy.')) reply = { ok: false, labManaged: true, error: 'AGY Lab 不支持 Powertools 独立代理' };
+          else if (request.method.startsWith('proxy.')) reply = { ok: false, labManaged: true, error: 'AGY Lab 不支持独立代理覆盖' };
           else if (request.method.startsWith('launcher.')) reply = { ok: false, supported: false, installed: false, labManaged: true };
           else if (request.method === 'accounts.list' || request.method === 'accounts.syncActive') reply = { accounts: [], activeId: '', vaultSupported: false, labManaged: true };
           else if (request.method === 'accounts.autoSwitchCandidate') reply = { candidate: null, candidates: [], cooldownRemainingMs: 0, labManaged: true };
@@ -403,7 +406,7 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       '      const aboutSearchTerms=[',
-      "      const aboutSearchTerms=globalThis.__agyLabManaged?[text('关于','About'),'About','Agy Powertools','MIT']:[",
+      "      const aboutSearchTerms=globalThis.__agyLabManaged?[text('关于','About'),'About','AGY Lab','Agy Powertools','MIT']:[",
       'native-panels.js aboutSearchTerms',
     );
     src = replaceOnce(
@@ -416,7 +419,7 @@ async function adaptFrontendModules(libDir) {
         const validUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password;}catch{return false;}};
         const projectName=validUrl(project.githubUrl)?h('a',{href:project.githubUrl,target:'_blank',rel:'noopener noreferrer','data-testid':'agy-project-link',className:'inline-flex items-center gap-1.5 text-foreground hover:underline rounded-sm focus-visible:outline-2 outline-ring'},project.name,icon('open_in_new',14,{'aria-hidden':true})):h('span',{'data-testid':'agy-project-name'},project.name);
         const labelNode=h('span',{className:'pt-about-head'},projectName,h('span',{className:'pt-about-ver'},'v',h('span',{'data-testid':'agy-about-version'},env.version)));
-        const desc=text('已集成于 AGY Lab（MIT 许可）。实验功能默认关闭，可在「实验与风险」中逐项开启。账号与应用更新由 AGY Lab 管理。','Integrated into AGY Lab (MIT License). Experimental features are off by default and can be enabled separately under Experimental & Risky. AGY Lab manages accounts and updates.');
+        const desc=text('AGY Lab 增强界面基于 Agy Powertools（MIT 许可）构建。实验功能默认关闭，可在「实验与风险」中逐项开启；账号与更新由 AGY Lab 管理。','AGY Lab enhanced UI is built on Agy Powertools (MIT License). Experimental features are off by default under Experimental & Risky. Accounts and updates are managed by AGY Lab.');
         return section(text('关于','About'),h(TP,null,h(UP,{label:labelNode,description:desc,'data-testid':'agy-setting-row-project'})));
       }`,
       'native-panels.js About Lab attribution',
@@ -619,6 +622,9 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   await adaptLabIntegration(libDir, { patchFile, replaceOnce });
   await adaptI18nBackend(libDir, { patchFile, replaceOnce });
   await adaptI18nFrontend(libDir, { patchFile, replaceOnce });
+  await adaptAutoAllowI18n(libDir, { patchFile, replaceOnce });
+  await adaptDomI18n(libDir, { patchFile, replaceOnce });
+  await adaptLabBranding(libDir, { patchFile, replaceOnce });
 
   const pkg = JSON.parse(await readFile(path.join(outputDir, 'package.json'), 'utf8'));
   const sourceHash = createHash('sha256').update(rendererSource).digest('hex');

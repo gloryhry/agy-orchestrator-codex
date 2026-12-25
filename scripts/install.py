@@ -262,23 +262,23 @@ def bundled_powertools():
 
 
 def ask_powertools():
-    """Ask interactively whether to enable the bundled Agy Powertools UI. Defaults to no."""
+    """Ask interactively whether to enable the bundled AGY Lab enhanced UI. Defaults to no."""
     if not sys.stdin.isatty():
         return False
     try:
-        answer = input("是否启用 Agy Powertools 增强界面？[y/N]：").strip().lower()
+        answer = input("是否启用 AGY Lab 增强界面？[y/N]：").strip().lower()
     except EOFError:
         return False
     return answer in {"y", "yes", "是"}
 
 
 def ask_ui_choice(*, has_powertools=True):
-    """Ask interactively between native official multi-language UI and Agy Powertools."""
+    """Ask interactively between native official multi-language UI and AGY Lab enhanced UI."""
     if not sys.stdin.isatty() or not has_powertools:
         return "default"
     print("请选择界面模式：")
     print("  1. 原版原生界面（默认，已内置官方多语言自动识别）")
-    print("  2. Agy Powertools 增强界面（用量统计、会话分支、官方多语言切换等）")
+    print("  2. AGY Lab 增强界面（用量统计、会话分支、官方多语言切换等）")
     while True:
         try:
             answer = input("请输入选项 [1/2]（默认 1）：").strip().lower()
@@ -320,9 +320,9 @@ def main():
     parser.add_argument("--install-dir", type=Path, help="独立版的安装位置（父目录）")
     parser.add_argument(
         "--powertools", nargs="?", const=USE_BUNDLED_POWERTOOLS, default=None, type=Path,
-        help="可选：启用 Agy Powertools 增强界面（可附带项目目录）",
+        help="可选：启用 AGY Lab 增强界面（可附带项目目录）",
     )
-    parser.add_argument("--no-powertools", action="store_true", help="不启用 Agy Powertools，即使安装包已内置")
+    parser.add_argument("--no-powertools", action="store_true", help="不启用 AGY Lab 增强界面，即使安装包已内置")
     parser.add_argument("--linux-server", type=Path, help="可选：同版本 Linux x64 语言服务")
     parser.add_argument("--linux-server-arm64", type=Path, help="可选：同版本 Linux ARM64 语言服务")
     parser.add_argument("--no-ssh", action="store_true", help="构建不支持 SSH 远程主机的版本")

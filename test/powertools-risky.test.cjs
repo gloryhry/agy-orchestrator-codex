@@ -246,6 +246,7 @@ async function checkForkRevocation(lib) {
   const settings = { enabled: true, labSideQuestionFork: true };
   const context = vm.createContext({
     __agyLabManaged: true, __agyPowertools: { settings },
+    SAFE_CONVERSATION_ID_RE: /^[a-zA-Z0-9._~-]+$/,
     service: () => ({ forkConversation: () => pending.promise, startCascade: () => { started++; } }),
     isSubagentForkError: () => true,
     forkViaSideQuestion: async () => { started++; },

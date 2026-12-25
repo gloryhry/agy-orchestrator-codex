@@ -271,12 +271,10 @@ function patchNativeQuotaSync(src, replaceOnce) {
     `      if (isForce && refreshQuota) refreshCodexQuota(true);
       if (typeof syncNativeStoreQuota === 'function') syncNativeStoreQuota();
       const nowMs = Date.now();`, 'read native quota while loading dashboard');
-  const periodicTildeGuard = src.includes('      if (isUserInteracting()) return;\n      if (options.enabled) fixSingleTildeInScope(document);\n      void refresh(true);')
-    ? '      if (options.enabled) fixSingleTildeInScope(document);\n' : '';
-  src = replaceOnce(src, `      if (isUserInteracting()) return;\n${periodicTildeGuard}      void refresh(true);\n    };\n    const timer = setInterval(periodicRefresh, 2000);`,
+  const periodicAnchor = '      void refresh(true);\n    };\n    const timer = setInterval(periodicRefresh, 2000);';
+  src = replaceOnce(src, periodicAnchor,
     `      if (globalThis.__agyLabManaged) watchNativeQuotaStore();
-      if (isUserInteracting()) return;
-${periodicTildeGuard}      syncNativeStoreQuota();
+      syncNativeStoreQuota();
       void refresh(true);
     };
     const timer = setInterval(periodicRefresh, 2000);

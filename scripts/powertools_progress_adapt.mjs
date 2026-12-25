@@ -5,8 +5,10 @@ function patchHost(src, replaceOnce) {
   src = replaceOnce(src, stamp, `${stamp}
             const labActivity = globalThis.__agyLabExternalActivity?.forConversation(cid) ?? null;
             const labActivityStamp = globalThis.__agyLabExternalActivity?.fingerprintFor(cid) ?? '';`, 'external progress snapshot');
-  src = replaceOnce(src, 'JSON.stringify([filesStamp, execStamp, pricingMode, date, fxRates])',
-    'JSON.stringify([filesStamp, execStamp, labActivityStamp, pricingMode, date, fxRates])', 'external progress cache stamp');
+  const stampKey = src.includes('JSON.stringify([sourceStamp, execStamp, pricingMode, date, fxRates])')
+    ? 'sourceStamp' : 'filesStamp';
+  src = replaceOnce(src, `JSON.stringify([${stampKey}, execStamp, pricingMode, date, fxRates])`,
+    `JSON.stringify([${stampKey}, execStamp, labActivityStamp, pricingMode, date, fxRates])`, 'external progress cache stamp');
   // A cached local snapshot can already contain a newer activity from the external model stream.
   src = replaceOnce(src, 'const syncedProg = applyLocalSilentActivity(cached.payload.progress, ex, Date.now());',
     `const cachedProgress = cached.payload.progress;
@@ -17,8 +19,9 @@ function patchHost(src, replaceOnce) {
     'return execution => parseSessionData(id, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir, ...(execution === undefined ? {} : { execution }) });',
     'return (execution, labActivity) => parseSessionData(id, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir, ...(execution === undefined ? {} : { execution }), ...(labActivity === undefined ? {} : { labActivity }) });',
     'custom session progress resolver');
-  return replaceOnce(src, 'const parsed = resolve(request.execution);',
-    'const parsed = resolve(request.execution, labActivity);', 'local session progress');
+  const parsedLine = /^([ \t]*)(const )?parsed = resolve\(request\.execution\);$/m.exec(src);
+  if (!parsedLine) throw new Error('Agy Powertools adaptation anchor mismatch (local session progress)');
+  return replaceOnce(src, parsedLine[0], `${parsedLine[1]}${parsedLine[2] || ''}parsed = resolve(request.execution, labActivity);`, 'local session progress');
 }
 
 function patchParser(src, replaceOnce) {

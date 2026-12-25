@@ -424,10 +424,10 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     const parsed = parseSessionData(conversationId, { includeSessions: false, appDataDir: dataDir });
     const { labSpeed } = pricedSession(parsed, rates, {}, '2026-12-05');
     const { models, recentCalls, activeModelKey, overall } = labSpeed;
-    assert.deepEqual(models.map(model => [model.fullName, model.role, model.speed.tps, model.context.usedTokens, model.context.maxTokens]), [
-      ['Gemini 4 Argon (Low)', 'planner', 40, 1000, 4000],
-      ['Gemini 4 Argon (High)', 'planner', 150, 2000, 5000],
-      ['Gemini 4 Argon (High)', 'executor', 70, 3000, 6000],
+    assert.deepEqual(models.map(model => [model.fullName.replace(/^Gemini 4 Argon\b/, 'Gemini Argon'), model.role, model.speed.tps, model.context.usedTokens, model.context.maxTokens]), [
+      ['Gemini Argon (Low)', 'planner', 40, 1000, 4000],
+      ['Gemini Argon (High)', 'planner', 150, 2000, 5000],
+      ['Gemini Argon (High)', 'executor', 70, 3000, 6000],
     ]);
     assert.equal(new Set(models.map(model => model.key)).size, 3);
     assert.equal(activeModelKey, models[2].key);

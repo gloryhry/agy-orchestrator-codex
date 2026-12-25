@@ -273,7 +273,6 @@ const OPTIONAL = {
   Gy: short(300, has('.isCollapsed()', '.insertNodes(', 'discrete:!0')),
   createProjectMsg: short(400, has('projectResources:{resources:', 'isWorkspaceOnly:', 'fileAccessPolicy:')),
   markdown: has('plannerResponse', 'disableBrowserPreview:', 'latexFeature'),
-  convActions: has('forceStopCascadeTree:', 'deleteCascadeTrajectory:', 'handleMarkAsRead:', 'handleMarkAsUnread:', 'handleUnpin:'),
 };
 const REQUIRED_HOOKS = {
   resolve: short(900, has('lookupCustomModelInfo', 'customModelInfoOverride', 'checkpointConfig=void 0')),
@@ -284,6 +283,7 @@ const OPTIONAL_HOOKS = {
   sidebarItems: s => has('onlyShowFirstFewConvos', 'show-more-')(s) &&
     (s.includes('See all (') || has('type:"show-more"', 'chrome.i18n.getMessage(')(s)),
   nativeContextMenu: short(600, has('showContextMenu', 'Failed to display native context menu')),
+  convActions: has('forceStopCascadeTree:', 'deleteCascadeTrajectory:', 'handleMarkAsRead:', 'handleMarkAsUnread:', 'handleUnpin:'),
 };
 
 function selectBindings({ bindings, assignments }) {
@@ -304,8 +304,11 @@ function selectBindings({ bindings, assignments }) {
     const name = select(key, matches, key in REQUIRED_HOOKS, true);
     if (!name) continue;
     const entry = bindings.get(name);
-    if (entry.kind !== 'function') missing.push(`${key} (${name} is not a top-level function declaration)`);
-    else hooks.add(name);
+    if (!['function', 'var', 'let'].includes(entry.kind)) {
+      missing.push(`${key} (${name} is not a writable top-level binding)`);
+    } else {
+      hooks.add(name);
+    }
     if (key !== 'resolve') continue;
     const clone = entry.body.match(/=([\w$]+)\([\w$]+\.CascadeConfigSchema,/)?.[1];
     if (clone && DIRECT_CALLABLE.test(bindings.get(clone)?.body ?? '')) exports.add(clone);

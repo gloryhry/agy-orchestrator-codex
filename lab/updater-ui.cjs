@@ -240,7 +240,7 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       const uiCompatWarning = evaluation.latestAgZhIncompatible
         ? `注意：新版中文补丁暂未适配 Antigravity ${latestAg}，升级原版后将只能以英文界面构建。`
         : (evaluation.latestAgPowertoolsIncompatible
-          ? `注意：新版 Agy Powertools 暂未适配 Antigravity ${latestAg}，升级原版后将只能以英文界面构建。`
+          ? `注意：新版 AGY Lab 增强界面暂未适配 Antigravity ${latestAg}，升级原版后将只能以原生界面构建。`
           : '');
       const detail = [guidance, instructions, uiCompatWarning, summary ? `\n${summary}` : ''].filter(Boolean).join('\n');
       const buttons = evaluation.canUpdateLabOnly ? [action, '暂不升级原版，仅更新 Lab', '稍后'] : [action, '稍后'];
@@ -296,8 +296,8 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
     async promptPowertoolsIncompatible(evaluation) {
       const { response } = await show({
         type: 'warning',
-        title: 'Agy Powertools 暂未适配',
-        message: `AGY Lab v${evaluation.release.labVersion} 内置的 Agy Powertools 暂未适配 Antigravity ${evaluation.targetAg}`,
+        title: 'AGY Lab 增强界面暂未适配',
+        message: `AGY Lab v${evaluation.release.labVersion} 的增强界面暂未适配 Antigravity ${evaluation.targetAg}`,
         detail: '可以暂缓更新等待适配，或先以原版原生界面更新。',
         buttons: ['暂缓更新', '以原生界面更新', '查看发布说明'],
         defaultId: 0,
