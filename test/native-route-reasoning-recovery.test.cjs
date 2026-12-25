@@ -143,13 +143,33 @@ test('leave other models, protocols, disabled thinking and existing user follow-
   const { connection, send } = fixture(async ({ request }) => { seen = request.contents; });
   await send(history, 's', 'none');
   assert.deepEqual(seen, history);
+  connection.wireApi = 'responses';
+  await send(history, 's', 'none');
+  assert.deepEqual(seen, history);
+  connection.wireApi = 'chat';
   await send([...history, user]);
   assert.deepEqual(seen, [...history, user]);
-  connection.wireApi = 'responses';
+  connection.wireApi = 'anthropic';
+  await send(history);
+  assert.deepEqual(seen, history);
+  connection.wireApi = 'gemini';
   await send(history);
   assert.deepEqual(seen, history);
   connection.wireApi = 'chat';
+  connection.authType = 'siwc';
+  await send(history);
+  assert.deepEqual(seen, history);
+  delete connection.authType;
+  connection.baseUrl = 'https://api.openai.com/v1';
+  connection.wireApi = 'responses';
+  await send(history);
+  assert.deepEqual(seen, history);
+  connection.baseUrl = 'https://example.test';
+  connection.wireApi = 'chat';
   connection.model = 'other-model';
+  await send(history);
+  assert.deepEqual(seen, history);
+  connection.wireApi = 'responses';
   await send(history);
   assert.deepEqual(seen, history);
 });
@@ -392,4 +412,305 @@ test('Google-mode and local-mode CLI restore Chat Completions reasoning on first
     assert.equal(assistant.reasoning_content, 'CLI 思考：检查文件。');
     assert.equal(turn2.response.writes.join('').includes(prompt), false);
   }
+});
+
+function responsesSse(output) {
+  const events = [{ type: 'response.completed', response: { status: 'completed', output } }];
+  return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n',
+    { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('DeepSeek Responses bridges foreign planner results and isolates chat/responses issued history', async context => {
+  const responsesConnection = {
+    id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'deepseek-flash',
+    baseUrl: 'https://api.deepseek.com', apiKey: 'fixture-api-key', wireApi: 'responses',
+  };
+  const sent = [];
+  let round = 0;
+  mockUpstream(context, async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    if (url.endsWith('/chat/completions')) {
+      return chatSse([{ choices: [{ index: 0, delta: {
+        tool_calls: [{ index: 0, id: 'chat-call', function: { name: 'read_file', arguments: '{}' } }],
+      }, finish_reason: 'tool_calls' }] }]);
+    }
+    round++;
+    if (round === 2) {
+      return responsesSse([
+        { type: 'function_call', call_id: 'own-call', name: 'read_file', arguments: '{"path":"own.txt"}' },
+      ]);
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+  });
+  const { send } = fixture(undefined, { connections: [responsesConnection] });
+
+  // Foreign planner results bridge with a trailing user turn without mutating history.
+  const { response, stats } = await send(history, 's', 'max');
+  assert.equal(response.status, 200);
+  assert.equal(stats.postAttempts, 1);
+  assert.equal(stats.generations, 1);
+  assert.equal(history.length, 3);
+  assert.deepEqual(sent.at(-1).input, [
+    { role: 'user', content: 'read' },
+    { type: 'function_call', call_id: 'a', name: 'read_file', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'a', output: '{"output":"ok"}' },
+    { role: 'user', content: prompt },
+  ]);
+
+  // Turn 1 emitted own-call on Responses; mixed parallel ownership with a planner result still bridges.
+  const turn1 = await send([user], 's', 'max');
+  assert.equal(turn1.response.status, 200);
+  const storedCall = emittedParts(turn1.response).find(part => part.functionCall?.id === 'own-call');
+  assert.ok(storedCall);
+  const mixed = await send([
+    user,
+    { role: 'model', parts: [storedCall, call('planner-call')] },
+    { role: 'model', parts: [result('own-call'), result('planner-call')] },
+  ], 's', 'max');
+  assert.equal(mixed.response.status, 200);
+  assert.equal(mixed.stats.postAttempts, 1);
+  assert.equal(sent.at(-1).input.at(-1).content, prompt);
+
+  // Switching the same connection from chat to responses does not reuse chat issued fingerprints.
+  responsesConnection.wireApi = 'chat';
+  const chatTurn = await send([user], 's', 'max');
+  assert.equal(chatTurn.response.status, 200);
+  const chatCalls = emittedParts(chatTurn.response).filter(part => part.functionCall);
+  assert.ok(chatCalls.length);
+  assert.equal(chatCalls[0].functionCall.id, 'chat-call');
+  responsesConnection.wireApi = 'responses';
+  const switchedHistory = [
+    user,
+    { role: 'model', parts: chatCalls },
+    { role: 'model', parts: chatCalls.map(part => result(part.functionCall.id)) },
+  ];
+  const switched = await send(switchedHistory, 's', 'max');
+  assert.equal(switched.response.status, 200, switched.response.writes.join(''));
+  assert.equal(switched.stats.postAttempts, 1);
+  assert.equal(sent.at(-1).input.at(-1).content, prompt);
+});
+
+test('DeepSeek Responses recovers once on 400 reasoning_text refusal and bridges after restart', async context => {
+  const connection = {
+    id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'deepseek-flash',
+    baseUrl: 'https://api.deepseek.com', apiKey: 'fixture-api-key', wireApi: 'responses',
+  };
+  const payloads = [];
+  let mode = 'tool';
+  mockUpstream(context, async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    payloads.push(payload);
+    if (mode === 'tool') {
+      mode = 'recover';
+      return responsesSse([
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: '思考中' }] },
+        { type: 'function_call', call_id: 'call-a', name: 'read_file', arguments: '{"path":"a.txt"}' },
+      ]);
+    }
+    if (mode === 'recover') {
+      if (payload.input.at(-1)?.content === prompt) {
+        return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+      }
+      return Response.json({
+        error: { message: missing, type: 'invalid_request_error', code: 'invalid_request_error' },
+      }, { status: 400 });
+    }
+    if (mode === 'double400') {
+      return Response.json({
+        error: { message: missing, type: 'invalid_request_error', code: 'invalid_request_error' },
+      }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+  });
+
+  const { send } = fixture(undefined, { connections: [connection] });
+  const turn1 = await send([user], 's', 'max');
+  const storedCallA = emittedParts(turn1.response).find(part => part.functionCall?.id === 'call-a');
+  assert.ok(storedCallA);
+
+  // Same process: issued call has no encrypted reasoning, so POST 1 does not bridge,
+  // upstream returns 400 reasoning_text, and recover() retries once with the user turn.
+  const turn2 = await send([
+    user,
+    { role: 'model', parts: [storedCallA] },
+    { role: 'model', parts: [result('call-a')] },
+  ], 's', 'max');
+  assert.equal(turn2.response.status, 200);
+  assert.equal(turn2.stats.postAttempts, 2);
+  assert.equal(turn2.stats.generations, 2);
+  assert.equal(payloads[1].input.at(-1).type, 'function_call_output');
+  assert.equal(payloads[2].input.at(-1).content, prompt);
+  assert.deepEqual(payloads[2].input.slice(0, -1), payloads[1].input);
+
+  // A second 400 refusal surfaces HTTP 400 without a third attempt.
+  const beforeDouble = payloads.length;
+  mode = 'double400';
+  const refused = await send([
+    user,
+    { role: 'model', parts: [storedCallA] },
+    { role: 'model', parts: [result('call-a')] },
+  ], 's', 'max');
+  assert.equal(refused.response.status, 400);
+  assert.equal(refused.stats.postAttempts, 2);
+  assert.equal(refused.stats.generations, 2);
+  assert.equal(payloads.length, beforeDouble + 2);
+  assert.ok(refused.response.writes.join('').includes(missing));
+
+  // Fresh route (process restart) with empty issued state proactively bridges on POST 1.
+  mode = 'ok';
+  const restarted = fixture(undefined, { connections: [connection] });
+  const turn3 = await restarted.send([
+    user,
+    { role: 'model', parts: [storedCallA] },
+    { role: 'model', parts: [result('call-a')] },
+  ], 's', 'max');
+  assert.equal(turn3.response.status, 200);
+  assert.equal(turn3.stats.postAttempts, 1);
+  assert.equal(turn3.stats.generations, 1);
+  assert.equal(payloads.at(-1).input.at(-1).content, prompt);
+});
+
+test('DeepSeek Responses replays encrypted reasoning after restart and bridges on cross-connection/key/session handoff', async context => {
+  const file = signatureFile(context);
+  const primary = {
+    id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'deepseek-flash',
+    baseUrl: 'https://api.deepseek.com', apiKey: 'fixture-api-key', wireApi: 'responses',
+  };
+  const other = { ...primary, id: 'other-connection' };
+  const sent = [];
+  let first = true;
+  mockUpstream(context, async (_url, options) => {
+    sent.push(JSON.parse(options.body));
+    if (first) {
+      first = false;
+      return responsesSse([
+        { type: 'reasoning', encrypted_content: 'opaque-state' },
+        { type: 'function_call', call_id: 'call-a', name: 'read_file', arguments: '{"path":"a"}' },
+      ]);
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+  });
+
+  const store = new SignatureStore(file);
+  const initial = fixture(undefined, { signatures: store, connections: [primary] });
+  const turn1 = await initial.send([user], 's', 'max');
+  const storedCallA = emittedParts(turn1.response).find(part => part.functionCall?.id === 'call-a');
+  assert.ok(storedCallA);
+  assert.equal(storedCallA.thoughtSignature, PLACEHOLDER_SIGNATURE);
+
+  const strippedCall = {
+    functionCall: { name: 'read_file', args: { path: 'a' } },
+    thoughtSignature: storedCallA.thoughtSignature,
+  };
+  const strippedResult = { functionResponse: { name: 'read_file', response: { output: 'ok' } } };
+  const strippedHistory = [
+    user,
+    { role: 'model', parts: [strippedCall] },
+    { role: 'model', parts: [strippedResult] },
+  ];
+
+  // Fresh SignatureStore + fresh route (app restart) + stripped IDs replays encrypted reasoning without bridging.
+  const restarted = fixture(undefined, { signatures: new SignatureStore(file), connections: [primary] });
+  const turn2 = await restarted.send(strippedHistory, 's', 'max');
+  assert.equal(turn2.response.status, 200);
+  assert.equal(turn2.stats.postAttempts, 1);
+  assert.equal(turn2.stats.generations, 1);
+  const replayed = sent.at(-1).input;
+  assert.equal(replayed.some(item => item.role === 'user' && item.content === prompt), false);
+  const reasoningIndex = replayed.findIndex(item => item.type === 'reasoning' && item.encrypted_content === 'opaque-state');
+  const callIndex = replayed.findIndex(item => item.type === 'function_call' && item.call_id === 'call-a');
+  const outputIndex = replayed.findIndex(item => item.type === 'function_call_output' && item.call_id === 'call-a');
+  assert.ok(reasoningIndex >= 0 && callIndex > reasoningIndex && outputIndex === callIndex + 1);
+
+  // Cross-connection, cross-key, and cross-session handoffs do not leak encrypted_content and bridge proactively.
+  const historyWithId = [
+    user,
+    { role: 'model', parts: [storedCallA] },
+    { role: 'model', parts: [result('call-a')] },
+  ];
+  for (const [label, targetConnections, sessionId] of [
+    ['cross-connection', [other], 's'],
+    ['cross-key', [{ ...primary, apiKey: 'different-key' }], 's'],
+    ['cross-session', [primary], 'other-session'],
+  ]) {
+    const client = fixture(undefined, { signatures: store, connections: targetConnections });
+    const turn = await client.send(historyWithId, sessionId, 'max');
+    assert.equal(turn.response.status, 200, label);
+    assert.equal(turn.stats.postAttempts, 1, label);
+    assert.equal(turn.stats.generations, 1, label);
+    const input = sent.at(-1).input;
+    assert.equal(input.some(item => item.encrypted_content), false, `${label} leaked encrypted_content`);
+    assert.equal(input.at(-1)?.role, 'user', label);
+    assert.equal(input.at(-1)?.content, prompt, label);
+  }
+});
+
+test('other OpenAI-compatible chat/responses models do not pre-bridge but recover once on explicit missing reasoning 400', async context => {
+  const sent = [];
+  let mode = 'ok';
+  let unrelated400 = false;
+  mockUpstream(context, async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body) });
+    if (unrelated400) {
+      return Response.json({ error: { message: 'invalid tool schema', type: 'invalid_request_error', code: 'invalid_request_error' } }, { status: 400 });
+    }
+    if (url.endsWith('/chat/completions')) {
+      const messages = JSON.parse(options.body).messages;
+      if (mode === 'chat-recover' && messages.at(-1)?.role !== 'user') {
+        mode = 'chat-done';
+        return Response.json({ error: { message: 'thinking is enabled but reasoning_content is missing in assistant tool call message', type: 'invalid_request_error' } }, { status: 400 });
+      }
+      if (mode === 'chat-none-400') {
+        mode = 'chat-done';
+        return Response.json({ error: { message: missing, type: 'invalid_request_error' } }, { status: 400 });
+      }
+      return chatSse([{ choices: [{ index: 0, delta: { content: '完成' }, finish_reason: 'stop' }] }]);
+    }
+    if (mode === 'responses-recover' && JSON.parse(options.body).input.at(-1)?.content !== prompt) {
+      mode = 'responses-done';
+      return Response.json({ error: { message: missing, type: 'invalid_request_error', code: 'invalid_request_error' } }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+  });
+
+  const chatModel = {
+    id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'moonshotai/kimi-k3',
+    baseUrl: 'https://api.moonshot.cn/v1', apiKey: 'fixture-api-key', wireApi: 'chat',
+  };
+  const chatClient = fixture(undefined, { connections: [chatModel] });
+
+  // Normal 200 request does not proactively append a bridging user turn.
+  const normal = await chatClient.send(history, 's', 'max');
+  assert.equal(normal.response.status, 200);
+  assert.equal(normal.stats.postAttempts, 1);
+  assert.equal(normal.stats.generations, 1);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'tool', tool_call_id: 'a', content: '{"output":"ok"}' });
+
+  // Explicit missing reasoning_content 400 before output triggers one recovery retry.
+  mode = 'chat-recover';
+  const recovered = await chatClient.send(history, 's', 'max');
+  assert.equal(recovered.response.status, 200);
+  assert.equal(recovered.stats.postAttempts, 2);
+  assert.equal(recovered.stats.generations, 2);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'user', content: prompt });
+
+  // Unrelated 400 errors do not retry.
+  unrelated400 = true;
+  const unrelated = await chatClient.send(history, 's', 'max');
+  assert.equal(unrelated.response.status, 400);
+  assert.equal(unrelated.stats.postAttempts, 1);
+  assert.equal(unrelated.stats.generations, 1);
+  unrelated400 = false;
+
+  const responsesModel = {
+    id: '0f1e2d3c-4b5a-4968-8776-655443322111', model: 'ep-20260301-abc',
+    baseUrl: 'https://example.test', apiKey: 'fixture-api-key', wireApi: 'responses',
+  };
+  const responsesClient = fixture(undefined, { connections: [responsesModel] });
+  mode = 'responses-recover';
+  const respRecovered = await responsesClient.send(history, 's', 'max');
+  assert.equal(respRecovered.response.status, 200);
+  assert.equal(respRecovered.stats.postAttempts, 2);
+  assert.equal(respRecovered.stats.generations, 2);
+  assert.deepEqual(sent.at(-1).body.input.at(-1), { role: 'user', content: prompt });
 });

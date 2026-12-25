@@ -1,8 +1,10 @@
 'use strict';
 
-const { usesResponses, usesAnthropic, usesGemini } = require('./reasoning.cjs');
+const { isDeepStrictEqual } = require('node:util');
+const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
 const { digest } = require('./prefix-shape.cjs');
 const { chatReasoningSignatureFrom } = require('./provider-wire.cjs');
+const { signatureFrom } = require('./responses-output.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 
 const CONTINUE = '请根据以上工具结果继续完成任务。';
@@ -20,13 +22,27 @@ function trailingResults(contents) {
   return { results, callIndex };
 }
 
-function signedOwnBatch(contents, callIndex, results) {
+function hasResponsesReasoning(part) {
+  try {
+    const metadata = signatureFrom(part.thoughtSignature);
+    if (!metadata || metadata.call.name !== part.functionCall.name) return false;
+    if (!isDeepStrictEqual(JSON.parse(metadata.call.arguments || '{}'), JSON.parse(JSON.stringify(part.functionCall.args ?? {})))) return false;
+    return metadata.prefix.some(item => item.type === 'reasoning' && Boolean(item.encrypted_content));
+  } catch {
+    return false;
+  }
+}
+
+function signedOwnBatch(contents, callIndex, results, responses) {
   if (!results.length || callIndex < 0) return false;
   const assistant = contents[callIndex];
   const parts = assistant?.parts;
   if (assistant?.role !== 'model' || !Array.isArray(parts) || parts.some(part => part.functionResponse)) return false;
   const callParts = parts.filter(part => part.functionCall);
-  if (!callParts.length || !callParts.some(part => chatReasoningSignatureFrom(part.thoughtSignature))) return false;
+  const hasReasoning = responses
+    ? callParts.some(hasResponsesReasoning)
+    : callParts.some(part => chatReasoningSignatureFrom(part.thoughtSignature));
+  if (!callParts.length || !hasReasoning) return false;
   if (results.length !== callParts.length) return false;
   const calls = callParts.map(part => ({ hostId: part.functionCall.id, name: part.functionCall.name }));
   const matches = matchToolResults(calls, results);
@@ -50,11 +66,13 @@ function missingReasoning(error, status) {
 function createDeepSeekToolHistory() {
   const issued = new Map();
   return (connection, request, effort, scope) => {
-    if (effort === 'none' || !/(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model) ||
-        usesResponses(connection, request, effort) || usesAnthropic(connection) || usesGemini(connection)) return;
-    const key = call => digest(scope, call.id);
+    if (effort === 'none' || connection.authType === 'siwc' || isOfficialOpenAI(connection) ||
+        usesAnthropic(connection) || usesGemini(connection)) return;
+    const deepSeek = /(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model);
+    const responses = usesResponses(connection, request, effort);
+    const key = call => digest(scope, responses ? 'responses' : 'chat', call.id);
     const { results, callIndex } = trailingResults(request.contents);
-    const foreign = results.length > 0 && !signedOwnBatch(request.contents, callIndex, results) &&
+    const foreign = deepSeek && results.length > 0 && !signedOwnBatch(request.contents, callIndex, results, responses) &&
       results.some(result => {
         if (!result.id) return true;
         const nameHash = issued.get(key(result));
@@ -63,6 +81,7 @@ function createDeepSeekToolHistory() {
     return {
       request: foreign ? continueFromResults(request) : request,
       remember(chunk) {
+        if (!deepSeek) return;
         for (const candidate of chunk.candidates || []) {
           for (const { functionCall } of candidate.content?.parts || []) {
             if (!functionCall?.id) continue;

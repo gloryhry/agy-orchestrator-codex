@@ -24,6 +24,7 @@ MACOS_CAP_OFFSETS = {
     "2.41.2": 0x15E2DD4,
     "2.42.0": 0x1625320,
     "2.43.0": 0x1646680,
+    "2.43.1": 0x1646680,
 }
 MACOS_CAP_CODE = bytes.fromhex("04009dd26400a0f27f00046b04009dd26400a0f26330849a")
 ARM64_NOP = bytes.fromhex("1f2003d5")
@@ -32,7 +33,7 @@ ARM64_NOP = bytes.fromhex("1f2003d5")
 # plus padding is therefore the equal-length removal of the x64 selection step.
 X64_CAP_REPLACEMENT = bytes.fromhex("8bf290")
 WINDOWS_TARGET_FUNCTION = "google3/third_party/jetski/cortex/utils/utils.GetCheckpointConfig"
-WINDOWS_ARM64_CAP_RVAS = {"2.39.0": 0x177A504, "2.40.0": 0x17EFD74, "2.41.1": 0x1869864, "2.41.2": 0x1869864, "2.42.0": 0x18B4330, "2.43.0": 0x18D7E60}
+WINDOWS_ARM64_CAP_RVAS = {"2.39.0": 0x177A504, "2.40.0": 0x17EFD74, "2.41.1": 0x1869864, "2.41.2": 0x1869864, "2.42.0": 0x18B4330, "2.43.0": 0x18D7E60, "2.43.1": 0x18D7E60}
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,12 @@ WINDOWS_X64_CAP_PATCHES = {
         original_hex=WINDOWS_CAP_ORIGINAL,
     ),
     "2.43.0": X64ContextCapPatch(
+        sequence_rva=0x1AF3ADE,
+        sequence_hex=WINDOWS_CAP_SEQUENCE,
+        cap_rva=0x1AF3AED,
+        original_hex=WINDOWS_CAP_ORIGINAL,
+    ),
+    "2.43.1": X64ContextCapPatch(
         sequence_rva=0x1AF3ADE,
         sequence_hex=WINDOWS_CAP_SEQUENCE,
         cap_rva=0x1AF3AED,

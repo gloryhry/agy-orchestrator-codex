@@ -1,7 +1,7 @@
 Antigravity Lab CLI
 
-准备官方 agy 1.6.3（也支持 1.5.25–1.5.32 和 1.5.16）、Python 3.9+ 和 Node.js 22+，完整解压本包。
-With the official agy 1.6.3 (also supports 1.5.25–1.5.32 and 1.5.16), Python 3.9+, and Node.js 22+ installed, extract this ZIP.
+准备官方 agy 1.6.4（也支持 1.6.3、1.5.25–1.5.32 和 1.5.16）、Python 3.9+ 和 Node.js 22+，完整解压本包。
+With the official agy 1.6.4 (also supports 1.6.3, 1.5.25–1.5.32, and 1.5.16), Python 3.9+, and Node.js 22+ installed, extract this ZIP.
 
 进入本文件所在目录，在终端运行 / From this folder, run in a terminal:
   macOS / Linux:  python3 scripts/install_cli.py
@@ -10,13 +10,13 @@ With the official agy 1.6.3 (also supports 1.5.25–1.5.32 and 1.5.16), Python 3
 安装器从 PATH 查找原版 agy。如果下载的可执行文件名为 antigravity（Windows 为 antigravity.exe），请用 --source 指定路径。
 用 --output 指定空目录可构建便携版，也可交叉构建 Windows 或 Linux 的 x64 和 ARM64 版本。
 Intel Mac 请选择 agy_cli_mac_x64.tar.gz。Apple Silicon Mac 也能用该原件构建 Intel 便携版。
-Intel Mac 的 Google 模式和跨架构构建需使用官方 1.5.32 或 1.6.3；Linux x64 musl 的 Google 模式需使用官方 1.5.32（1.6.3 不再提供 musl）。
+Intel Mac 的 Google 模式和跨架构构建需使用官方 1.5.32、1.6.3 或 1.6.4；Linux x64 musl 的 Google 模式需使用官方 1.5.32（1.6.3 起不再提供 musl）。
 The installer finds the official agy on PATH. If the downloaded executable is named
 antigravity (antigravity.exe on Windows), pass its path with --source.
 Use --output with an empty directory to build a portable copy. Cross-builds support Windows
 and Linux x64/ARM64. For Intel Macs, use agy_cli_mac_x64.tar.gz. Apple Silicon Macs can
-also build an Intel copy from this archive. Google mode and cross-builds for Intel Macs require official agy 1.5.32 or 1.6.3;
-Linux x64 musl Google mode requires official agy 1.5.32 (1.6.3 no longer publishes musl).
+also build an Intel copy from this archive. Google mode and cross-builds for Intel Macs require official agy 1.5.32, 1.6.3, or 1.6.4;
+Linux x64 musl Google mode requires official agy 1.5.32 (1.6.3 and later no longer publish musl).
 
 首次使用 / First run:
   agy-lab init

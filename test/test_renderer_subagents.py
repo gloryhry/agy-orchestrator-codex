@@ -1,4 +1,5 @@
 import mmap
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from renderer_patch import _renderer_archive, patch_source  # noqa: E402
+from renderer_patch import _renderer_archive, compress_renderer, patch_external_selection, patch_native_i18n, patch_source  # noqa: E402
 from renderer_subagents import HELPER, patch_subagent_models  # noqa: E402
 
 SYNTHETIC = (
@@ -51,32 +52,32 @@ class SubagentRendererPatchTest(unittest.TestCase):
             path.unlink(missing_ok=True)
 
 
-@unittest.skipUnless((SCRIPTS.parent / "build/source/macos-arm64-2.43.0/Antigravity.app").is_dir(),
-                     "macOS arm64 2.43.0 build source is not staged")
 class RealRendererSubagentsTest(unittest.TestCase):
-    def _read_main(self, version):
+    def _read_renderer(self, version):
         binary = ROOT / f"build/source/macos-arm64-{version}/Antigravity.app/Contents/Resources/bin/language_server"
         if not binary.is_file():
-            return None
+            self.skipTest(f"macOS arm64 {version} build source is not staged")
         with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             _, start, end = _renderer_archive(data)
             archive = BytesIO(data[start:end])
         with zipfile.ZipFile(archive) as bundle:
-            return bundle.read("main.js").decode("utf-8")
+            return bundle.read("main.js").decode("utf-8"), bundle.getinfo("main.js").compress_size
 
     def test_real_renderers_patch_and_parse(self):
-        for version in ("2.41.1", "2.42.0", "2.43.0"):
-            source = self._read_main(version)
-            if source is None:
-                continue
+        for version in ("2.41.1", "2.42.0", "2.43.0", "2.43.1"):
             with self.subTest(version=version):
+                source, capacity = self._read_renderer(version)
+                source = patch_native_i18n(patch_external_selection(source))
                 patched = patch_source(
                     source,
                     compact_model_labels=True,
                     local_gemini=True,
-                    powertools_scope_bridge=(version in ("2.42.0", "2.43.0")),
+                    powertools_scope_bridge=(version in ("2.42.0", "2.43.0", "2.43.1")),
                 )
-                self.assertIn("agyLabInvokeSubagent", patched)
+                self.assertIn("invokeSubagent:agyLabInvokeSubagent(", patched)
+                if version.startswith("2.43."):
+                    self.assertLessEqual(len(compress_renderer(patched.encode(), capacity)), capacity)
+                    self._check_protobuf_and_live_filtering(patched)
                 with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=False) as handle:
                     handle.write(patched)
                     path = Path(handle.name)
@@ -86,14 +87,14 @@ class RealRendererSubagentsTest(unittest.TestCase):
                 finally:
                     path.unlink(missing_ok=True)
 
-    def test_real_protobuf_roundtrip_and_live_filtering(self):
-        source = self._read_main("2.43.0")
-        self.assertIsNotNone(source)
-        end = source.find("N.InvokeSubagentToolConfigSchema=")
-        end = source.find(";", end) + 1
-        prefix = source[:end]
+    def _check_protobuf_and_live_filtering(self, patched):
+        binding = re.search(r"invokeSubagent:agyLabInvokeSubagent\(([\w$]+),([\w$]+)\)", patched)
+        self.assertIsNotNone(binding)
+        create, namespace = binding.groups()
+        start = patched.index(f"{namespace}.InvokeSubagentToolConfigSchema=")
+        prefix = patched[:patched.index(";", start) + 1]
         script = "globalThis.self=globalThis;globalThis.window=globalThis;globalThis.document={createElement:()=>({})};\n" + prefix + (
-            "globalThis.__t={Cc,N,enc:ld};\n}).call(globalThis);\n"
+            f"globalThis.__t={{Cc:{create},N:{namespace},enc:ld}};\n}}).call(globalThis);\n"
             + HELPER
             + """
 const { Cc, N, enc } = globalThis.__t;
@@ -121,14 +122,6 @@ console.log(JSON.stringify({ bytes: bytes.length, bytes2: bytes2.length, opts: m
         result = subprocess.run(["node"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr[:800])
         self.assertIn('"opts":1', result.stdout)
-
-    def test_real_2_43_renderer_zip_fits_slot(self):
-        binary = ROOT / "build/source/macos-arm64-2.43.0/Antigravity.app/Contents/Resources/bin/language_server"
-        source = self._read_main("2.43.0")
-        patched = patch_source(source, compact_model_labels=True, local_gemini=True, powertools_scope_bridge=True)
-        from renderer_patch import compress_renderer
-        compressed = compress_renderer(patched.encode("utf-8"), 4_820_000)
-        self.assertLessEqual(len(compressed), 4_824_124)
 
 
 if __name__ == "__main__":

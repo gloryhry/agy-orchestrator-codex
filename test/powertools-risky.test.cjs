@@ -259,6 +259,92 @@ async function checkForkRevocation(lib) {
   assert.equal(started, 0);
 }
 
+async function checkRiskyProviderLoading(lib) {
+  const panels = fs.readFileSync(path.join(lib, 'native-panels.js'), 'utf8');
+  const needsLine = panels.match(/const needsProviders=[^\n]+/)?.[0];
+  const effectBlock = panels.match(/R\.useEffect\(\(\)=>\{\n        if\(!needsProviders\)return;[\s\S]+?\},\[needsProviders\]\);/)?.[0];
+  assert.ok(needsLine && effectBlock, 'risky provider loader block must exist in bundled native-panels.js');
+  const cases = [
+    { managed: true, enabled: true, activeCat: 'risky', searchQuery: '', expected: true },
+    { managed: true, enabled: true, activeCat: 'general', searchQuery: '', expected: false },
+    { managed: true, enabled: true, activeCat: 'general', searchQuery: 'deepseek', expected: true },
+    { managed: true, enabled: false, activeCat: 'risky', searchQuery: '', expected: false },
+    { managed: false, enabled: true, activeCat: 'beta', searchQuery: '', expected: true },
+  ];
+  for (const { managed, enabled, activeCat, searchQuery, expected } of cases) {
+    let calls = 0;
+    const providers = [{ id: 'p1', name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com', hasApiKey: true }];
+    const context = vm.createContext({
+      __agyLabManaged: managed,
+      options: { enabled },
+      activeCat,
+      searchQuery,
+      env: {
+        betaProviders: () => [],
+        betaProvidersList: async () => { calls++; return { ok: true, providers }; },
+      },
+      R: {
+        useRef: value => ({ current: value }),
+        useEffect: fn => fn(),
+      },
+      setProviderCatalog: updater => { context.providerCatalog = updater(context.providerCatalog); },
+      providerCatalog: { providers: [], revision: 0 },
+      providerLoad: { current: null },
+    });
+    vm.runInContext(`${needsLine}\n${effectBlock}`, context);
+    await yieldToTimers();
+    assert.equal(calls, expected ? 1 : 0, JSON.stringify({ managed, enabled, activeCat, searchQuery }));
+    if (expected) assert.deepEqual(context.providerCatalog.providers, providers);
+  }
+}
+
+async function checkWebdavStatusScope(lib) {
+  const panels = fs.readFileSync(path.join(lib, 'native-panels.js'), 'utf8');
+  const originLine = panels.match(/const origin=useMemo\([^\n]+/)?.[0];
+  const statusEffect = panels.match(/R\.useEffect\(\(\)=>\{\n        setPassword\(''\);setSaved\(false\);[\s\S]+?\},\[options\.webdavEnabled,origin\]\);/)?.[0];
+  assert.ok(originLine && statusEffect, 'WebDAV credential status effect must exist in bundled native-panels.js');
+  const evaluate = (managed, options) => {
+    let statusCalls = 0;
+    const context = vm.createContext({
+      __agyLabManaged: managed,
+      options,
+      URL,
+      useMemo: fn => fn(),
+      R: { useEffect: fn => fn() },
+      setPassword: () => {},
+      setSaved: value => { context.saved = value; },
+      saved: null,
+      env: {
+        webdav: async action => {
+          assert.equal(action, 'status');
+          statusCalls++;
+          return { passwordSaved: context.passwordSaved };
+        },
+      },
+      submissions: { current: new Map() },
+      setFeedback: () => {},
+    });
+    vm.runInContext(`${originLine}\n${statusEffect}`, context);
+    return { context, getStatusCalls: () => statusCalls };
+  };
+  const labSameOriginPath = evaluate(true, { webdavEnabled: true, webdavUrl: 'https://dav.example/a', webdavUsername: 'alice' });
+  const labPath = vm.runInContext('origin', labSameOriginPath.context);
+  const labSameOriginUser = evaluate(true, { webdavEnabled: true, webdavUrl: 'https://dav.example/a', webdavUsername: 'bob' });
+  const labUser = vm.runInContext('origin', labSameOriginUser.context);
+  const labDiffPath = evaluate(true, { webdavEnabled: true, webdavUrl: 'https://dav.example/b', webdavUsername: 'alice' });
+  const labPathOther = vm.runInContext('origin', labDiffPath.context);
+  assert.notEqual(labPath, labUser, 'Lab WebDAV scope changes with username');
+  assert.notEqual(labPath, labPathOther, 'Lab WebDAV scope changes with same-origin URL path');
+  // Wait for the async status promises to settle.
+  await yieldToTimers();
+  assert.equal(labSameOriginPath.getStatusCalls(), 1);
+  assert.equal(labSameOriginUser.getStatusCalls(), 1);
+
+  const upstreamA = evaluate(false, { webdavEnabled: true, webdavUrl: 'https://dav.example/a', webdavUsername: 'alice' });
+  const upstreamB = evaluate(false, { webdavEnabled: true, webdavUrl: 'https://dav.example/b', webdavUsername: 'bob' });
+  assert.equal(vm.runInContext('origin', upstreamA.context), vm.runInContext('origin', upstreamB.context), 'non-Lab keeps origin scope');
+}
+
 test('bundled Powertools respects risk controls with the staged 2.20 source', { skip: !fs.existsSync(staged) }, async t => {
   const dir = tempDir(t);
   const renderer = path.join(dir, 'renderer.js');
@@ -278,6 +364,8 @@ test('bundled Powertools respects risk controls with the staged 2.20 source', { 
       sub => checkSettingsRecovery(sub, lib, path.join(dir, 'recovery')));
   }
   await t.test('dashboard polling remains local without consent, but explicit refresh works', () => checkDashboardQuota(lib));
+  await t.test('risky settings tab lazily loads saved custom providers without search', () => checkRiskyProviderLoading(lib));
+  await t.test('WebDAV password status refreshes when Lab credential scope changes', () => checkWebdavStatusScope(lib));
   await t.test('WebDAV disable cancels queued work and prevents new requests after a late response', () => checkWebdavRevocation(lib, path.join(dir, 'data')));
   await t.test('cached Redux quota retains its account and observation time', () => checkQuotaFallback(lib));
   await t.test('fork fallback rechecks consent after the native request fails', () => checkForkRevocation(lib));

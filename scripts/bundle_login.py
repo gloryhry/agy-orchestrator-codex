@@ -5,7 +5,7 @@ On both Apple Silicon and Windows x64, only 2.35.1 and 2.35.2 share a layout.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _dataclass_replace
 from pathlib import Path
 import json
 import plistlib
@@ -345,6 +345,7 @@ MACOS_LAYOUTS = {
     "2.41.2": MACOS_2_41_2,
     "2.42.0": MACOS_2_42_0,
     "2.43.0": MACOS_2_43_0,
+    "2.43.1": MACOS_2_43_0,
 }
 
 
@@ -886,6 +887,8 @@ WINDOWS_ARM64_LAYOUTS = {
         ),
     ),
 }
+WINDOWS_X64_LAYOUTS["2.43.1"] = WINDOWS_X64_LAYOUTS["2.43.0"]
+WINDOWS_ARM64_LAYOUTS["2.43.1"] = _dataclass_replace(WINDOWS_ARM64_LAYOUTS["2.43.0"], cave_rva=0xD27B070)
 
 
 def _verified_pe_overlay(stream, start, end):

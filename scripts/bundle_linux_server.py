@@ -325,6 +325,7 @@ LINUX_X64_LAYOUTS = {
         ),
     ),
 }
+LINUX_X64_LAYOUTS["2.43.1"] = LINUX_X64_LAYOUTS["2.43.0"]
 
 LINUX_X64_CAP_PATCHES = {
     "2.36.0": X64ContextCapPatch(
@@ -376,6 +377,12 @@ LINUX_X64_CAP_PATCHES = {
         original_hex=WINDOWS_CAP_ORIGINAL,
     ),
     "2.43.0": X64ContextCapPatch(
+        sequence_rva=0x828467E,
+        sequence_hex=WINDOWS_CAP_SEQUENCE,
+        cap_rva=0x828468D,
+        original_hex=WINDOWS_CAP_ORIGINAL,
+    ),
+    "2.43.1": X64ContextCapPatch(
         sequence_rva=0x828467E,
         sequence_hex=WINDOWS_CAP_SEQUENCE,
         cap_rva=0x828468D,
@@ -543,7 +550,8 @@ LINUX_ARM64_LAYOUTS = {
         ),
     ),
 }
-LINUX_ARM64_CAP_RVAS = {"2.39.0": 0x7126524, "2.40.0": 0x7388F94, "2.41.1": 0x7923D44, "2.41.2": 0x7922D44, "2.42.0": 0x7D775E0, "2.43.0": 0x7F62C30}
+LINUX_ARM64_LAYOUTS["2.43.1"] = LINUX_ARM64_LAYOUTS["2.43.0"]
+LINUX_ARM64_CAP_RVAS = {"2.39.0": 0x7126524, "2.40.0": 0x7388F94, "2.41.1": 0x7923D44, "2.41.2": 0x7922D44, "2.42.0": 0x7D775E0, "2.43.0": 0x7F62C30, "2.43.1": 0x7F62C30}
 
 
 def patch_linux_server(binary_path, version, arch=None):

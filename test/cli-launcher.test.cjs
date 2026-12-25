@@ -281,7 +281,7 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   await cli('--server=false', '-p', 'server');
   assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')).args.slice(-3), ['--server=false', '-p', 'server']);
   fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: false }));
-  await assert.rejects(cli('mode', 'google'), /不支持 Google 登录.*INSTALL-CLI\.txt.*Intel Mac.*1\.5\.32 或 1\.6\.3.*musl.*1\.5\.32/);
+  await assert.rejects(cli('mode', 'google'), /不支持 Google 登录.*INSTALL-CLI\.txt.*Intel Mac.*1\.5\.32、1\.6\.3 或 1\.6\.4.*musl.*1\.5\.32/);
 });
 
 test('holds local service messages until the CLI exits and cleans up after a hangup', {

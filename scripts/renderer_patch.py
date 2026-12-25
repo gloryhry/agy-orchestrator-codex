@@ -199,7 +199,7 @@ def patch_renderer(binary_path, *, version=None, powertools_scope_bridge=False, 
         with mmap.mmap(stream.fileno(), 0) as binary:
             local, central, data_start, size = find_renderer(binary)
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
-            supported_desktop = version in ("2.41.1", "2.41.2", "2.42.0", "2.43.0")
+            supported_desktop = version in ("2.41.1", "2.41.2", "2.42.0", "2.43.0", "2.43.1")
             if supported_desktop:
                 source = patch_external_selection(source)
                 source = patch_native_i18n(source)

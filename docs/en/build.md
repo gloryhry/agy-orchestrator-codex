@@ -18,6 +18,7 @@ The following x64 assets are used for Windows WSL 2, SSH remote hosts, or Linux 
 
 | Version | Linux x64 Language Server (WSL / SSH) | Linux x64 Desktop Archive |
 | --- | --- | --- |
+| `2.43.1` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.1-4643048328658944/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.1-4643048328658944/linux-x64/Antigravity.tar.gz) |
 | `2.43.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/linux-x64/Antigravity.tar.gz) |
 | `2.42.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/linux-x64/Antigravity.tar.gz) |
 | `2.41.2` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/linux-x64/Antigravity.tar.gz) |
@@ -28,6 +29,7 @@ The following x64 assets are used for Windows WSL 2, SSH remote hosts, or Linux 
 | `2.37.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz) |
 | `2.36.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz) |
 
+ARM64 `2.43.1`: [Linux ARM64 language server](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.1-4643048328658944/unsigned/language_server-linux-arm64) · [Linux ARM64 desktop archive](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.1-4643048328658944/linux-arm/Antigravity.tar.gz).
 ARM64 `2.43.0`: [Linux ARM64 language server](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/unsigned/language_server-linux-arm64) · [Linux ARM64 desktop archive](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/linux-arm/Antigravity.tar.gz).
 ARM64 `2.42.0`: [Linux ARM64 language server](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/unsigned/language_server-linux-arm64) · [Linux ARM64 desktop archive](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/linux-arm/Antigravity.tar.gz).
 ARM64 `2.41.2`: [Linux ARM64 language server](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/unsigned/language_server-linux-arm64) · [Linux ARM64 desktop archive](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-6477684595884032/linux-arm/Antigravity.tar.gz).
@@ -58,7 +60,7 @@ Verifies the original signature and Electron archive, then locally signs the lau
 
 ### Windows x64 / ARM64
 
-Requires an original Windows Antigravity installation directory of the target architecture. ARM64 supports `2.39.0`, `2.40.0`, `2.41.1`, `2.41.2`, `2.42.0`, and `2.43.0`. Outputs a portable `dist\Antigravity Lab\` folder:
+Requires an original Windows Antigravity installation directory of the target architecture. ARM64 supports `2.39.0`, `2.40.0`, `2.41.1`, `2.41.2`, `2.42.0`, `2.43.0`, and `2.43.1`. Outputs a portable `dist\Antigravity Lab\` folder:
 
 ```powershell
 # Standard build
@@ -123,7 +125,7 @@ python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-La
 ```
 
 - **Powertools Assets**: Embedded by default from `build/source/agy-powertools` (or `agy-powertools` next to the repo, `AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`; pass `--no-powertools` to omit). Release packages accept only Powertools sources with a registered digest, and desktop packages in the same release must all include or all omit Powertools; local `--powertools <dir>` builds may still use any checkout. Pass verified host versions to `--powertools-compatible` when packaging a release (shared by installer and update manifest).
-- **SSH Language Server**: Standard and Google Import require `build/source/linux-server-2.43.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`). A matching `language_server-linux-arm64` is also embedded when available; use `AGY_LAB_LINUX_SERVER_ARM64` / `--linux-server-arm64` to specify it. Each is checked against its registered hash. Pass `--no-ssh` for Lite.
+- **SSH Language Server**: Standard and Google Import require `build/source/linux-server-2.43.1/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`). A matching `language_server-linux-arm64` is also embedded when available; use `AGY_LAB_LINUX_SERVER_ARM64` / `--linux-server-arm64` to specify it. Each is checked against its registered hash. Pass `--no-ssh` for Lite.
 - **Google RT / JSON Import Config**: Disabled in default builds (the UI hides import). To enable, place an authorized Google **installed** client JSON matching the RT issuer and native renewal at `build/source/google-oauth-client.json` (or point `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to it) and pass `--google-import`.
 
 ---

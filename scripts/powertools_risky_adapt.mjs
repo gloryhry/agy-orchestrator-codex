@@ -350,6 +350,13 @@ function patchRiskySections(src, replace) {
     "?['general','lab','beams','features','system','risky']:", 'Lab risk category');
   src = replace(src, "...(globalThis.__agyLabManaged?[]:[['beta',text('高级功能','Advanced')]])",
     "...(globalThis.__agyLabManaged?[['risky',text('实验与风险','Experimental & Risky')]]:[['beta',text('高级功能','Advanced')]])", 'Lab risk category label');
+  src = replace(src, "const needsProviders=options.enabled&&(activeCat==='beta'||Boolean(searchQuery.trim()));",
+    "const needsProviders=options.enabled&&((globalThis.__agyLabManaged?activeCat==='risky':activeCat==='beta')||Boolean(searchQuery.trim()));",
+    'load custom providers under Lab risky category');
+  src = replace(src,
+    "const origin=useMemo(()=>{try{return new URL(options.webdavUrl).origin;}catch{return '';}},[options.webdavUrl]);",
+    "const origin=useMemo(()=>{try{const u=new URL(options.webdavUrl);return globalThis.__agyLabManaged?JSON.stringify([u.href,options.webdavUsername||'']):u.origin;}catch{return '';}},[options.webdavUrl,options.webdavUsername]);",
+    'refresh WebDAV password status when Lab credential scope changes');
   src = replace(src, "options.updateChannel==='beta'&&!env.isRemoteSsh?.()&&env.webdav",
     "(globalThis.__agyLabManaged||options.updateChannel==='beta')&&!env.isRemoteSsh?.()&&env.webdav", 'WebDAV is independent of update channel');
   const sessionDesc = "text('在输入框上下文圆环浮窗中显示当前会话上限切换器，可单独覆盖全局目标且不影响后台任务。','Show a per-session context target switcher inside the composer context ring popover without affecting background tasks.')";

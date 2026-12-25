@@ -54,9 +54,9 @@ class CliInstallTest(unittest.TestCase):
 
     def test_records_the_source_version_on_install_and_update(self):
         self.assertEqual(install_cli.SUPPORTED_CLI_VERSIONS, (
-            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31", "1.5.32", "1.6.3",
+            "1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31", "1.5.32", "1.6.3", "1.6.4",
         ))
-        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.6.3")
+        self.assertEqual(install_cli.SUPPORTED_CLI_VERSION, "1.6.4")
         for version in install_cli.SUPPORTED_CLI_VERSIONS:
             with self.subTest(version=version):
                 self.write_source(version)
@@ -190,7 +190,7 @@ class PortableGoogleLoginTest(unittest.TestCase):
             original = bytes.fromhex("cffaedfe0c000001") + b"fixture"
             binary.write_bytes(original)
             digest = bundle_cli.sha256_file(binary)
-            for version in ("1.5.32", "1.6.3"):
+            for version in ("1.5.32", "1.6.3", "1.6.4"):
                 with self.assertRaisesRegex(ValueError, "Apple Silicon CLI"):
                     bundle_cli.google_login_target(binary, version)
                 with self.assertRaisesRegex(ValueError, "Apple Silicon CLI"):
