@@ -349,11 +349,43 @@ MACOS_CLI_1_6_3 = MacLayout(
     ),
 )
 
+MACOS_CLI_1_6_4 = MacLayout(
+    cave_offset=0xD806900,
+    native_account_offset=0x51FCFC2,
+    native_fallback_offset=0x5195B0D,
+    native_plugin_offset=0x52BA785,
+    native_byok_offset=0x527BF99,
+    native_unified_offset=0x52B990C,
+    loads=(
+        MacLoad(0xC75EE4, "213202b021141e91620280d2", 1, "plugin"),
+        MacLoad(0xC76294, "232c02d063083f91640180d2", 3, "account"),
+        MacLoad(0xC76774, "232c02d063083f91640180d2", 3, "account"),
+        MacLoad(0xC77BE8, "232c02b063083f91640180d2", 3, "account"),
+        MacLoad(0xF08D08, "a317029063083f91640180d2", 3, "account"),
+        MacLoad(0x2CA5448, "a02a01f000083f91610180d2", 0, "account"),
+        MacLoad(0x2CA5464, "a02a01f000083f91610180d2", 0, "account"),
+        MacLoad(0x2CA5494, "a22a01f042083f91630180d2", 2, "account"),
+        MacLoad(0x2CA55AC, "a830019008312491690280d2", 8, "unified"),
+        MacLoad(0x2CF1588, "402801f000083f91610180d2", 0, "account"),
+        MacLoad(0x2CF6C1C, "232801d063083f91640180d2", 3, "account"),
+        MacLoad(0x2CF8C84, "042e01b0843024910a000014", 4, "unified"),
+        MacLoad(0x2CF9888, "002801f000083f91610180d2", 0, "account"),
+        MacLoad(0x36BD3C8, "e8d900f008093f91e710889a", 8, "account"),
+        MacLoad(0x2250494, "257a01b0a5342c91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x229B31C, "c57701d0a5342c91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x22A6308, "637701f063342c91e40b40b2", 3, "fallback", 4),
+    ),
+    pointers=(
+        MacPointer(0xD81A910, "plugin"),
+        MacPointer(0xD81A920, "byok"),
+    ),
+)
+
 # utils.GetCheckpointConfig, the same code as the desktop server (bundle_context.MACOS_CAP_CODE).
 MACOS_CLI_CAP_OFFSETS = {
     "1.5.16": 0x13F9BE4, "1.5.25": 0x14C30D4, "1.5.26": 0x140BB84, "1.5.27": 0x1424A84,
     "1.5.28": 0x1465224, "1.5.29": 0x14990D4, "1.5.30": 0x14B9004, "1.5.31": 0x14D8FB0,
-    "1.5.32": 0x14F2880, "1.6.3": 0x15360A0,
+    "1.5.32": 0x14F2880, "1.6.3": 0x15360A0, "1.6.4": 0x1542F10,
 }
 MACOS_CLI_LAYOUTS = {
     "1.5.16": MACOS_CLI_1_5_16,
@@ -366,6 +398,7 @@ MACOS_CLI_LAYOUTS = {
     "1.5.31": MACOS_CLI_1_5_31,
     "1.5.32": MACOS_CLI_1_5_32,
     "1.6.3": MACOS_CLI_1_6_3,
+    "1.6.4": MACOS_CLI_1_6_4,
 }
 
 
@@ -394,6 +427,9 @@ X64_INPUT_SHA256 = {
     ("darwin", "1.6.3"): "69dcc8da35595171a789abf3d0a167dc6604e166917a114d8eb6144fae4a56c6",
     ("linux", "1.6.3"): "a62a01d46bbcd45ddc9a22cb67c187fcf1691158fb0a8eeb4b445146943c7feb",
     ("win32", "1.6.3"): "9f3b942adc734bc916ee36238b067e23db4aa74da8e444358c0ce131b5e85a48",
+    ("darwin", "1.6.4"): "c36a949c528763f4a4db1a9e615cca06ee65e1f0f1fede79158f7ee7b49622e3",
+    ("linux", "1.6.4"): "043f28fec0cb2dcf11e48e3789bef1c3588ed820a852bb0f02ddcd666132c9b9",
+    ("win32", "1.6.4"): "a96005a611213c9136a0d54c3b842076c2ee93ee7fd40455e24bd84da1203018",
 }
 
 
@@ -479,6 +515,7 @@ def identify_foreign_cli(binary, versions, *, portable=False, digest=None):
 MACOS_ARM64_INPUT_SHA256 = {
     "1.5.32": "1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5",
     "1.6.3": "04122726aecd3b9da4511a490d336ef3357a3771a228763305dc5b279cf9d28e",
+    "1.6.4": "13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926",
 }
 
 

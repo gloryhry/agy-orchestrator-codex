@@ -136,6 +136,9 @@ test('isolated renewal requests the verified native transport for each host vers
     version = '2.43.0';
     assert.throws(() => refreshWithLanguageServer('fixture', {}), error => error === sentinel);
     assert.deepEqual(received, { ideVersion: version, httpsServerPort: 0, httpServerPort: 0, appDataDir: 'agy-lab' });
+    version = '2.43.1';
+    assert.throws(() => refreshWithLanguageServer('fixture', {}), error => error === sentinel);
+    assert.deepEqual(received, { ideVersion: version, httpsServerPort: 0, httpServerPort: 0, appDataDir: 'agy-lab' });
     version = '2.42.0';
     assert.throws(() => refreshWithLanguageServer('fixture', {}), error => error === sentinel);
     assert.deepEqual(received, { ideVersion: version, httpsServerPort: 0, httpServerPort: 0, appDataDir: 'agy-lab' });

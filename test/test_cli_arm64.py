@@ -21,7 +21,7 @@ class Arm64CliTest(unittest.TestCase):
         expected = {
             (variant, version)
             for version in install_cli.SUPPORTED_CLI_VERSIONS
-            for variant in (("win32", "linux") if version == "1.6.3" else ("win32", "linux", "linux-musl"))
+            for variant in (("win32", "linux") if version in ("1.6.3", "1.6.4") else ("win32", "linux", "linux-musl"))
         }
         self.assertEqual(set(ARM64_CLI_BUILDS), expected)
         for (variant, version), build in ARM64_CLI_BUILDS.items():

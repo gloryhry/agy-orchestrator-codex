@@ -266,6 +266,7 @@ MACOS_X64_LAYOUTS = {
         ),
     ),
 }
+MACOS_X64_LAYOUTS["2.43.1"] = MACOS_X64_LAYOUTS["2.43.0"]
 
 MACOS_X64_CAP_PATCHES = {
     "2.36.0": X64ContextCapPatch(sequence_rva=0x179C87E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179C88D, original_hex=WINDOWS_CAP_ORIGINAL),
@@ -277,6 +278,7 @@ MACOS_X64_CAP_PATCHES = {
     "2.41.2": X64ContextCapPatch(sequence_rva=0x1819C3E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x1819C4D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.42.0": X64ContextCapPatch(sequence_rva=0x18653FE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x186540D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.43.0": X64ContextCapPatch(sequence_rva=0x188EEFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x188EF0D, original_hex=WINDOWS_CAP_ORIGINAL),
+    "2.43.1": X64ContextCapPatch(sequence_rva=0x188EEFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x188EF0D, original_hex=WINDOWS_CAP_ORIGINAL),
 }
 
 
@@ -303,7 +305,7 @@ def patch_macos_x64_server(binary_path, version):
     if version not in MACOS_X64_LAYOUTS or version not in MACOS_X64_CAP_PATCHES:
         raise ValueError(f"unsupported language server version: {version!r}")
     with binary.open("r+b") as stream:
-        if version == "2.43.0":
+        if version in ("2.43.0", "2.43.1"):
             _check_macos_x64_2430_padding(stream)
         image = MachOX64Image(stream)
         patch_x64_layout(image, MACOS_X64_LAYOUTS[version])

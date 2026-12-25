@@ -334,12 +334,12 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             # Legacy clients only accept the exact value of cliSupportedVersion, not the version list.
             self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
             self.assertEqual(manifest["cliSupportedVersions"], list(release_manifest.SUPPORTED_CLI_VERSIONS))
-            self.assertEqual(manifest["cliRecommendedVersion"], "1.6.3")
+            self.assertEqual(manifest["cliRecommendedVersion"], "1.6.4")
             self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
             self.assertEqual(manifest["sshServerArm64Version"], "2.38.0")
-            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0", "2.43.0"])
-            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0", "2.43.0"])
+            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0", "2.43.0", "2.43.1"])
+            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0", "2.40.0", "2.41.1", "2.41.2", "2.42.0", "2.43.0", "2.43.1"])
             self.assertEqual(manifest["zhCompatible"], [])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])
             self.assertIn("2.39.0", manifest["supportedAntigravity"]["darwin-arm64"])
@@ -349,6 +349,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 self.assertIn("2.41.2", manifest["supportedAntigravity"][target])
                 self.assertIn("2.42.0", manifest["supportedAntigravity"][target])
                 self.assertIn("2.43.0", manifest["supportedAntigravity"][target])
+                self.assertIn("2.43.1", manifest["supportedAntigravity"][target])
             self.assertEqual(
                 manifest["assets"][lite.name]["sha256"],
                 hashlib.sha256(lite.read_bytes()).hexdigest(),

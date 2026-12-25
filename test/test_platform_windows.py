@@ -71,7 +71,7 @@ class WindowsVersionTablesTest(unittest.TestCase):
 
     def test_2411_registers_rtc_and_desktop_helper_on_x64_only(self):
         common = {"app.asar", "bin/language_server.exe"}
-        for version in ("2.41.1", "2.41.2", "2.42.0", "2.43.0"):
+        for version in ("2.41.1", "2.41.2", "2.42.0", "2.43.0", "2.43.1"):
             with self.subTest(version=version):
                 self.assertEqual(set(WINDOWS_ARM64_INPUT_SHA256[version]), common)
                 self.assertEqual(set(WINDOWS_INPUT_SHA256[version]),

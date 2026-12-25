@@ -707,6 +707,108 @@ for (const geminiRest of [false, true]) {
   });
 }
 
+test('keeps the 2-minute host stream retry limit across long-running retries and active in-flight attempts', async context => {
+  let now = 100_000;
+  context.mock.method(performance, 'now', () => now);
+
+  const connection = { id: CONNECTION_ID, model: 'local-coder', baseUrl: 'https://provider.example.test/v1' };
+  let nextRun;
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection, signatures: new SignatureStore(),
+    async generate({ onChunk }) {
+      const run = nextRun;
+      if (run.mode === 'deferred') {
+        run.started.resolve();
+        await run.release.promise;
+      }
+      await onChunk(structuredClone(streamedReply));
+      if (run.advanceMs) now += run.advanceMs;
+      if (run.mode === 'success') {
+        await onChunk({ candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Done' }] } }] });
+        return;
+      }
+      if (run.mode === 'business') throw new Error('Provider rejected the reply');
+      throw Object.assign(new Error('Provider stream interrupted'), { code: 'ECONNRESET', transientStreamFailure: true });
+    },
+  });
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const envelope = JSON.parse(Buffer.concat(chunks));
+    await route.handle(envelope, response, { geminiRest: false, cacheSessionId: 'same-session' });
+  });
+  const url = await listen(server);
+  context.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+
+  const send = (prompt, run) => {
+    nextRun = run;
+    return fetch(url, { method: 'POST', body: JSON.stringify({ model: GROUP, request: {
+      sessionId: 'same-session', contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    } }) });
+  };
+  const FIFTEEN_MINUTES = 15 * 60_000;
+  const assertInterrupted = async (response, expectedCode) => {
+    assert.equal(response.status, 200);
+    const [, block] = (await response.text()).split('\r\n\r\n');
+    const { error } = JSON.parse(block);
+    assert.equal(error.code, expectedCode);
+    assert.equal(error.status, expectedCode === 503 ? 'UNAVAILABLE' : 'FAILED_PRECONDITION');
+  };
+  const assertSuccess = async response => {
+    assert.equal(response.status, 200);
+    const blocks = (await response.text()).split('\r\n\r\n');
+    assert.deepEqual(blocks.slice(0, -1).map(block => JSON.parse(block.slice(6)).response), [
+      streamedReply,
+      { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Done' }] } }] },
+    ]);
+    assert.equal(blocks.at(-1), '');
+  };
+
+  // Attempt 1 times out after 15 minutes -> 503.
+  await assertInterrupted(await send('long', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 503);
+
+  // Attempt 2 starts within 2 minutes and stays in flight for 15 minutes while another request prunes.
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  now += 5_000;
+  const attempt2 = send('long', { mode: 'deferred', advanceMs: FIFTEEN_MINUTES, started, release });
+  await started.promise;
+  now += 5 * 60_000;
+  await assertInterrupted(await send('other', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 503);
+  now += 10 * 60_000;
+  release.resolve();
+  await assertInterrupted(await attempt2, 503);
+
+  // Attempt 3 hits the retry cap -> 400, even after another 15-minute wait.
+  now += 5_000;
+  await assertInterrupted(await send('long', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 400);
+
+  // Attempt 4 still rejected inside the quiet window.
+  now += 5_000;
+  await assertInterrupted(await send('long', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 400);
+
+  // Attempt 5 after 2 minutes of quiet gets a fresh retry budget -> 503.
+  now += 2 * 60_000 + 1;
+  await assertInterrupted(await send('long', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 503);
+
+  // A long-running retry that succeeds clears the retry count.
+  await assertInterrupted(await send('recover-success', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 503);
+  now += 5_000;
+  await assertSuccess(await send('recover-success', { mode: 'success', advanceMs: FIFTEEN_MINUTES }));
+  now += 5_000;
+  await assertInterrupted(await send('recover-success', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 503);
+
+  // A long-running retry that fails with a non-retryable error releases its active lock and lets the expired record prune.
+  await assertInterrupted(await send('recover-business', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 503);
+  now += 5_000;
+  await assertInterrupted(await send('recover-business', { mode: 'business', advanceMs: FIFTEEN_MINUTES }), 400);
+  now += 5_000;
+  await assertInterrupted(await send('recover-business', { mode: 'interrupted', advanceMs: FIFTEEN_MINUTES }), 503);
+});
+
 test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
   const { proxy } = await nativeFixture(context, [], true);
   mockUpstream(context, url => {

@@ -244,6 +244,7 @@ class WindowsPEPatchTest(unittest.TestCase):
             ("2.41.2", WINDOWS_X64_LAYOUTS["2.41.2"], {"authclient.NewAuthClient"}),
             ("2.42.0", WINDOWS_X64_LAYOUTS["2.42.0"], {"authclient.NewAuthClient"}),
             ("2.43.0", WINDOWS_X64_LAYOUTS["2.43.0"], {"authclient.NewAuthClient"}),
+            ("2.43.1", WINDOWS_X64_LAYOUTS["2.43.1"], {"authclient.NewAuthClient"}),
             ("1.5.25", WINDOWS_CLI_LAYOUTS["1.5.25"], {"authclient.NewAuthClient"}),
             ("1.5.26", WINDOWS_CLI_LAYOUTS["1.5.26"], {"authclient.NewAuthClient"}),
             ("1.5.27", WINDOWS_CLI_LAYOUTS["1.5.27"], {
