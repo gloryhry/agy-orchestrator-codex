@@ -2025,3 +2025,55 @@ test('keeps legacy API connection scopes and isolates Anthropic and Gemini state
   assert.notEqual(anthropic, gemini);
   assert.equal(await run({ apiKey: 'different-key', wireApi: 'anthropic' }) === anthropic, false);
 });
+
+test('suggests bounded host retries on malformed tool JSON after streamed output and stops after two', async context => {
+  const streamedReply = {
+    candidates: [{ content: { role: 'model', parts: [{ text: '思考中', thought: true }] } }],
+  };
+  const connection = {
+    id: CONNECTION_ID, model: 'deepseek-v4.1-flash',
+    baseUrl: 'https://opencode.ai/zen/v1', apiKey: 'fixture-key', wireApi: 'responses',
+  };
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection,
+    signatures: { track: async () => ({ conceal: async () => {} }) },
+    generate: async ({ onChunk, connection: c }) => {
+      if (!c || c.apiKey !== 'fixture-key') return;
+      for (let i = 0; i < 3; i++) {
+        await onChunk(structuredClone(streamedReply));
+        throw Object.assign(new Error('The model returned invalid JSON arguments for a tool call'), {
+          code: 'MODEL_INVALID_TOOL_ARGUMENTS', transientStreamFailure: true,
+        });
+      }
+    },
+  });
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const envelope = JSON.parse(Buffer.concat(chunks));
+    await route.handle(envelope, response, { geminiRest: false, cacheSessionId: 'same-session' });
+  });
+  const url = await listen(server);
+  context.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  const send = () => fetch(url, { method: 'POST', body: JSON.stringify({
+    model: variantsFor(connection).find(item => item.effort === 'high').id,
+    request: { sessionId: 'same-session', contents: [{ role: 'user', parts: [{ text: 'Run.' }] }] },
+  }) });
+  const statusOf = async response => {
+    const text = await response.text();
+    const block = text.split('\r\n\r\n').map(part => part.trim()).filter(Boolean).at(-1) || '{}';
+    return JSON.parse(block.replace(/^data: /, '')).error;
+  };
+
+  const first = await statusOf(await send());
+  assert.equal(first.code, 503);
+  assert.equal(first.status, 'UNAVAILABLE');
+  const second = await statusOf(await send());
+  assert.equal(second.code, 503);
+  const third = await statusOf(await send());
+  assert.equal(third.code, 400);
+  assert.equal(third.status, 'FAILED_PRECONDITION');
+});

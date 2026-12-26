@@ -16,7 +16,7 @@ const COUNTS = [
 const FLAGS = ['cancelled', 'failed', 'sessionSingleTool', 'recoveredTerminal', 'hostRetryHint'];
 const RESETS = new Set(['checkpoint_partial', 'checkpoint_reset', 'rewind_failed', 'large_system_change']);
 const STAGES = new Set(['connect', 'awaiting_headers', 'http_response', 'response_stream', 'host_write']);
-const RETRIES = new Set(['connect', 'before_response', 'read_reset', 'stream_reset', 'empty_output']);
+const RETRIES = new Set(['connect', 'before_response', 'read_reset', 'stream_reset', 'empty_output', 'invalid_tool_args']);
 
 function counts(row, keys) {
   return Object.fromEntries(keys.filter(key => Number.isSafeInteger(row[key]) && row[key] >= 0)

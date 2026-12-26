@@ -6,16 +6,22 @@ export const MIN_STREAM_OUTPUT = 20;
 export const BUFFERED_TAIL_MAX_MS = 1500;
 export const BUFFERED_TAIL_MAX_RATIO = 0.06;
 export const BUFFERED_TAIL_MIN_OUTPUT = 500;
-const SUSTAINED_MIN_MS = 3000;
+export const BUFFERED_TAIL_MIN_TPS = 800;
 const SUSTAINED_MIN_OUTPUT = 100;
 const MIN_OUTLIER_SAMPLES = 5;
+const TAIL_BURST_RATIO = 0.5;
+const TAIL_BURST_MULT = 3;
+const TAIL_MAD_FACTOR = 4.5;
+const STREAM_MULT = 4;
+const STREAM_MAD_FACTOR = 6;
 
 const positive = value => Number.isFinite(value) && value > 0 ? value : null;
 const round = value => Number(value.toFixed(1));
 
 export function isBufferedTailFlush(output, streamMs, durationMs) {
   return durationMs > 0 && streamMs > 0 && streamMs < BUFFERED_TAIL_MAX_MS
-    && streamMs / durationMs < BUFFERED_TAIL_MAX_RATIO && output >= BUFFERED_TAIL_MIN_OUTPUT;
+    && streamMs / durationMs < BUFFERED_TAIL_MAX_RATIO && output >= BUFFERED_TAIL_MIN_OUTPUT
+    && output * 1000 / streamMs >= BUFFERED_TAIL_MIN_TPS;
 }
 
 export function isAuxRequest(request) {
@@ -52,38 +58,55 @@ function quantile(sorted, fraction) {
 }
 
 function median(values) {
-  return values.length ? quantile(values.sort((a, b) => a - b), 0.5) : null;
+  return values.length ? quantile([...values].sort((a, b) => a - b), 0.5) : null;
 }
 
-function tukeyUpperFence(values) {
-  if (values.length < MIN_OUTLIER_SAMPLES) return Infinity;
-  const sorted = [...values].sort((a, b) => a - b);
-  const q1 = quantile(sorted, 0.25);
-  const q3 = quantile(sorted, 0.75);
-  return Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
+function isTailBurst(m) {
+  return m.effectiveMs > 0 && m.streamMs > 0 && m.streamMs < m.effectiveMs * TAIL_BURST_RATIO;
 }
 
-function isSustainedAnchor(m) {
-  return m.out >= SUSTAINED_MIN_OUTPUT && (
-    m.streamMs >= SUSTAINED_MIN_MS
-    || (m.streamMs >= MIN_STREAM_MS && (m.effectiveMs == null || m.streamMs >= m.effectiveMs * 0.5))
-  );
+function madFences(values) {
+  const med = median(values);
+  const mad = median(values.map(value => Math.abs(value - med)));
+  return {
+    tail: Math.max(med + TAIL_MAD_FACTOR * mad, med * TAIL_BURST_MULT),
+    stream: Math.max(med + STREAM_MAD_FACTOR * mad, med * STREAM_MULT),
+  };
 }
 
-function isReliableBaseline(baseline, measured) {
-  return baseline.length > 0
-    && (measured.length < MIN_OUTLIER_SAMPLES || baseline.length * 4 >= measured.length);
+function passesFences(m, fences, checkBurst) {
+  return m.tps <= (checkBurst && isTailBurst(m) ? fences.tail : fences.stream);
 }
 
-function baselineUpperRef(baseline) {
-  const values = baseline.map(m => m.tps);
-  return baseline.length >= MIN_OUTLIER_SAMPLES ? tukeyUpperFence(values) : Math.max(...values);
+function keepSmallGroup(measured, checkBurst, kept) {
+  if (!checkBurst) {
+    for (const m of measured) kept.add(m.item);
+    return;
+  }
+  const nonTail = measured.filter(m => !isTailBurst(m) && m.streamMs >= MIN_STREAM_MS && m.out >= SUSTAINED_MIN_OUTPUT);
+  if (nonTail.length * 2 >= measured.length) {
+    const ref = Math.max(...nonTail.map(m => m.tps));
+    for (const m of measured) {
+      if (!(isTailBurst(m) && m.tps > ref * TAIL_BURST_MULT)) kept.add(m.item);
+    }
+    return;
+  }
+  const medium = measured.filter(m => m.streamMs >= MIN_STREAM_MS && m.out >= SUSTAINED_MIN_OUTPUT);
+  if (medium.length * 2 >= measured.length) {
+    const ref = Math.max(...medium.map(m => m.tps));
+    for (const m of measured) {
+      if (!(m.streamMs < MIN_STREAM_MS && isTailBurst(m) && m.tps > ref * TAIL_BURST_MULT)) kept.add(m.item);
+    }
+    return;
+  }
+  for (const m of measured) kept.add(m.item);
 }
 
 export function filterSpeedOutliers(items, {
   groupBy, tpsOf = item => item.out * 1000 / item.streamMs,
   streamMsOf = item => item.streamMs, outOf = item => item.out,
   effectiveMsOf = item => item.effectiveMs,
+  checkBurst = true, recentWindow = 0,
 } = {}) {
   const groups = new Map();
   for (const item of items) {
@@ -94,23 +117,19 @@ export function filterSpeedOutliers(items, {
   }
   const kept = new Set();
   for (const measured of groups.values()) {
-    const sustained = measured.filter(isSustainedAnchor);
-    const sustainedRef = isReliableBaseline(sustained, measured) ? baselineUpperRef(sustained) : null;
-    const medium = sustained.length ? [] : measured.filter(m => m.streamMs >= MIN_STREAM_MS && m.out >= SUSTAINED_MIN_OUTPUT);
-    const mediumRef = !sustained.length && isReliableBaseline(medium, measured) ? baselineUpperRef(medium) : null;
-    const withoutBursts = measured.filter(m => {
-      const isTailBurst = m.effectiveMs > 0 && m.streamMs > 0 && m.streamMs < m.effectiveMs * 0.5;
-      if (sustainedRef != null && !isSustainedAnchor(m)) {
-        return !(isTailBurst && m.tps > sustainedRef * 2);
+    if (measured.length < MIN_OUTLIER_SAMPLES) {
+      keepSmallGroup(measured, checkBurst, kept);
+      continue;
+    }
+    const globalFences = madFences(measured.map(m => m.tps));
+    const hasRecent = recentWindow >= MIN_OUTLIER_SAMPLES && measured.length > recentWindow;
+    const recentStart = hasRecent ? measured.length - recentWindow : measured.length;
+    const recentFences = hasRecent ? madFences(measured.slice(recentStart).map(m => m.tps)) : null;
+    for (const [index, m] of measured.entries()) {
+      if (passesFences(m, globalFences, checkBurst)
+        || (hasRecent && index >= recentStart && passesFences(m, recentFences, checkBurst))) {
+        kept.add(m.item);
       }
-      if (mediumRef != null && m.streamMs < MIN_STREAM_MS) {
-        return !(isTailBurst && m.tps > mediumRef * 2);
-      }
-      return true;
-    });
-    const fence = tukeyUpperFence(withoutBursts.map(m => m.tps));
-    for (const measurement of withoutBursts) {
-      if (measurement.tps <= fence) kept.add(measurement.item);
     }
   }
   return items.filter(item => kept.has(item));
@@ -131,7 +150,10 @@ export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
   let pool = streaming ? streamed : calls.filter(item => item.effectiveMs != null);
   let peak = null;
   if (streaming) {
-    pool = filterSpeedOutliers(pool, { groupBy: item => peakGroup?.(item.request) });
+    pool = filterSpeedOutliers(pool, {
+      groupBy: item => peakGroup?.(item.request),
+      recentWindow: SPEED_SAMPLE,
+    });
     for (const item of pool) peak = Math.max(peak ?? 0, round(item.out * 1000 / item.streamMs));
   }
   let mode = 'unavailable';
@@ -140,15 +162,10 @@ export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
     const usedDurationMs = streaming ? item.streamMs : item.effectiveMs;
     return { ...item, usedDurationMs, tps: round(item.out * 1000 / usedDurationMs) };
   });
-  let tps = null;
-  if (streaming) {
-    const output = sample.reduce((sum, item) => sum + item.out, 0);
-    const duration = sample.reduce((sum, item) => sum + item.usedDurationMs, 0);
-    tps = round(output * 1000 / duration);
-  } else if (sample.length) {
-    tps = round(median(sample.map(item => item.out * 1000 / item.usedDurationMs)));
-    peak = Math.max(...sample.map(item => item.tps));
-  }
+  const tps = sample.length
+    ? round(median(sample.map(item => item.out * 1000 / item.usedDurationMs)))
+    : null;
+  if (!streaming && sample.length) peak = Math.max(...sample.map(item => item.tps));
   const last = calls.at(-1);
   const lastInPool = streaming ? pool.includes(last) : last?.effectiveMs != null;
   const lastTimedMs = lastInPool ? (streaming ? last.streamMs : last.effectiveMs) : null;

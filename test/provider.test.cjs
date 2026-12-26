@@ -178,7 +178,7 @@ test('rejects invalid tool arguments and an unfinished stream', async (context) 
       sendEvents(response, [streamEvent({ content: 'partial' }), '[DONE]']);
     }
   }, context);
-  const options = { connection: { baseUrl, model: 'test' }, request: { contents: [] }, onChunk() {} };
+  const options = { connection: { baseUrl, model: 'test' }, request: { contents: [] }, streamRetries: 0, onChunk() {} };
   await assert.rejects(generate(options), /invalid arguments/);
   await assert.rejects(generate(options), /before a finish event/);
 });
@@ -655,4 +655,47 @@ test('retries SSE server_error before output and classifies post-output drops as
     return true;
   });
   assert.equal(businessPosts, 1);
+});
+
+test('trims whitespace-only tool arguments and retries malformed tool JSON once before output', async context => {
+  let posts = 0;
+  let stage;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    posts++;
+    if (posts === 1) {
+      sendEvents(response, [
+        streamEvent({ tool_calls: [{ index: 0, id: 'c1', function: { name: 'read_file', arguments: '   ' } }] }, 'tool_calls'),
+        '[DONE]',
+      ]);
+      return;
+    }
+    if (posts === 2) {
+      sendEvents(response, [
+        streamEvent({ tool_calls: [{ index: 0, id: 'c2', function: { name: 'read_file', arguments: '{"path":' } }] }, 'tool_calls'),
+        '[DONE]',
+      ]);
+      return;
+    }
+    sendEvents(response, [
+      streamEvent({ tool_calls: [{ index: 0, id: 'c3', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } }] }, 'tool_calls'),
+      '[DONE]',
+    ]);
+  }, context);
+  const connection = { baseUrl, model: 'deepseek-v4.1-flash' };
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+
+  const firstChunks = [];
+  await generate({ connection, request, streamRetryDelay: 0, onChunk: chunk => firstChunks.push(chunk) });
+  assert.deepEqual(firstChunks[0].candidates[0].content.parts[0].functionCall.args, {});
+
+  const secondChunks = [];
+  await generate({
+    connection, request, streamRetryDelay: 0,
+    onChunk: chunk => secondChunks.push(chunk),
+    onTransportFailure: failure => { stage = failure.retry; },
+  });
+  assert.equal(posts, 3);
+  assert.equal(stage, 'invalid_tool_args');
+  assert.deepEqual(secondChunks[0].candidates[0].content.parts[0].functionCall.args, { path: 'a.txt' });
 });

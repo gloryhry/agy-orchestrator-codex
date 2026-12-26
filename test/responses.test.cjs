@@ -1172,3 +1172,74 @@ test('OpenCode Responses session fallback honors the explicit cache opt-out', ()
   assert.equal(headers['x-session-affinity'], undefined);
   assert.equal(headers['session-id'], undefined);
 });
+
+test('handles whitespace-only tool arguments and retries malformed tool JSON once before output', async context => {
+  let posts = 0;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    posts++;
+    if (posts === 1) {
+      sendEvents(response, [{
+        type: 'response.completed',
+        response: { status: 'completed', output: [
+          { type: 'function_call', call_id: 'c1', name: 'read_file', arguments: '   ' },
+        ] },
+      }]);
+      return;
+    }
+    if (posts === 2) {
+      sendEvents(response, [{
+        type: 'response.completed',
+        response: { status: 'completed', output: [
+          { type: 'function_call', call_id: 'c2', name: 'read_file', arguments: '{"path":' },
+        ] },
+      }]);
+      return;
+    }
+    sendEvents(response, [{
+      type: 'response.completed',
+      response: { status: 'completed', output: [
+        { type: 'function_call', call_id: 'c3', name: 'read_file', arguments: '{"path":"a.txt"}' },
+      ] },
+    }]);
+  }, context);
+  const connection = { baseUrl, model: 'deepseek-v4.1-flash', wireApi: 'responses' };
+  const request = { contents: [{ role: 'user', parts: [{ text: 'Read.' }] }] };
+
+  const whitespaceChunks = [];
+  await generateResponses({ connection, request, streamRetryDelay: 0, onChunk: chunk => whitespaceChunks.push(chunk) });
+  assert.deepEqual(whitespaceChunks[0].candidates[0].content.parts[0].functionCall.args, {});
+
+  // Malformed JSON before output retries once locally with onTransportFailure retry=invalid_tool_args.
+  const retryChunks = [];
+  let retryStage;
+  await generateResponses({
+    connection, request, streamRetryDelay: 0,
+    onChunk: chunk => retryChunks.push(chunk),
+    onTransportFailure: failure => { retryStage = failure.retry; },
+  });
+  assert.equal(posts, 3);
+  assert.equal(retryStage, 'invalid_tool_args');
+  assert.deepEqual(retryChunks[0].candidates[0].content.parts[0].functionCall.args, { path: 'a.txt' });
+
+  // Malformed JSON after reasoning delta does not locally replay and marks transientStreamFailure.
+  let afterReasoningPosts = 0;
+  const afterUrl = await serverFor((req, response) => {
+    req.resume();
+    afterReasoningPosts++;
+    sendEvents(response, [
+      { type: 'response.reasoning_summary_text.delta', delta: 'thinking' },
+      { type: 'response.completed', response: { status: 'completed', output: [
+        { type: 'function_call', call_id: 'c4', name: 'read_file', arguments: '{bad' },
+      ] } },
+    ]);
+  }, context);
+  await assert.rejects(generateResponses({
+    connection: { ...connection, baseUrl: afterUrl }, request, streamRetryDelay: 0, onChunk() {},
+  }), error => {
+    assert.equal(error.code, 'MODEL_INVALID_TOOL_ARGUMENTS');
+    assert.equal(error.transientStreamFailure, true);
+    return true;
+  });
+  assert.equal(afterReasoningPosts, 1);
+});

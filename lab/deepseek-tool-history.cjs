@@ -9,6 +9,7 @@ const { matchToolResults } = require('./tool-history.cjs');
 
 const CONTINUE = '请根据以上工具结果继续完成任务。';
 const MAX_CALLS = 4096;
+const MAX_SCOPES = 256;
 
 function trailingResults(contents) {
   const results = [];
@@ -61,18 +62,38 @@ function missingReasoning(error, status) {
     /must be passed back|\bmissing\b|\bis required\b|must be provided|must be returned/i.test(message);
 }
 
+function isOfficialDeepSeek(connection) {
+  try {
+    const hostname = new URL(connection.baseUrl).hostname.toLowerCase();
+    return hostname === 'api.deepseek.com' || hostname.endsWith('.deepseek.com');
+  } catch {
+    return false;
+  }
+}
+
 // An executor can inherit a planner's results, but its gateway cannot resume the
 // planner's private thinking state. Keep only bounded, scoped fingerprints.
 function createDeepSeekToolHistory() {
   const issued = new Map();
+  const requiredBridge = new Set();
+  const rememberRequiredBridge = endpointKey => {
+    requiredBridge.delete(endpointKey);
+    requiredBridge.add(endpointKey);
+    if (requiredBridge.size > MAX_SCOPES) requiredBridge.delete(requiredBridge.keys().next().value);
+  };
   return (connection, request, effort, scope) => {
     if (effort === 'none' || connection.authType === 'siwc' || isOfficialOpenAI(connection) ||
         usesAnthropic(connection) || usesGemini(connection)) return;
     const deepSeek = /(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model);
     const responses = usesResponses(connection, request, effort);
+    const endpointKey = responses
+      ? digest(connection.id || '', connection.baseUrl || '', connection.model || '', 'responses') : '';
+    const proactive = deepSeek && (!responses || isOfficialDeepSeek(connection) || requiredBridge.has(endpointKey));
     const key = call => digest(scope, responses ? 'responses' : 'chat', call.id);
     const { results, callIndex } = trailingResults(request.contents);
-    const foreign = deepSeek && results.length > 0 && !signedOwnBatch(request.contents, callIndex, results, responses) &&
+    // Third-party Responses relays often accept stateless function_call_output turns without
+    // reasoning items; only bridge proactively when required or learned from a 400 refusal.
+    const foreign = proactive && results.length > 0 && !signedOwnBatch(request.contents, callIndex, results, responses) &&
       results.some(result => {
         if (!result.id) return true;
         const nameHash = issued.get(key(result));
@@ -95,6 +116,7 @@ function createDeepSeekToolHistory() {
       recover(current, error, status) {
         // Only the unchanged first continuation can lose previously known state.
         if (current !== request || !results.length || !missingReasoning(error, status)) return;
+        if (deepSeek && responses) rememberRequiredBridge(endpointKey);
         return continueFromResults(request);
       },
     };

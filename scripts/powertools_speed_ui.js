@@ -82,7 +82,7 @@
         const role = roleLabel(model.role, uiText);
         const calls = uiText(`${model.calls} 次调用`, `${model.calls} requests`);
         const average = rate(model.speed.tps, model.speed.mode);
-        const tip = [model.fullName, role, calls, uiText(`均值 ${average}`, `Avg ${average}`), contextTip(model.context, helpers)].filter(Boolean).join(' · ');
+        const tip = [model.fullName, role, calls, uiText(`中位 ${average}`, `Median ${average}`), contextTip(model.context, helpers)].filter(Boolean).join(' · ');
         return tab(model.key, model.shortName, tip, model.active, role);
       })));
   }
@@ -93,9 +93,9 @@
     const scale = Math.max(160, (tps ?? 0) * 1.15, ...history.map(point => point.tps * 1.15));
     const timing = mode === 'effective'
       ? uiText('按端到端耗时估算，包含首字等待', 'Estimated from end-to-end duration, including first-token wait')
-      : uiText('输出 Token ÷ 流式时间，不含首字等待', 'Output tokens ÷ streaming time, excluding first-token wait');
+      : uiText('近 20 次流式速度中位数，不含首字等待', 'Median streaming speed of recent requests, excluding first-token wait');
     const rates = [
-      [tps, uiText('均值', 'Avg')], [recentSpeed(speed), uiText('最近', 'Latest')], [speed.peakTps, uiText('峰值', 'Peak')],
+      [tps, uiText('中位', 'Median')], [recentSpeed(speed), uiText('最近', 'Latest')], [speed.peakTps, uiText('峰值', 'Peak')],
     ].filter(([value]) => value != null).map(([value, label]) => `${label} ${rate(value, mode)}`);
     const tip = [timing, ...rates].join(' · ');
     function arc(d, stroke) { return h('path', { d, fill: 'none', stroke, strokeWidth: 7 }); }
@@ -111,7 +111,7 @@
             h('line', { x1: 43, y1: 46, x2: 43, y2: 15, stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round' }),
             h('circle', { cx: 43, cy: 46, r: 3.6, fill: 'currentColor' }))),
         h('strong', { className: 'agy-lab-speed-readout' }, rate(tps, mode))),
-      h('span', { className: 'text-muted-foreground' }, uiText('平均速度', 'Average speed')));
+      h('span', { className: 'text-muted-foreground' }, uiText('中位速度', 'Median speed')));
   }
 
   function ContextGauge({ context, helpers }) {
@@ -231,7 +231,7 @@
         const percent = contextPercent(model.context);
         const total = `${tokens(model.totals.totalTokens)} tok`;
         const price = model.costUsd == null ? total : moneyText(model.costUsd);
-        const tip = [model.fullName, details, uiText(`均值 ${average}`, `Avg ${average}`), contextTip(model.context, helpers), total,
+        const tip = [model.fullName, details, uiText(`中位 ${average}`, `Median ${average}`), contextTip(model.context, helpers), total,
           model.costUsd != null && uiText(`参考费用 ${price}`, `Est. cost ${price}`),
           model.unpricedCalls > 0 && uiText(`${model.unpricedCalls} 次未计价`, `${model.unpricedCalls} unpriced`)].filter(Boolean).join(' · ');
         return h('button', { key: model.key, type: 'button', onClick: () => select(model.key),
@@ -349,7 +349,7 @@
     return dual?.map(model => {
       const name = [roleLabel(model.role, uiText), model.shortName].filter(Boolean).join(' ');
       const average = rate(model.averageTps, model.mode);
-      const avgTip = model.averageTps == null || model.averageTps === model.tps ? '' : uiText(`（均值 ${average}）`, ` (avg ${average})`);
+      const avgTip = model.averageTps == null || model.averageTps === model.tps ? '' : uiText(`（中位 ${average}）`, ` (median ${average})`);
       return `${name}${uiText('：', ': ')}${rate(model.tps, model.mode)}${avgTip}`;
     }).join(' · ');
   }

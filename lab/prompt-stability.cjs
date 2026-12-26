@@ -7,24 +7,52 @@ const fs = require('node:fs');
 const { isDeepStrictEqual } = require('node:util');
 const { SEARCH_TOOL } = require('./native-web-search.cjs');
 const { contentHashes, commonPrefixLength, prepareInstructions } = require('./prompt-history.cjs');
+const { isPlainObject } = require('./provider-wire.cjs');
 
 const TOOL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const TOOL_SEEN_WRITE_INTERVAL = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SUBSCHEMA_KEYS = new Set([
+  'items', 'additionalProperties', 'additionalItems', 'unevaluatedProperties', 'unevaluatedItems',
+  'contains', 'not', 'if', 'then', 'else', 'propertyNames', 'contentSchema',
+]);
+const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
+const SUBSCHEMA_MAP_KEYS = new Set([
+  'properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies',
+]);
+
+// Nested parameter descriptions can embed dynamic session state (e.g. swarm model names).
+// Compare structural JSON Schema shape without description prose so mid-session handoffs keep warm tools.
+function stripSchemaDescriptions(schema) {
+  if (Array.isArray(schema)) return schema.map(stripSchemaDescriptions);
+  if (!isPlainObject(schema)) return schema;
+  return Object.fromEntries(Object.entries(schema).filter(([key, value]) =>
+    !(key === 'description' && typeof value === 'string')).map(([key, value]) => {
+    if (SUBSCHEMA_KEYS.has(key)) return [key, stripSchemaDescriptions(value)];
+    if (SUBSCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) return [key, value.map(stripSchemaDescriptions)];
+    if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainObject(value)) {
+      return [key, Object.fromEntries(Object.entries(value).map(([name, subschema]) =>
+        [name, stripSchemaDescriptions(subschema)]))];
+    }
+    return [key, value];
+  }));
+}
 
 // The host may enumerate the same subagent models in a different order. Preserve the
-// warm order only when every other field (including defaults and descriptions) agrees.
+// warm order only when every other structural field (including defaults and enums) agrees.
 function sameParameters(left, right, subagent) {
-  if (isDeepStrictEqual(left, right)) return true;
+  const normalizedLeft = stripSchemaDescriptions(left);
+  const normalizedRight = stripSchemaDescriptions(right);
+  if (isDeepStrictEqual(normalizedLeft, normalizedRight)) return true;
   if (!subagent) return false;
-  const before = left?.properties?.Model?.enum;
-  const after = right?.properties?.Model?.enum;
+  const before = normalizedLeft?.properties?.Model?.enum;
+  const after = normalizedRight?.properties?.Model?.enum;
   if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return false;
   if (!before.every(value => typeof value === 'string') || !after.every(value => typeof value === 'string')) return false;
   if (!isDeepStrictEqual([...before].sort(), [...after].sort())) return false;
-  const properties = { ...right.properties, Model: { ...right.properties.Model, enum: before } };
-  return isDeepStrictEqual(left, { ...right, properties });
+  const properties = { ...normalizedRight.properties, Model: { ...normalizedRight.properties.Model, enum: before } };
+  return isDeepStrictEqual(normalizedLeft, { ...normalizedRight, properties });
 }
 
 function sameToolSchema(left, right) {

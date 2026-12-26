@@ -115,30 +115,28 @@ function patchDashboard(src, replaceOnce) {
   return JSON.stringify([id || String(r?.model || '').toLowerCase(), effort || '', r?.serviceTier || '']);
 }
 
-function dashboardTukeyFence(values) {
-  if (values.length < 5) return Infinity;
+function dashboardMedian(values) {
+  if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
-  const quantile = fraction => {
-    const index = (sorted.length - 1) * fraction;
-    const lower = Math.floor(index), upper = Math.ceil(index);
-    return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
+  const index = (sorted.length - 1) * 0.5;
+  const lower = Math.floor(index), upper = Math.ceil(index);
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
+}
+
+function dashboardIsTailBurst(item) {
+  return item.fullDuration > 0 && item.streamMs > 0 && item.streamMs < item.fullDuration * 0.5;
+}
+
+function dashboardMadFences(values) {
+  const med = dashboardMedian(values);
+  const mad = dashboardMedian(values.map(value => Math.abs(value - med)));
+  return {
+    tail: Math.max(med + 4.5 * mad, med * 3),
+    stream: Math.max(med + 6 * mad, med * 4),
   };
-  const q1 = quantile(0.25), q3 = quantile(0.75);
-  return Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
 }
 
-function dashboardSustainedAnchor(item) {
-  return item.output >= 100 && (
-    item.streamMs >= 3000
-    || (item.streamMs >= 500 && (!(item.fullDuration > 0) || item.streamMs >= item.fullDuration * 0.5))
-  );
-}
-
-function dashboardReliableBaseline(baseline, group) {
-  return baseline.length > 0 && (group.length < 5 || baseline.length * 4 >= group.length);
-}
-
-function filterDashboardSpeedOutliers(list, { checkBurst = false } = {}) {
+function filterDashboardSpeedOutliers(list, { checkBurst = false, recentWindow = 0 } = {}) {
   const groups = new Map();
   for (const item of list) {
     const key = dashboardSpeedGroupKey(item.row);
@@ -146,29 +144,42 @@ function filterDashboardSpeedOutliers(list, { checkBurst = false } = {}) {
     groups.get(key).push(item);
   }
   const kept = new Set();
+  const passes = (item, fences) => item.tps <= (checkBurst && dashboardIsTailBurst(item) ? fences.tail : fences.stream);
   for (const group of groups.values()) {
-    const sustained = group.filter(dashboardSustainedAnchor);
-    const sustainedRef = checkBurst && dashboardReliableBaseline(sustained, group)
-      ? (sustained.length >= 5 ? dashboardTukeyFence(sustained.map(item => item.tps)) : Math.max(...sustained.map(item => item.tps)))
-      : null;
-    const medium = !sustained.length
-      ? group.filter(item => item.streamMs >= 500 && item.output >= 100)
-      : [];
-    const mediumRef = checkBurst && !sustained.length && dashboardReliableBaseline(medium, group)
-      ? (medium.length >= 5 ? dashboardTukeyFence(medium.map(item => item.tps)) : Math.max(...medium.map(item => item.tps)))
-      : null;
-    const withoutBursts = group.filter(item => {
-      const isTailBurst = item.fullDuration > 0 && item.streamMs > 0 && item.streamMs < item.fullDuration * 0.5;
-      if (sustainedRef != null && !dashboardSustainedAnchor(item)) {
-        return !(isTailBurst && item.tps > sustainedRef * 2);
+    if (group.length < 5) {
+      if (!checkBurst) {
+        for (const item of group) kept.add(item);
+        continue;
       }
-      if (mediumRef != null && item.streamMs < 500) {
-        return !(isTailBurst && item.tps > mediumRef * 2);
+      const nonTail = group.filter(item => !dashboardIsTailBurst(item) && item.streamMs >= 500 && item.output >= 100);
+      if (nonTail.length * 2 >= group.length) {
+        const ref = Math.max(...nonTail.map(item => item.tps));
+        for (const item of group) {
+          if (!(dashboardIsTailBurst(item) && item.tps > ref * 3)) kept.add(item);
+        }
+        continue;
       }
-      return true;
-    });
-    const fence = dashboardTukeyFence(withoutBursts.map(item => item.tps));
-    for (const item of withoutBursts) if (item.tps <= fence) kept.add(item);
+      const medium = group.filter(item => item.streamMs >= 500 && item.output >= 100);
+      if (medium.length * 2 >= group.length) {
+        const ref = Math.max(...medium.map(item => item.tps));
+        for (const item of group) {
+          if (!(item.streamMs < 500 && dashboardIsTailBurst(item) && item.tps > ref * 3)) kept.add(item);
+        }
+        continue;
+      }
+      for (const item of group) kept.add(item);
+      continue;
+    }
+    const globalFences = dashboardMadFences(group.map(item => item.tps));
+    const hasRecent = recentWindow >= 5 && group.length > recentWindow;
+    const chronological = hasRecent ? [...group].sort((a, b) => (Number(a.row.timestampMs) || 0) - (Number(b.row.timestampMs) || 0)) : group;
+    const recentStart = hasRecent ? chronological.length - recentWindow : chronological.length;
+    const recentFences = hasRecent ? dashboardMadFences(chronological.slice(recentStart).map(item => item.tps)) : null;
+    for (const [index, item] of chronological.entries()) {
+      if (passes(item, globalFences) || (hasRecent && index >= recentStart && passes(item, recentFences))) {
+        kept.add(item);
+      }
+    }
   }
   return list.filter(item => kept.has(item));
 }
@@ -198,11 +209,11 @@ function summarizeSpeedBuckets(rows = []) {
       output += row.output;
       duration += row.duration;
     }
-    const tps = duration > 0 ? Number((output * MS_PER_SECOND / duration).toFixed(1)) : null;
+    const tps = list.length ? Number(dashboardMedian(list.map(row => row.tps)).toFixed(1)) : null;
     return { output, duration, tps, count: list.length };
   };
-  const cleanStream = filterDashboardSpeedOutliers(streamRows, { checkBurst: true });
-  const cleanWhole = filterDashboardSpeedOutliers(wholeRows);
+  const cleanStream = filterDashboardSpeedOutliers(streamRows, { checkBurst: true, recentWindow: 20 });
+  const cleanWhole = filterDashboardSpeedOutliers(wholeRows, { checkBurst: false, recentWindow: 20 });
   const stream = sum(cleanStream), whole = sum(cleanWhole);
   const active = stream.duration ? stream : whole;
   const peakSource = cleanStream.length ? cleanStream : cleanWhole;
@@ -362,12 +373,21 @@ ${icon}`, 'composer speed fallback');
 }
 
 export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
+  const { BUFFERED_TAIL_MIN_TPS } = await import('./lab_speed_core.mjs');
   await cp(new URL('./lab_speed_core.mjs', import.meta.url), path.join(libDir, 'lab-speed-core.mjs'));
   await cp(new URL('./powertools_speed_ui.js', import.meta.url), path.join(libDir, 'lab-speed-ui.js'));
   const sessionFile = path.join(libDir, 'lab-speed-session.mjs');
   await cp(new URL('./powertools_speed_session.mjs', import.meta.url), sessionFile);
   await patchFile(sessionFile, src => replaceOnce(src, "'./lab_speed_core.mjs'", "'./lab-speed-core.mjs'", 'session adapter core import'));
-  await patchFile(path.join(libDir, 'dashboard.mjs'), src => patchDashboard(src, replaceOnce));
+  await patchFile(path.join(libDir, 'dashboard.mjs'), src => {
+    src = patchDashboard(src, replaceOnce);
+    return replaceOnce(
+      src,
+      '    (streamingMs / durationMs) < 0.06 &&\n    outputTokens >= 500\n  );',
+      `    (streamingMs / durationMs) < 0.06 &&\n    outputTokens >= 500 &&\n    streamingMs > 0 &&\n    outputTokens * 1000 / streamingMs >= ${BUFFERED_TAIL_MIN_TPS}\n  );`,
+      'dashboard buffered tail minimum speed',
+    );
+  });
   await patchFile(path.join(libDir, 'analytics.mjs'), src => patchAnalytics(src, replaceOnce));
   await patchFile(path.join(libDir, 'context.mjs'), src => patchContext(src, replaceOnce));
   await patchFile(path.join(libDir, 'session-parser.mjs'), src => patchParser(src, replaceOnce));
@@ -408,5 +428,35 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
     const css = '      .agy-stats-model-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px 3px 16px;font-variant-numeric:tabular-nums;min-width:0}\n';
     src = replaceOnce(src, css, css + SPEED_CARD_CSS, 'speed card CSS');
     return patchComposerSpeed(src, replaceOnce);
+  });
+  await patchFile(path.join(libDir, 'native-panels.js'), src => {
+    src = replaceOnce(
+      src,
+      "if(item.avgTps!=null)tipParts.push(`${t('平均速度')}: ${item.avgTps.toFixed(1)} tok/s`);",
+      "if(item.avgTps!=null)tipParts.push(`${text('中位速度','Median speed')}: ${item.avgTps.toFixed(1)} tok/s`);",
+      'native-panels.js device median speed label',
+    );
+    src = replaceOnce(
+      src,
+      "['平均速度',t('平均速度')],['峰值速度',t('峰值速度')]",
+      "['平均速度',text('中位速度','Median speed')],['峰值速度',t('峰值速度')]",
+      'native-panels.js model median speed header',
+    );
+    const variantTip = "`${text('仅端到端样本（未混入流式均速）','Whole-request samples only')}: ${v.wholeAvgTps.toFixed(1)} tok/s (${v.wholeCount})`";
+    if (src.includes("text('流式均速（已隔离短尾缓冲）','Streaming avg (excl. buffered)')")) {
+      src = replaceOnce(
+        src,
+        "text('流式均速（已隔离短尾缓冲）','Streaming avg (excl. buffered)')",
+        "text('流式速度中位（已隔离短尾缓冲）','Streaming median (excl. buffered)')",
+        'native-panels.js variant streaming median label',
+      );
+      src = replaceOnce(
+        src,
+        variantTip,
+        "`${text('仅端到端样本中位（未混入流式样本）','Whole-request median only')}: ${v.wholeAvgTps.toFixed(1)} tok/s (${v.wholeCount})`",
+        'native-panels.js variant whole median label',
+      );
+    }
+    return src;
   });
 }

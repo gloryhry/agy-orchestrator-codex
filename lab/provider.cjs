@@ -10,7 +10,7 @@ const {
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
   latestToolBatchUnpaired, chatReasoningSignatureFor,
 } = require('./provider-wire.cjs');
-const { emptyModelOutputError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
+const { emptyModelOutputError, invalidToolArgumentsError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
 const { isTransientStreamError } = require('./provider-transport.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { generateAnthropic } = require('./anthropic.cjs');
@@ -107,9 +107,9 @@ function toolParts(calls, reasoning) {
     if (!call.name) throw new Error('The model returned a tool call without a name');
     let args;
     try {
-      args = JSON.parse(call.arguments || '{}');
+      args = JSON.parse((call.arguments || '').trim() || '{}');
     } catch {
-      throw new Error(`The model returned invalid arguments for tool ${call.name}`);
+      throw invalidToolArgumentsError(`The model returned invalid arguments for tool ${call.name}`);
     }
     if (!args || Array.isArray(args) || typeof args !== 'object') {
       throw new Error(`The model returned non-object arguments for tool ${call.name}`);

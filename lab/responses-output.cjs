@@ -4,7 +4,7 @@ const { usageTracker } = require('./provider-usage.cjs');
 const { RESPONSE_SERVICE_TIERS } = require('./subscription-speed.cjs');
 
 const { responseFrames, responseChunk, responseMetadataTracker } = require('./provider-wire.cjs');
-const { emptyModelOutputError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
+const { emptyModelOutputError, invalidToolArgumentsError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
 const { responseOutputDiagnostics } = require('./responses-diagnostics.cjs');
 const { recoverTerminalFrame: canRecoverTerminal, subscriptionToolRecovery } = require('./responses-recovery.cjs');
 
@@ -66,11 +66,14 @@ function toolParts(output, openai) {
       throw new Error('The model returned an unsupported output item');
     }
     if (!item.call_id || !item.name) throw new Error('The model returned an incomplete function call');
+    const rawArgs = item.arguments == null ? '{}'
+      : (typeof item.arguments === 'string' ? (item.arguments.trim() || '{}') : null);
     let args;
     try {
-      args = JSON.parse(item.arguments || '{}');
+      if (rawArgs === null) throw new Error();
+      args = JSON.parse(rawArgs);
     } catch {
-      throw new Error('The model returned invalid JSON arguments for a tool call');
+      throw invalidToolArgumentsError('The model returned invalid JSON arguments for a tool call');
     }
     if (!args || Array.isArray(args) || typeof args !== 'object') {
       throw new Error('The model returned non-object arguments for a tool call');
