@@ -48,7 +48,7 @@ AGY controls handoffs and compaction. When both roles use the same model and rea
 
 ### Reasoning Levels
 
-New models start with all seven levels selected. Refreshing the model list preserves existing selections. If your provider only supports some levels, deselect the others under **Reasoning** or choose **Auto-detect**. Auto-detection uses provider-reported levels first and falls back to the model name (GPT / o-series, GLM 5.2+, DeepSeek V4, Kimi K3, Qwen4-Max / Qwen3.8, Doubao Seed 2.1, MiniMax M3.1 Flash, Grok 4.5+, Gemini 2.5+).
+New models default to all reasoning levels genuinely supported by that model: provider-reported levels from `/models` take precedence, followed by built-in model-name recognition (GPT / o-series, Claude 3.7+, GLM 5+, DeepSeek V4 / Flash, Kimi K3, Qwen3.5+ / Qwen4, Doubao Seed 2.0+, MiniMax M3+, Grok 3 Mini / 4.3+, Tencent Hunyuan Hy4, Gemini 2.5+); unrecognized or non-reasoning models default to no `reasoning_effort` parameter. Refreshing the model list preserves existing selections. You can still toggle levels manually under **Reasoning** or choose **Auto-detect** to restore automatic selection.
 
 - Selecting a level sends `reasoning_effort` in requests; **unchecking all levels** exposes the bare model without that parameter (useful for providers that reject it).
 - Restart Lab to apply changes.

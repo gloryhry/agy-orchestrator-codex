@@ -4,34 +4,47 @@ const STANDARD = ['low', 'medium', 'high'];
 const EXTENDED = [...STANDARD, 'xhigh'];
 const MAXIMUM = [...EXTENDED, 'max'];
 
-// Levels each vendor documents for `reasoning_effort` on Chat Completions (checked 2026-11-28).
-// Only real levels are listed, not the aliases a vendor maps onto them. Claude's OpenAI
-// endpoint ignores the parameter, and models older than these take no levels.
+// Levels each vendor documents for `reasoning_effort` (or Claude / Gemini effort controls).
+// Only genuinely supported levels are listed, not compatibility aliases that map onto another tier.
 const VENDOR_EFFORTS = [
-  [/^glm-5\.[34]/, ['low', 'high', 'max']],
-  [/^glm-5\.2/, ['none', 'high', 'max']],
-  [/^deepseek-(flash|v4)/, ['none', 'low', 'high', 'max']],
-  [/^kimi-k3/, ['low', 'high', 'max']],
-  [/^qwen4-max/, ['none', 'low', 'high', 'xhigh']],
-  [/^qwen3\.8-/, ['none', 'low', 'medium', 'xhigh']],
-  [/^doubao-seed-(2-1|evolving)/, ['minimal', ...STANDARD]],
-  [/^minimax-m3\.1-flash/, MAXIMUM],
-  [/^grok-4\.[67]/, EXTENDED],
-  [/^grok-4\.5/, STANDARD],
+  [/^glm-5\.[3-9](?:[-.]|$)/, ['low', 'high', 'max']],
+  [/^glm-5(?:\.[0-2])?(?:[-.]|$)/, ['none', 'high', 'max']],
+  [/^deepseek-(?:flash|v4)(?:[-.]|$)/, ['none', 'low', 'high', 'max']],
+  [/^kimi-k3(?:\.\d+)?(?:[-.]|$)/, ['low', 'high', 'max']],
+  [/^qwen4(?:\.\d+)?(?:[-.]|$)/, ['none', 'low', 'high', 'xhigh']],
+  [/^qwen3\.[5-9](?:[-.]|$)/, ['none', 'low', 'medium', 'xhigh']],
+  [/^doubao-seed-(?:2[.-][01]|evolving)(?:[-.]|$)/, ['minimal', ...STANDARD]],
+  [/^minimax-m3(?:\.\d+)?(?:[-.]|$)/, MAXIMUM],
+  [/^grok-4\.[6-9](?:[-.]|$)/, EXTENDED],
+  [/^grok-4\.5(?:[-.]|$)/, STANDARD],
+  [/^grok-4\.3(?:[-.]|$)/, ['none', ...EXTENDED]],
+  [/^grok-3-mini(?:[-.]|$)/, ['low', 'high']],
+  [/^(?:hunyuan-)?hy4(?:\.\d+)?(?:[-.]|$)/, ['none', 'high']],
   [/^gemini-(?:4-)?helium(?:-|$)/, ['minimal', ...EXTENDED]],
-  [/^gemini-4-(neon|hydrogen)/, EXTENDED],
-  [/^gemini-4-(carbon|argon)/, STANDARD],
-  [/^gemini-3\.1-pro/, STANDARD],
-  [/^gemini-3(?:\.0)?-pro/, ['low', 'high']],
-  [/^gemini-3(?:\.\d+)?-flash/, ['minimal', ...STANDARD]],
-  [/^gemini-2\.5-flash/, ['none', ...STANDARD]],
-  [/^gemini-2\.5-pro/, STANDARD],
+  [/^gemini-4(?:\.\d+)?-(neon|hydrogen)(?:[-.]|$)/, EXTENDED],
+  [/^gemini-4(?:\.\d+)?-(carbon|argon)(?:[-.]|$)/, STANDARD],
+  [/^gemini-3\.1-pro(?:[-.]|$)/, STANDARD],
+  [/^gemini-3(?:\.0)?-pro(?:[-.]|$)/, ['low', 'high']],
+  [/^gemini-3(?:\.\d+)?-flash(?:[-.]|$)/, ['minimal', ...STANDARD]],
+  [/^gemini-2\.5-flash(?:[-.]|$)/, ['none', ...STANDARD]],
+  [/^gemini-2\.5-pro(?:[-.]|$)/, STANDARD],
 ];
 
 const WIRE_APIS = Object.freeze(['chat', 'responses', 'anthropic', 'gemini']);
 
+const BEDROCK_VENDOR_PREFIX = /^(?:(?:us|eu|ap|global)\.)?(?:anthropic|openai|deepseek|google|meta|mistral|cohere|qwen|moonshot|zhipu|minimax|xai)\./;
+const ROUTE_SUFFIX = /:(?:free|nitro|floor|exacto|extended|beta|\d+)$/;
+
 function normalizedModelName(model) {
   return typeof model === 'string' ? model.toLowerCase().split('/').pop() : '';
+}
+
+function effortLookupName(model) {
+  let name = normalizedModelName(model);
+  if (BEDROCK_VENDOR_PREFIX.test(name)) {
+    name = name.replace(BEDROCK_VENDOR_PREFIX, '').replace(/-v\d+(?::\d+)?$/, '');
+  }
+  return name.replace(ROUTE_SUFFIX, '');
 }
 
 function isOpenAIModel(model) {
@@ -93,17 +106,26 @@ function anthropicEfforts(name) {
 
 // The standard OpenAI model list does not include reasoning capabilities, so levels are
 // recognised by model name. Aggregators prefix the vendor (`zai/glm-5.3`) and vary the case.
-function knownEfforts(model, wireApi) {
-  const name = normalizedModelName(model);
-  switch (name.replace(/-\d{4}-\d{2}-\d{2}$/, '')) {
+function knownEfforts(model) {
+  const name = effortLookupName(model);
+  const base = name.replace(/(?:-\d{4}-\d{2}-\d{2}|[-@]\d{8})$/, '');
+  switch (base) {
     case 'gpt-6.3':
     case 'gpt-6.3-astra':
     case 'gpt-6.3-sol':
     case 'gpt-6.3-codex':
+    case 'gpt-6.3-pro':
+    case 'gpt-6.2':
     case 'gpt-6.2-astra':
     case 'gpt-6.2-sol':
+    case 'gpt-6.2-codex':
+    case 'gpt-6.2-pro':
+    case 'gpt-6.1':
     case 'gpt-6.1-sol':
-    case 'gpt-6-astra': return MAXIMUM;
+    case 'gpt-6.1-codex':
+    case 'gpt-6':
+    case 'gpt-6-astra':
+    case 'gpt-6-codex': return MAXIMUM;
     case 'gpt-6.1-terra':
     case 'gpt-6-sol':
     case 'gpt-6-luna':
@@ -113,17 +135,33 @@ function knownEfforts(model, wireApi) {
     case 'gpt-5.6-luna': return ['none', ...MAXIMUM];
     case 'gpt-5.5':
     case 'gpt-5.4':
+    case 'gpt-5.4-mini':
+    case 'gpt-5.4-nano':
     case 'gpt-5.2': return ['none', ...EXTENDED];
+    case 'gpt-5.4-pro':
+    case 'gpt-5.2-pro': return ['medium', 'high', 'xhigh'];
+    case 'gpt-5.4-codex':
+    case 'gpt-5.3-codex':
+    case 'gpt-5.2-codex':
+    case 'gpt-5.1-codex-max': return EXTENDED;
+    case 'gpt-5.1': return ['none', ...STANDARD];
     case 'gpt-5':
     case 'gpt-5-mini':
     case 'gpt-5-nano': return ['minimal', ...STANDARD];
+    case 'gpt-5.1-codex':
+    case 'gpt-5.1-codex-mini':
+    case 'gpt-5-codex':
+    case 'o1':
+    case 'o1-pro':
     case 'o3':
     case 'o3-mini':
-    case 'o4-mini': return STANDARD;
+    case 'o3-pro':
+    case 'o4-mini':
+    case 'codex-mini-latest': return STANDARD;
     default: {
       const vendor = VENDOR_EFFORTS.find(([pattern]) => pattern.test(name))?.[1];
       if (vendor) return vendor;
-      return wireApi === 'anthropic' ? anthropicEfforts(name.replace(/-\d{4,8}$/, '')) : [];
+      return anthropicEfforts(base);
     }
   }
 }

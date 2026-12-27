@@ -54,6 +54,9 @@ function createWireCacheObserver() {
       routing: hash([key, headers]),
     };
     const record = { id, count: items.length, ...prefix, ...compare(previous, hashes, prefix) };
+    const limit = payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens ??
+      payload.generationConfig?.maxOutputTokens;
+    if (Number.isSafeInteger(limit) && limit > 0) record.maxOutputTokens = limit;
     if (scope && remember) {
       sessions.delete(scope);
       sessions.set(scope, { id, count: items.length, hashes, prefix });
@@ -96,6 +99,9 @@ function createWireCacheObserver() {
       },
       chunk(chunk) {
         if (!attempt) return;
+        if (chunk.candidates?.some(candidate => candidate.finishReason === 'MAX_TOKENS')) {
+          attempt.outputLimitReached = true;
+        }
         if (!attempt.responseId && chunk.responseId) attempt.responseId = hash(chunk.responseId);
         if (!attempt.model && chunk.modelVersion) attempt.model = hash(chunk.modelVersion);
       },

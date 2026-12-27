@@ -360,8 +360,10 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
   for (const [model, details] of uniqueModels) {
     let row = rows.find(item => item.baseUrl === baseUrl && item.model === model && (item.authType === 'siwc') === isSiwc);
     if (!row) {
-      // Only initialize a new model. A refetch must also preserve auto-detect and an empty selection.
-      row = { id: randomUUID(), baseUrl, model, effortOverride: [...REASONING_EFFORTS] };
+      // Leave effortOverride unset so new models default to all genuinely supported levels
+      // (provider-reported reasoningEfforts or built-in knownEfforts). Refetches preserve
+      // any later user override, including an explicit empty selection.
+      row = { id: randomUUID(), baseUrl, model };
       if (effectiveWireApi) row.wireApi = effectiveWireApi;
       if (key) row.key = key;
       rows.push(row);

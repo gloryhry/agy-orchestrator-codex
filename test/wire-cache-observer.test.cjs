@@ -123,3 +123,24 @@ test('OpenCode Responses inventory distinguishes tool_choice changes, missing te
   assert.ok(b.provider && b.requestId && b.responseId && b.model);
   assert.doesNotMatch(JSON.stringify(calls), /private-/);
 });
+
+test('records only numeric wire budgets and tracks truncated attempts separately', () => {
+  const observe = createWireCacheObserver();
+  for (const fields of [{ max_output_tokens: 8192 }, { max_tokens: 8192 },
+    { max_completion_tokens: 8192 }, { generationConfig: { maxOutputTokens: 8192 } }]) {
+    const result = { generations: 1, postAttempts: 1 };
+    const wire = observe(result, 's');
+    wireBody({ input: [], ...fields }, {}, wire);
+    wire.post();
+    wire.chunk({ candidates: [{ finishReason: 'MAX_TOKENS' }] });
+    result.postAttempts++;
+    wireBody({ input: [], max_output_tokens: 'private-value' }, {}, wire);
+    wire.post();
+    wire.chunk({ candidates: [{ finishReason: 'STOP' }] });
+    assert.equal(result.wire[0].maxOutputTokens, 8192);
+    assert.equal(result.wire[0].outputLimitReached, true);
+    assert.equal(result.wire[1].maxOutputTokens, undefined);
+    assert.equal(result.wire[1].outputLimitReached, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /private-value/);
+  }
+});
