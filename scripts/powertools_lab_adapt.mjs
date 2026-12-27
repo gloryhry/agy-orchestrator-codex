@@ -170,7 +170,8 @@ function patchPanels(src, replaceOnce) {
           category:'lab',
           custom:true,
           search:[
-            'AGY Lab','Lab',text('网络代理','Network Proxy'),'proxy','代理',
+            'AGY Lab','Lab','Orchestrator',text('定时复核','Scheduled Review'),text('回交','Handback'),'cadence','review',
+            text('网络代理','Network Proxy'),'proxy','代理',
             text('对话记录与项目','Conversations & Projects'),'history','sync','同步','对话',
             text('MCP 与插件','MCP & Plugins'),'MCP','全局 MCP','导入 MCP','配置目录',
             text('诊断与更新','Diagnostics & Updates'),text('云端请求清单','Cloud request inventory'),

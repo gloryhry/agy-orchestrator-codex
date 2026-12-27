@@ -117,6 +117,9 @@ def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_s
         from bundle_gemini_exec import patch_gemini_executor
         patch_gemini_env(binary_path, platform, arch, version)
         patch_gemini_executor(binary_path, platform, arch, version)
+    if platform in ("darwin", "win32"):
+        from bundle_review_cadence import patch_review_cadence
+        patch_review_cadence(binary_path, platform, arch, version)
     return patch_renderer(binary_path, version=version, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
 
 

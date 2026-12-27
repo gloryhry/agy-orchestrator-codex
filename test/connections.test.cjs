@@ -297,6 +297,7 @@ test('refreshing provider capacity preserves manual ordinary and execution windo
   const baseUrl = 'https://example.test/v1';
   const save = (metadata = {}) => connections.saveDiscoveredModels({ baseUrl, models: [{ id: 'model', ...metadata }] })[0];
   const { id } = save({ contextTokens: 500000, providerContextTokens: 872000, providerOutputTokens: 128000 });
+  assert.equal(connections.listConnections()[0].contextTokens, 512000);
   assert.equal(connections.listConnections()[0].providerContextTokens, 872000);
   assert.equal(connections.describeConnections()[0].providerContextTokens, 872000);
   assert.equal(connections.listConnections()[0].providerOutputTokens, 128000);
@@ -309,6 +310,34 @@ test('refreshing provider capacity preserves manual ordinary and execution windo
   assert.equal(refreshed.providerOutputTokens, 65536);
   assert.equal(refreshed.contextTokens, 600000);
   assert.equal(refreshed.orchestratorContextTokens, 353000);
+});
+
+test('new models default to 512K and only cap down when provider max context is smaller', context => {
+  const { connections, directory } = desktopConnections(context);
+  const add = (model, metadata = {}) => connections.saveDiscoveredModels({
+    baseUrl: 'https://example.test/v1', models: [{ id: model, ...metadata }],
+  })[0];
+  const rawRows = () => JSON.parse(fs.readFileSync(path.join(directory, 'model-connections.json'), 'utf8'));
+
+  const codex = add('gpt-6.3-astra', { contextTokens: 272000, providerContextTokens: 1000000 });
+  assert.equal(codex.contextTokens, 512000);
+  assert.equal(codex.providerContextTokens, 1000000);
+  assert.equal(Object.hasOwn(rawRows().find(row => row.id === codex.id), 'contextTokens'), false);
+
+  const large = add('gemini-4-neon', { contextTokens: 1048576, providerContextTokens: 1048576 });
+  assert.equal(large.contextTokens, 512000);
+  assert.equal(large.providerContextTokens, 1048576);
+
+  const medium = add('model-200k', { contextTokens: 200000, providerContextTokens: 200000 });
+  assert.equal(medium.contextTokens, 200000);
+
+  const small = add('model-131k', { providerContextTokens: 131072 });
+  assert.equal(small.contextTokens, 131072);
+
+  connections.setContextTokens(codex.id, 600000);
+  connections.setContextTokens(medium.id, 128000);
+  assert.equal(add('gpt-6.3-astra', { contextTokens: 272000, providerContextTokens: 1000000 }).contextTokens, 600000);
+  assert.equal(add('model-200k', { contextTokens: 200000, providerContextTokens: 200000 }).contextTokens, 128000);
 });
 
 test('refreshing the same API model preserves credentials and rejects any conflicting batch', context => {

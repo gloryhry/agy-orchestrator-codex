@@ -197,11 +197,12 @@ LAB_PRELOAD_SNIPPET = f"""
         'compact-get', 'compact-set', 'compact-test',
         'history-mode', 'set-history-mode',
         'subagent-models', 'set-subagent-models',
+        'orchestrator-review', 'set-orchestrator-review',
         'proxy-state', 'set-proxy', 'refresh-proxy',
         'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
         'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
     ]);
-    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed', 'open-panel']);
+    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed', 'orchestrator-review-changed', 'open-panel']);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{
         invoke(command, ...args) {{
             if (!isLoopbackHttps() || !COMMANDS.has(command)) {{
@@ -500,7 +501,8 @@ def patch_language_server(app_root, *, wsl_nat=False):
             source,
             "        const env = { ...process.env, ...loginShellEnv };",
             f"""        const env = labLaunchEnv ?? {{ ...process.env, ...loginShellEnv }};
-        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = '{AUTH_SUCCESS_APP}';""",
+        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = '{AUTH_SUCCESS_APP}';
+        const labReviewInterval = require('./lab/orchestrator-review.cjs').applyReviewIntervalEnv(env, require('electron').app.getPath('userData'));""",
             "language-server environment",
         )
         source = replace_once(
@@ -516,7 +518,7 @@ def patch_language_server(app_root, *, wsl_nat=False):
         return replace_once(
             source,
             "        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;",
-            "        const isSelfRestart = (code === LS_RESTART_EXIT_CODE && !signal) || await require('./lab/ls-restart.cjs').beforeRestart();",
+            "        const isSelfRestart = (await require('./lab/ls-restart.cjs').beforeRestart()) || (code === LS_RESTART_EXIT_CODE && !signal);",
             "language-server restart request",
         )
 
@@ -530,7 +532,8 @@ def patch_wsl_auth_app(source):
     count = source.count(wsl_exec)
     if count != expected:
         raise RuntimeError(f"Unsupported runtime: expected {expected} WSL language-server exec hooks, found {count}")
-    return source.replace(wsl_exec, f"ANTIGRAVITY_AUTH_SUCCESS_APP={AUTH_SUCCESS_APP} " + wsl_exec)
+    review_prefix = "${labReviewInterval > 30 ? 'export AGY_LAB_REVIEW_INTERVAL=' + labReviewInterval + '; ' : 'unset AGY_LAB_REVIEW_INTERVAL; '}"
+    return source.replace(wsl_exec, f"{review_prefix}ANTIGRAVITY_AUTH_SUCCESS_APP={AUTH_SUCCESS_APP} " + wsl_exec)
 
 
 def patch_wsl_language_server_lifetime(source):
@@ -848,6 +851,7 @@ def write_build_info(
     app_root, *, antigravity_version, platform_name, arch, electron_version, ssh, wsl, google_import,
     zh=False, powertools=False, ssh_arches=None,
 ):
+    from bundle_review_cadence_layouts import LAYOUTS as REVIEW_CADENCE_LAYOUTS
     info = {
         "labVersion": read_lab_version(),
         "antigravityVersion": antigravity_version,
@@ -859,6 +863,7 @@ def write_build_info(
         "ssh": bool(ssh),
         "wsl": bool(wsl),
         "googleImport": bool(google_import),
+        "orchestratorReview": (platform_name, arch, antigravity_version) in REVIEW_CADENCE_LAYOUTS,
     }
     if not ssh:
         info["sshArches"] = []

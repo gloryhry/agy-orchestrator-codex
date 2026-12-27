@@ -67,4 +67,40 @@ function executionWindows(connection, ordinaryTokens, planners) {
   return { base, extra: [...extra].sort((a, b) => a - b), tagDescription };
 }
 
-module.exports = { HOST_OUTPUT_RESERVE, MAX_CONTEXT_TOKENS, executionLimit, executionWindows, plannerLimits };
+// Keep published window indices pinned across catalogue refreshes within one proxy process
+// so mid-session context edits never drop or shift hidden execution enums for active handoffs.
+function reconcileExecutionWindows(extra, previous) {
+  if (!previous?.size) {
+    return { active: new Map(extra.entries()), retained: new Map() };
+  }
+  const needed = new Set(extra);
+  const active = new Map();
+  const vacated = [];
+  const placed = new Set();
+  for (const [index, tokens] of [...previous.entries()].sort((a, b) => a[0] - b[0])) {
+    if (needed.has(tokens) && !placed.has(tokens)) {
+      active.set(index, tokens);
+      placed.add(tokens);
+    } else {
+      vacated.push(index);
+    }
+  }
+  let nextIndex = 0;
+  for (const tokens of extra) {
+    if (placed.has(tokens)) continue;
+    let index;
+    if (vacated.length) {
+      index = vacated.shift();
+    } else {
+      while (active.has(nextIndex) || previous.has(nextIndex)) nextIndex++;
+      index = nextIndex++;
+    }
+    active.set(index, tokens);
+    placed.add(tokens);
+  }
+  const retained = new Map();
+  for (const index of vacated) retained.set(index, previous.get(index));
+  return { active, retained };
+}
+
+module.exports = { HOST_OUTPUT_RESERVE, MAX_CONTEXT_TOKENS, executionLimit, executionWindows, plannerLimits, reconcileExecutionWindows };

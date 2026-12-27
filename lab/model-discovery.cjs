@@ -45,8 +45,8 @@ function reportedOutput(model) {
   return outputTokens !== undefined ? { providerOutputTokens: outputTokens } : {};
 }
 
-// Use the ordinary window as the connection's initial setting. Keep any separately
-// reported maximum for a planner-driven execution window, such as Codex's larger override.
+// Keep the provider's ordinary window and separate maximum distinct (for example,
+// Codex's larger execution override); callers decide the default connection window.
 function reportedContext(model) {
   const { context_window, context_length, max_context_window, max_context_length } = model;
   const contextTokens = [context_window, context_length, max_context_length].find(providerContextTokensOf);

@@ -82,9 +82,18 @@ class SlotTable {
       changed = true;
     }
 
+    function bindExisting(id) {
+      const saved = bindings[id];
+      if (saved !== undefined && !official.has(saved)) active[id] = saved;
+    }
+
     for (const id of ids) bind(id, free.regular);
     if (companionsFor) {
-      for (const id of companionsFor(active)) bind(id, free.executor);
+      const companionIds = companionsFor(active);
+      const required = Array.isArray(companionIds) ? companionIds : (companionIds?.required ?? []);
+      const retained = Array.isArray(companionIds) ? [] : (companionIds?.retained ?? []);
+      for (const id of required) bind(id, free.executor);
+      for (const id of retained) bindExisting(id);
     }
     if (changed) this.saveState({ ...bindings, officialSlots: [...official] });
     return active;

@@ -13,7 +13,12 @@ function processFixture() {
 
 test('runs directly when no language server is live', async () => {
   const restarter = createRestarter(() => null);
-  assert.equal(await restarter.restartWith(() => 'done'), 'done');
+  let wasRunning;
+  assert.equal(await restarter.restartWith(running => {
+    wasRunning = running;
+    return 'done';
+  }), 'done');
+  assert.equal(wasRunning, false);
   assert.equal(await restarter.beforeRestart(), false);
 });
 
@@ -21,7 +26,12 @@ test('stops the server and waits until beforeRestart to run the action', async (
   const proc = processFixture();
   const restarter = createRestarter(() => proc);
   let called = false;
-  const result = restarter.restartWith(() => { called = true; return 'done'; });
+  let wasRunning;
+  const result = restarter.restartWith(running => {
+    called = true;
+    wasRunning = running;
+    return 'done';
+  });
   assert.deepEqual(proc.signals, ['SIGTERM']);
   assert.equal(called, false);
   await assert.rejects(restarter.restartWith(() => {}), { message: '语言服务正在重启。' });
@@ -29,6 +39,7 @@ test('stops the server and waits until beforeRestart to run the action', async (
   assert.equal(await restarter.beforeRestart(), true);
   assert.equal(await result, 'done');
   assert.equal(called, true);
+  assert.equal(wasRunning, true);
   assert.equal(await restarter.beforeRestart(), false);
 });
 

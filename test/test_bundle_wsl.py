@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -330,7 +332,8 @@ async function shouldRestart(code, signal) {
     assert.deepEqual(lastSpawn.stdin, ['test-auth\n']);
     assert.equal(lastSpawn.env.WSLENV, 'native/u:ANTIGRAVITY_AUTH_SUCCESS_APP/u');
     assert.equal(lastSpawn.env.ANTIGRAVITY_AUTH_SUCCESS_APP, 'antigravity-cli');
-    assert.deepEqual(lastSpawn.spawnArgs, ['ANTIGRAVITY_AUTH_SUCCESS_APP=antigravity-cli ANTIGRAVITY_VSCODE_HOST=1 exec "/test/language_server" "$@"']);
+    assert.equal(lastSpawn.env.AGY_LAB_REVIEW_INTERVAL, undefined);
+    assert.deepEqual(lastSpawn.spawnArgs, ['unset AGY_LAB_REVIEW_INTERVAL; ANTIGRAVITY_AUTH_SUCCESS_APP=antigravity-cli ANTIGRAVITY_VSCODE_HOST=1 exec "/test/language_server" "$@"']);
     assert.equal(lastSpawn.env.AGY_LAB_GEMINI_API_URL, undefined);
     assert.equal(lastSpawn.env.HTTP_PROXY, undefined);
     assert.equal(lastSpawn.env.http_proxy, undefined);
@@ -367,22 +370,60 @@ async function shouldRestart(code, signal) {
     if (process.platform !== 'win32') {
         shellEnv = { HTTP_PROXY: 'http://parent.invalid:3128', http_proxy: 'http://parent.invalid:3129' };
         const linuxOptions = { ...options, wsl: { ...options.wsl, binaryPath: '/bin/sh' } };
-        for (const distroApp of ['', 'antigravity', 'agy-lab']) {
+        const reviewUserData = require('electron').app.getPath('userData');
+        const review = require('./lab/orchestrator-review.cjs');
+        const runShellCase = async (distroApp, interval, exportReview) => {
+            review.writeReviewInterval(reviewUserData, interval);
             const distroProxy = ['http://distro.invalid:8080', 'http://distro.invalid:8081'];
-            distroExports = distroApp ? `export ANTIGRAVITY_AUTH_SUCCESS_APP=${distroApp}
-export HTTP_PROXY=${distroProxy[0]}
-export http_proxy=${distroProxy[1]}` : '';
+            distroExports = distroApp
+                ? `export ANTIGRAVITY_AUTH_SUCCESS_APP=${distroApp}\n`
+                  + `${exportReview ? 'export AGY_LAB_REVIEW_INTERVAL=55\n' : ''}`
+                  + `export HTTP_PROXY=${distroProxy[0]}\nexport http_proxy=${distroProxy[1]}`
+                : (exportReview ? 'export AGY_LAB_REVIEW_INTERVAL=55' : '');
             const launch = await startLanguageServer(0, 'test-csrf', linuxOptions);
             const result = spawnSync('/bin/sh', ['-c', lastSpawn.spawnArgs[0], 'sh', '-c',
-                'printf "%s|%s|%s|%s" "$ANTIGRAVITY_AUTH_SUCCESS_APP" "$ANTIGRAVITY_VSCODE_HOST" "$HTTP_PROXY" "$http_proxy"'],
-                { env: { ...lastSpawn.env, AGY_WSL_ENV_EXPORTS: distroExports }, encoding: 'utf8' });
+                'printf "%s|%s|%s|%s|%s" "$ANTIGRAVITY_AUTH_SUCCESS_APP" "$ANTIGRAVITY_VSCODE_HOST" "$HTTP_PROXY" "$http_proxy" "${AGY_LAB_REVIEW_INTERVAL-unset}"'],
+                { env: { ...lastSpawn.env, AGY_WSL_ENV_EXPORTS: distroExports, AGY_LAB_REVIEW_INTERVAL: '99' }, encoding: 'utf8' });
             assert.equal(result.status, 0, result.stderr);
             const expectedProxy = distroApp ? distroProxy : [shellEnv.HTTP_PROXY, shellEnv.http_proxy];
-            assert.equal(result.stdout, ['antigravity-cli', '1', ...expectedProxy].join('|'));
+            const expectedReview = interval === 30 ? 'unset' : String(interval);
+            assert.equal(result.stdout, ['antigravity-cli', '1', ...expectedProxy, expectedReview].join('|'));
             launch.process.emit('exit', 0, null);
             await launch.exitPromise;
+        };
+        for (const distroApp of ['', 'antigravity', 'agy-lab']) {
+            await runShellCase(distroApp, 30, Boolean(distroApp));
         }
+        await runShellCase('', 45, false);
+        await runShellCase('agy-lab', 45, true);
+        await runShellCase('agy-lab', 30, true);
+        review.writeReviewInterval(reviewUserData, 30);
     }
+    const lsRestart = require('./lab/ls-restart.cjs');
+    const restartProc = new EventEmitter();
+    restartProc.kill = () => true;
+    const manualRestart = lsRestart.createRestarter(() => restartProc, () => {});
+    lsRestart.beforeRestart = (...args) => manualRestart.beforeRestart(...args);
+    let pendingRanWith;
+    const pendingSave = manualRestart.restartWith(async wasRunning => {
+        pendingRanWith = wasRunning;
+        return 'saved';
+    });
+    const selfRestart = await shouldRestart(42, null);
+    assert.equal(pendingRanWith, true);
+    assert.equal(await pendingSave, 'saved');
+    assert.equal(selfRestart, true);
+    assert.equal(await manualRestart.beforeRestart(), false);
+    assert.equal(await shouldRestart(42, null), true);
+    assert.equal(await shouldRestart(0, null), false);
+    assert.equal(await shouldRestart(42, 'SIGTERM'), false);
+    let noProcArg;
+    const directResult = await lsRestart.createRestarter(() => null, () => {}).restartWith(wasRunning => {
+        noProcArg = wasRunning;
+        return 'direct';
+    });
+    assert.equal(noProcArg, false);
+    assert.equal(directResult, 'direct');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -391,8 +432,17 @@ export http_proxy=${distroProxy[1]}` : '';
             (runtime / "lab").mkdir(parents=True)
             electron = root / "node_modules" / "electron"
             electron.mkdir(parents=True)
-            (electron / "index.js").write_text("exports.app = { getPath: () => '.' };", encoding="utf-8")
+            user_data = root / "user-data"
+            user_data.mkdir()
+            (electron / "index.js").write_text(
+                f"exports.app = {{ getPath: () => {json.dumps(str(user_data))} }};", encoding="utf-8"
+            )
             (runtime / "languageServer.js").write_text(native.replace("/* wslBootstrap */", WSL_BOOTSTRAP), encoding="utf-8")
+            (runtime / "lab" / "build-info.json").write_text(
+                json.dumps({"orchestratorReview": True}), encoding="utf-8"
+            )
+            shutil.copy2(ROOT / "lab" / "orchestrator-review.cjs", runtime / "lab" / "orchestrator-review.cjs")
+            shutil.copy2(ROOT / "lab" / "ls-restart.cjs", runtime / "lab" / "ls-restart.cjs")
             (runtime / "lab" / "cloud-desktop.cjs").write_text(
                 "exports.cloudEndpoint = async () => 'http://127.0.0.1:8000';"
                 "exports.geminiEnvironment = url => ({ AGY_LAB_GEMINI_API_URL: url });", encoding="utf-8",

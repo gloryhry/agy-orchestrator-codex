@@ -310,7 +310,7 @@ BOOTSTRAP_EDITS = (
     ),
     (
         "  agy_run\n}\n",
-        f"${{{SSH}.bootstrapVars(p.labProxy)}}\n  agy_run\n}}\n",
+        f"${{{SSH}.bootstrapVars(p.labProxy, require('../lab/orchestrator-review.cjs').readLaunchReviewInterval(require('electron').app.getPath('userData')))}}\n  agy_run\n}}\n",
         "SSH bootstrap variables",
     ),
     (

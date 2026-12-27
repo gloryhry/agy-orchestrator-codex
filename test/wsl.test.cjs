@@ -28,6 +28,12 @@ test('forwardEnv appends without clobbering or duplicating entries', () => {
   forwardEnv(lowercase);
   assert.equal(lowercase.WslEnv, `ONE/u:${forwarded}`);
   assert.equal(lowercase.WSLENV, undefined);
+
+  const reviewed = { AGY_LAB_REVIEW_INTERVAL: '45' };
+  forwardEnv(reviewed);
+  assert.equal(reviewed.WSLENV, forwarded);
+  forwardEnv(reviewed);
+  assert.equal(reviewed.WSLENV, forwarded);
 });
 
 test('forwardEnv leaves the existing WSL proxy configuration intact', () => {

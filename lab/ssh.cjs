@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const { bundledLinuxServer } = require('./linux-server.cjs');
 const { CLOUD_HOST, FOREIGN_STATUS, ALIAS_STATUS, UNKNOWN_STATUS, UNAVAILABLE_STATUS } = require('./ssh-proxy.cjs');
+const { reviewIntervalEnvValue } = require('./orchestrator-review.cjs');
 const { LINK_SCRIPT } = require('./wsl.cjs');
 
 const INSTALL_ROOT = '.agy-lab-hub-server';
@@ -54,13 +55,14 @@ const SHARE_SCRIPT = `(
 // Shell assignments of one connection's forward (ssh-proxy.cjs prepare()) for
 // the bootstrap; empty values when there is none. The token goes to the host in
 // the script (ssh's stdin), never in an argument.
-function bootstrapVars(lab) {
+function bootstrapVars(lab, reviewInterval) {
   const values = {
     agy_lab_port: lab ? String(lab.port) : '',
     agy_lab_tok: lab?.offer ? lab.token : '',
     agy_lab_chk_path: lab ? lab.check.path : '',
     agy_lab_chk: lab ? lab.check.value : '',
     agy_lab_marker: lab ? lab.marker : '',
+    agy_lab_review_interval: reviewIntervalEnvValue(reviewInterval),
   };
   return Object.entries(values).map(([name, value]) => {
     if (!/^[A-Za-z0-9/._-]*$/.test(value)) throw new Error(`Invalid ${name} for the SSH bootstrap`);
@@ -150,7 +152,13 @@ agy_lab_mark() {
 // localhost), and the gate passes only CLOUD_HOST. Commands the agents run
 // inherit it: uppercase only, which curl, wget and apt ignore (Go and Python
 // tools still read it).
-const EXEC_PROXY = String.raw`  if [ "$agy_lab_ok" = 1 ] && [ -n "$agy_lab_tok" ]; then
+const EXEC_PROXY = String.raw`  if [ -n "${'$'}{agy_lab_review_interval:-}" ]; then
+    AGY_LAB_REVIEW_INTERVAL="$agy_lab_review_interval"
+    export AGY_LAB_REVIEW_INTERVAL
+  else
+    unset AGY_LAB_REVIEW_INTERVAL
+  fi
+  if [ "$agy_lab_ok" = 1 ] && [ -n "$agy_lab_tok" ]; then
     HTTP_PROXY="http://lab:$agy_lab_tok@127.0.0.1:$agy_lab_port"
     export HTTP_PROXY
     set -- "$@" --cloud_code_endpoint http://${CLOUD_HOST}
