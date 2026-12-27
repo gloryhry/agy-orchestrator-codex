@@ -48,7 +48,7 @@ function rebaseSignature(partsValues) {
   const chat = [];
   let gemini;
   for (const signature of partsValues) {
-    const openaiMeta = signatureFrom(signature);
+    const openaiMeta = signatureFrom(signature, { allowPlainReasoning: true });
     if (openaiMeta?.prefix?.length) openai.push(...openaiMeta.prefix);
     const anthropicMeta = anthropicSignatureFrom(signature);
     if (anthropicMeta?.prefix?.length) anthropic.push(...anthropicMeta.prefix);
@@ -74,11 +74,11 @@ function filterOfferedParts(parts, permits) {
       continue;
     }
     if (part.functionCall && (pending.openai.length || pending.anthropic.length || pending.gemini || pending.chat.length)) {
-      const metadata = signatureFrom(part.thoughtSignature);
+      const metadata = signatureFrom(part.thoughtSignature, { allowPlainReasoning: true });
       if (pending.openai.length) {
         const prefix = [...pending.openai, ...(metadata?.prefix || [])];
         if (metadata) {
-          kept.push({ ...part, thoughtSignature: signatureFor(metadata.call, prefix) });
+          kept.push({ ...part, thoughtSignature: signatureFor(metadata.call, prefix, { allowPlainReasoning: true }) });
           pending.openai = [];
           continue;
         }

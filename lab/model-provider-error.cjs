@@ -68,11 +68,12 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
     problem?.request_id, problem?.requestId,
   ].map(value => identifier(value, apiKey)).find(Boolean);
   const code = identifier(typeof problem === 'string' ? problem : problem?.code, apiKey);
+  const providerParam = identifier(problem?.param, apiKey);
   const fields = [
     ['code', code],
     ['type', identifier(problem?.type, apiKey)],
     ['status', identifier(problem?.status, apiKey)],
-    ['param', identifier(problem?.param, apiKey)],
+    ['param', providerParam],
     ['request_id', requestId],
   ];
   const description = errorText(typeof problem === 'string' && !code ? problem : problem?.message, apiKey);
@@ -85,6 +86,8 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   if (description && !message.includes(description)) extras.push(description);
   return Object.assign(new ModelProviderError([message, ...extras].join(' · ')), {
     code: error.code,
+    ...(providerParam && { providerParam }),
+    ...(description && { providerMessage: description }),
     ...(error.syscall && { syscall: error.syscall }),
     ...(error.cause && { cause: error.cause }),
     ...(error.transientStream === true && { transientStream: true }),

@@ -1,4 +1,5 @@
 'use strict';
+const { providerOutputTokensOf } = require('./reasoning.cjs');
 const { proxyFetch } = require('./proxy-transport.cjs');
 
 const { normalizeBaseUrl, clientHeaders } = require('./provider-wire.cjs');
@@ -33,6 +34,15 @@ function reportedReasoningEfforts(model) {
 
 function providerContextTokensOf(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function reportedOutput(model) {
+  const outputTokens = [
+    model.max_output_tokens,
+    model.max_completion_tokens,
+    model.top_provider?.max_completion_tokens,
+  ].find(providerOutputTokensOf);
+  return outputTokens !== undefined ? { providerOutputTokens: outputTokens } : {};
 }
 
 // Use the ordinary window as the connection's initial setting. Keep any separately
@@ -80,12 +90,14 @@ async function discoverAnthropicModels({ baseUrl, apiKey }, signal) {
       const providerContextTokens = context.providerContextTokens ?? providerContextTokensOf(model.max_input_tokens);
       const imageInput = model.capabilities?.image_input?.supported;
       const imageSupport = typeof imageInput === 'boolean' ? { supportsImages: imageInput } : reportedImageSupport(model);
+      const providerOutputTokens = [model.max_tokens, model.max_output_tokens, model.max_completion_tokens].find(providerOutputTokensOf);
       models.set(model.id, {
         id: model.id,
         ...(displayName ? { displayName } : {}),
         ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
         ...(contextTokens !== undefined ? { contextTokens } : {}),
         ...(providerContextTokens !== undefined ? { providerContextTokens } : {}),
+        ...(providerOutputTokens !== undefined ? { providerOutputTokens } : {}),
         ...imageSupport,
       });
     }
@@ -126,12 +138,14 @@ async function discoverGeminiModels({ baseUrl, apiKey }, signal) {
       const displayName = rawName.length <= 200 ? rawName : '';
       const reasoningEfforts = reportedReasoningEfforts(model);
       const contextTokens = providerContextTokensOf(model.inputTokenLimit);
+      const providerOutputTokens = providerOutputTokensOf(model.outputTokenLimit);
       models.set(id, {
         id,
         ...(displayName ? { displayName } : {}),
         ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
         ...(contextTokens !== undefined ? { contextTokens } : {}),
         ...(contextTokens !== undefined ? { providerContextTokens: contextTokens } : {}),
+        ...(providerOutputTokens !== undefined ? { providerOutputTokens } : {}),
         ...reportedImageSupport(model),
       });
     }
@@ -159,7 +173,7 @@ async function discoverModels({ baseUrl, apiKey, authType, wireApi }, signal) {
       const reasoningEfforts = reportedReasoningEfforts(model);
       entries.set(model.slug, {
         id: model.slug, ...(displayName ? { displayName } : {}),
-        ...(reasoningEfforts.length ? { reasoningEfforts } : {}), ...reportedContext(model), ...reportedImageSupport(model),
+        ...(reasoningEfforts.length ? { reasoningEfforts } : {}), ...reportedContext(model), ...reportedOutput(model), ...reportedImageSupport(model),
       });
     }
     return [...entries.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -173,10 +187,10 @@ async function discoverModels({ baseUrl, apiKey, authType, wireApi }, signal) {
     const reasoningEfforts = reportedReasoningEfforts(model);
     models.set(model.id, {
       id: model.id, ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
-      ...reportedContext(model), ...reportedImageSupport(model),
+      ...reportedContext(model), ...reportedOutput(model), ...reportedImageSupport(model),
     });
   }
   return [...models.values()].sort((left, right) => left.id.localeCompare(right.id, undefined, { numeric: true }));
 }
 
-module.exports = { REASONING_EFFORTS, discoverModels, normalizeReasoningEfforts, providerContextTokensOf };
+module.exports = { REASONING_EFFORTS, discoverModels, normalizeReasoningEfforts, providerContextTokensOf, providerOutputTokensOf };

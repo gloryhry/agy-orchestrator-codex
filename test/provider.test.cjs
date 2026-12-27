@@ -205,6 +205,47 @@ test('rejects whitespace and reasoning-only completions without losing trailing 
   assert.equal(usage.outputTokenCount, 5);
 });
 
+test('streams delta.reasoning_text as thought and preserves it across tool calls', async context => {
+  let calls = 0;
+  const received = [];
+  const baseUrl = await serverFor((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      received.push(JSON.parse(body));
+      calls++;
+      if (calls === 1) {
+        sendEvents(response, [
+          streamEvent({ reasoning_text: 'build plan' }),
+          streamEvent({ tool_calls: [{ index: 0, id: 'call_r', function: { name: 'read_file', arguments: '{"path":"a"}' } }] }, 'tool_calls'),
+          '[DONE]',
+        ]);
+      } else {
+        sendEvents(response, [streamEvent({ content: 'done' }, 'stop'), '[DONE]']);
+      }
+    });
+  }, context);
+  const chunks = [];
+  await generate({
+    connection: { baseUrl, model: 'compat-reasoning-model' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'Read a.txt' }] }] },
+    onChunk: chunk => chunks.push(chunk),
+  });
+  assert.deepEqual(chunks[0].candidates[0].content.parts, [{ text: 'build plan', thought: true }]);
+  const call = chunks[1].candidates[0].content.parts[0];
+  assert.equal(call.functionCall.name, 'read_file');
+  await generate({
+    connection: { baseUrl, model: 'compat-reasoning-model' },
+    request: { contents: [
+      { role: 'user', parts: [{ text: 'Read a.txt' }] },
+      { role: 'model', parts: [call] },
+      { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { output: 'ok' } } }] },
+    ] },
+    onChunk() {},
+  });
+  assert.equal(received[1].messages.find(m => m.role === 'assistant').reasoning_content, 'build plan');
+});
+
 test('reports truncation and filtering with usage even when tool arguments are incomplete', async context => {
   const reasons = ['length', 'content_filter'];
   const baseUrl = await serverFor((request, response) => {

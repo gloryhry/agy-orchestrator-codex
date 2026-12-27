@@ -5,7 +5,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory, isOpencodeUrl } = require('./provider-wire.cjs');
-const { isOfficialOpenAI } = require('./reasoning.cjs');
+const { isOpenAIModel, isOfficialOpenAI } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
@@ -17,9 +17,67 @@ function isCompatible(connection) {
     (!connection.baseUrl || !isOfficialOpenAI(connection));
 }
 
-function signatureForCall(call) {
+function allowsPlainReasoning(connection) {
+  return isCompatible(connection) && connection.authType !== 'siwc' &&
+    !isOfficialOpenAI(connection);
+}
+
+const MAX_UNSUPPORTED_SCOPES = 64;
+const unsupportedSummaryScopes = new Set();
+const unsupportedIncludeScopes = new Set();
+
+function capabilityScope(connection) {
+  if (connection.authType === 'siwc') {
+    return `${connection.siwcAccountId || connection.id || ''}\0${connection.model || ''}`;
+  }
+  const baseUrl = connection.baseUrl ? normalizeBaseUrl(connection.baseUrl) : '';
+  return `${connection.id || ''}\0${baseUrl}\0${connection.model || ''}`;
+}
+
+function rememberUnsupported(scopes, scope) {
+  scopes.delete(scope);
+  scopes.add(scope);
+  if (scopes.size > MAX_UNSUPPORTED_SCOPES) {
+    scopes.delete(scopes.values().next().value);
+  }
+}
+
+// Read the rejected field next to the refusal, never the diagnostics or a list of supported fields.
+function rejectedField(description) {
+  const text = description.toLowerCase().replace(/['"`]/g, '').replace(/\s+/g, ' ').trim();
+  const before = /\b(?:unsupported|unknown|unrecognized|invalid parameter|does not support|must be verified to (?:use|generate))\b/;
+  const after = /^(?:(?:is|was|are) )?(?:not supported|unsupported|not allowed|unknown|unrecognized|extra inputs are not permitted)\b/;
+  const prefix = before.exec(text);
+  const fields = /(?:^|[ :])((?:body\.)?(?:include(?:\[\d+\]|\.\d+)?|reasoning\.(?:summary|encrypted_content)|reasoning summar(?:y|ies)))[: ]+/g;
+  for (const match of text.matchAll(fields)) {
+    if (prefix && match.index >= prefix.index) break;
+    if (after.test(text.slice(match.index + match[0].length))) return match[1];
+  }
+  if (!prefix) return undefined;
+  const tail = text.slice(prefix.index + prefix[0].length)
+    .replace(/^(?: (?:request )?(?:parameter|argument|field|key|value)(?: supplied)?)?[: ]*/, '');
+  return /^(?:reasoning summar(?:y|ies)\b|[\w.[\]-]+)/.exec(tail)?.[0].replace(/\.$/, '');
+}
+
+function downgradableCapability(error, status, { includeSummary, includeEncrypted }) {
+  if (status !== 400) return undefined;
+  const param = error?.providerParam?.toLowerCase().replace(/^body\./, '');
+  const message = error?.providerMessage;
+  if (includeSummary && !param && !message &&
+      error?.code === 'subscription_sharing_unsupported_capability') return 'summary';
+
+  const field = param && param !== 'reasoning' ? param : rejectedField(message || '')?.replace(/^body\./, '');
+  if (!field) return undefined;
+  if (includeSummary && /^(?:reasoning\.summary|reasoning summar(?:y|ies))$/.test(field)) return 'summary';
+  if (param === 'reasoning' || !includeEncrypted) return undefined;
+  if (/^include(?:\[\d+\]|\.\d+)?$/.test(field) || (!param && field === 'reasoning.encrypted_content')) {
+    return 'include';
+  }
+}
+
+function signatureForCall(call, allowPlainReasoning = false) {
   try {
-    const metadata = signatureFrom(toolCallSignature(call));
+    const metadata = signatureFrom(toolCallSignature(call), { allowPlainReasoning });
     if (metadata?.call.name !== call.function.name) return;
     if (isDeepStrictEqual(JSON.parse(metadata.call.arguments || '{}'), JSON.parse(call.function.arguments))) return metadata;
   } catch {
@@ -139,7 +197,7 @@ function consumeMergedPrefix(input, content, signatures) {
   return consumePrefixText(input, content, messages);
 }
 
-function inputFor(messages) {
+function inputFor(messages, allowPlainReasoning = false) {
   const originalCallIds = new Map();
   const input = [];
   for (const message of messages) {
@@ -160,7 +218,7 @@ function inputFor(messages) {
     }
     let content = message.content;
     const calls = message.tool_calls || [];
-    const metadataByCall = calls.map(signatureForCall);
+    const metadataByCall = calls.map(call => signatureForCall(call, allowPlainReasoning));
     const merged = consumeMergedPrefix(input, content, metadataByCall);
     for (const [index, call] of calls.entries()) {
       const metadata = metadataByCall[index];
@@ -217,7 +275,7 @@ function toolFields(request, allowedTools, preserveTools = false) {
 
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,
 // and checkpointed instruction updates to insert at history boundaries.
-function requestFor(connection, request, effort, cache = {}, serviceTier) {
+function requestFor(connection, request, effort, cache = {}, serviceTier, { includeSummary = true, includeEncrypted = true } = {}) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {
@@ -229,10 +287,10 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   const updateRole = openaiStyle ? 'developer' : 'user';
   const isSiwc = connection.authType === 'siwc';
   const messages = messagesFor(request, cache.historyUpdates, updateRole, orderedToolJson, { mergeAssistant: false, ignorePlainThoughts: true });
-  const input = inputFor(messages);
+  const input = inputFor(messages, allowsPlainReasoning(connection));
   const tools = toolFields(request, cache.allowedTools, Boolean(cache.preserveTools) || isSiwc);
   const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
-  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
+  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall, { includeSummary });
   const payload = {
     model: connection.model,
     input,
@@ -242,19 +300,19 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (singleToolCall && !isCompatible(connection)) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  // Compatible gateways may reject OpenAI's optional reasoning include field or developer updates,
-  // while `prompt_cache_key` is sent by default on Responses unless the connection opts out (`off`).
-  if (openaiStyle) {
+  // Keep fork cache-profile scope/opt-out; negotiate only optional reasoning fields.
+  if (!isCompatible(connection) || (includeEncrypted && (openaiStyle || (effort && effort !== 'none')))) {
     payload.include = ['reasoning.encrypted_content'];
   }
   if (sendsPromptCacheKey(connection, 'responses')) {
-    // With OpenCode Go under auto, never substitute a connection-wide key for a missing session.
-    // Explicit cache profiles still take precedence over the automatic provider default.
     const opencode = isOpencodeUrl(connection.baseUrl);
     const cacheKey = opencode && profile === 'none' ? cache.session : cache.key || (opencode ? cache.session : undefined);
     if (cacheKey) payload.prompt_cache_key = cacheKey;
   }
-  if (effort) payload.reasoning = { effort };
+  if (effort) {
+    const allowSummary = !isCompatible(connection) || isOpenAIModel(connection.model);
+    payload.reasoning = effort !== 'none' && includeSummary && allowSummary ? { effort, summary: 'auto' } : { effort };
+  }
   if (request.generationConfig?.maxOutputTokens != null) {
     payload.max_output_tokens = request.generationConfig.maxOutputTokens;
   }
@@ -265,12 +323,14 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
 // `prompt_cache_options` (tested 2026-11-26); reasoning replay applies only when tools are
 // sent. The system prompt goes in a leading developer message: from GPT-6.2 on, top-level
 // `instructions` follow the input and are never cached.
-function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier, singleToolCall) {
+function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier, singleToolCall, { includeSummary = true } = {}) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  if (effort) payload.reasoning = { effort };
+  if (effort) {
+    payload.reasoning = effort !== 'none' && includeSummary ? { effort, summary: 'auto' } : { effort };
+  }
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
     if (singleToolCall) payload.parallel_tool_calls = false;
@@ -286,30 +346,63 @@ async function generateResponses({
 }) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
+  const allowPlainReasoning = allowsPlainReasoning(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
-  const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
     ...clientHeaders(connection, generationSession(connection, cache?.session), { wireApi: 'responses' }),
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
-  const body = JSON.stringify(payload);
-  const wireDescriptor = wirePayloadDescriptor({ wireApi: 'responses', connection, payload, headers, body });
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
-  const outcome = await requestProviderStream(url, {
-    method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
-  }, {
-    apiKey: connection.apiKey, formatError, avoidReplay: isSiwc,
-    onPost: onPost ? () => onPost(wireDescriptor) : undefined,
-    onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
-  }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
-    openai, formatError, apiKey: connection.apiKey, signal, onUsage, onUsageDiagnostic, onPhase, fallbackModel: connection.model,
-    subscription: isSiwc, providerIdle, wire,
-    callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
-  }));
-  return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+  const wantsSummary = Boolean(reasoningEffort && reasoningEffort !== 'none' &&
+    (isSiwc || !isCompatible(connection) || isOpenAIModel(connection?.model)));
+  const wantsEncrypted = Boolean((cacheProfileFor(connection) === 'openai' || (reasoningEffort && reasoningEffort !== 'none')) &&
+    isCompatible(connection) && !isSiwc && !isOfficialOpenAI(connection));
+  const scope = (wantsSummary || wantsEncrypted) ? capabilityScope(connection) : '';
+  let includeSummary = Boolean(wantsSummary && !unsupportedSummaryScopes.has(scope));
+  let includeEncrypted = Boolean(wantsEncrypted && !unsupportedIncludeScopes.has(scope));
+  let lastStatus;
+  const recordFailure = failure => {
+    if (failure?.stage === 'http_response' && Number.isInteger(failure.httpStatus)) lastStatus = failure.httpStatus;
+    onTransportFailure?.(failure);
+  };
+  async function send(useSummary, useEncrypted) {
+    lastStatus = undefined;
+    const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier, {
+      includeSummary: useSummary, includeEncrypted: useEncrypted,
+    });
+    const body = JSON.stringify(payload);
+    const wireDescriptor = wirePayloadDescriptor({ wireApi: 'responses', connection, payload, headers, body });
+    const outcome = await requestProviderStream(url, {
+      method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
+    }, {
+      apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost: onPost ? () => onPost(wireDescriptor) : undefined, onTransportFailure: recordFailure, onResponseHeaders,
+      onChunk, canRetryStream, streamRetries, streamRetryDelay,
+    }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
+      openai, allowPlainReasoning, formatError, apiKey: connection.apiKey, signal, onUsage, onUsageDiagnostic, onPhase, fallbackModel: connection.model,
+      subscription: isSiwc, providerIdle, wire,
+      callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
+    }));
+    return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+  }
+  const downgraded = [];
+  for (;;) {
+    try {
+      const outcome = await send(includeSummary, includeEncrypted);
+      for (const capability of downgraded) {
+        rememberUnsupported(capability === 'summary' ? unsupportedSummaryScopes : unsupportedIncludeScopes, scope);
+      }
+      return outcome;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const capability = downgradableCapability(error, lastStatus ?? error?.httpStatus, { includeSummary, includeEncrypted });
+      if (!capability) throw error;
+      if (capability === 'summary') includeSummary = false;
+      else includeEncrypted = false;
+      downgraded.push(capability);
+    }
+  }
 }
 
 module.exports = { generateResponses, requestFor };

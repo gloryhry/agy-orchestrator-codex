@@ -349,6 +349,9 @@ function createNativeRoute({
         variant = resolveVariant(envelope.model, listConnections());
         if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
         connection = await getConnection(variant.connectionId, controller.signal);
+        if (variant.orchestratorExec && connection.wireApi === 'anthropic') {
+          connection = { ...connection, contextTokens: variant.contextTokens };
+        }
       }
       connectionId = connectionScope(connection);
       if (isReview) connectionId = `auto-review:${reviewTarget.targetKey}:${connectionId}`;

@@ -1,10 +1,10 @@
 'use strict';
 
 const { isDeepStrictEqual } = require('node:util');
-const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
+const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, isDeepSeekModel } = require('./reasoning.cjs');
 const { digest } = require('./prefix-shape.cjs');
 const { chatReasoningSignatureFrom } = require('./provider-wire.cjs');
-const { signatureFrom } = require('./responses-output.cjs');
+const { signatureFrom, hasPlainReasoning } = require('./responses-output.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 
 const CONTINUE = '请根据以上工具结果继续完成任务。';
@@ -25,10 +25,10 @@ function trailingResults(contents) {
 
 function hasResponsesReasoning(part) {
   try {
-    const metadata = signatureFrom(part.thoughtSignature);
+    const metadata = signatureFrom(part.thoughtSignature, { allowPlainReasoning: true });
     if (!metadata || metadata.call.name !== part.functionCall.name) return false;
     if (!isDeepStrictEqual(JSON.parse(metadata.call.arguments || '{}'), JSON.parse(JSON.stringify(part.functionCall.args ?? {})))) return false;
-    return metadata.prefix.some(item => item.type === 'reasoning' && Boolean(item.encrypted_content));
+    return metadata.prefix.some(item => item.type === 'reasoning' && (Boolean(item.encrypted_content) || hasPlainReasoning(item)));
   } catch {
     return false;
   }
@@ -84,11 +84,10 @@ function createDeepSeekToolHistory() {
   return (connection, request, effort, scope) => {
     if (effort === 'none' || connection.authType === 'siwc' || isOfficialOpenAI(connection) ||
         usesAnthropic(connection) || usesGemini(connection)) return;
-    const deepSeek = /(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model);
+    const deepSeek = isDeepSeekModel(connection.model);
     const responses = usesResponses(connection, request, effort);
-    const endpointKey = responses
-      ? digest(connection.id || '', connection.baseUrl || '', connection.model || '', 'responses') : '';
-    const proactive = deepSeek && (!responses || isOfficialDeepSeek(connection) || requiredBridge.has(endpointKey));
+    const endpointKey = digest(connection.id || '', connection.baseUrl || '', connection.model || '', responses ? 'responses' : 'chat');
+    const proactive = (deepSeek && (!responses || isOfficialDeepSeek(connection))) || requiredBridge.has(endpointKey);
     const key = call => digest(scope, responses ? 'responses' : 'chat', call.id);
     const { results, callIndex } = trailingResults(request.contents);
     // Third-party Responses relays often accept stateless function_call_output turns without
@@ -102,7 +101,6 @@ function createDeepSeekToolHistory() {
     return {
       request: foreign ? continueFromResults(request) : request,
       remember(chunk) {
-        if (!deepSeek) return;
         for (const candidate of chunk.candidates || []) {
           for (const { functionCall } of candidate.content?.parts || []) {
             if (!functionCall?.id) continue;
@@ -116,7 +114,7 @@ function createDeepSeekToolHistory() {
       recover(current, error, status) {
         // Only the unchanged first continuation can lose previously known state.
         if (current !== request || !results.length || !missingReasoning(error, status)) return;
-        if (deepSeek && responses) rememberRequiredBridge(endpointKey);
+        rememberRequiredBridge(endpointKey);
         return continueFromResults(request);
       },
     };

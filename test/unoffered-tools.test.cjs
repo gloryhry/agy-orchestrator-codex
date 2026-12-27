@@ -40,6 +40,25 @@ test('carries reasoning prefix from a dropped leading parallel call onto the nex
   assert.deepEqual(signatureFrom(alreadyFirst.candidates[0].content.parts[0].thoughtSignature).prefix, [reasoning]);
 });
 
+test('carries plain DeepSeek reasoning prefix from a dropped leading call onto the next kept call', () => {
+  const reply = screenReply(new Set(['read_file']));
+  const plainReasoning = { type: 'reasoning', content: [{ type: 'reasoning_text', text: '先读再改' }] };
+  const leading = {
+    ...call('write_file'),
+    thoughtSignature: signatureFor(
+      { type: 'function_call', call_id: 'call_write_file', name: 'write_file', arguments: '{}' },
+      [plainReasoning],
+      { allowPlainReasoning: true },
+    ),
+  };
+  const trailing = signedCall('read_file', []);
+  const screened = reply.screen(chunk([leading, trailing]));
+  const [kept] = screened.candidates[0].content.parts;
+  assert.equal(kept.functionCall.name, 'read_file');
+  assert.deepEqual(signatureFrom(kept.thoughtSignature, { allowPlainReasoning: true }).prefix, [plainReasoning]);
+  assert.equal(reply.dropped, 1);
+});
+
 test('carries Chat Completions reasoning signature from a dropped parallel call onto the next kept call', () => {
   const reply = screenReply(new Set(['read_file']));
   const leading = { ...call('write_file'), thoughtSignature: chatReasoningSignatureFor('先检查写入限制') };

@@ -61,6 +61,10 @@ function median(values) {
   return values.length ? quantile([...values].sort((a, b) => a - b), 0.5) : null;
 }
 
+function mean(values) {
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+}
+
 function isTailBurst(m) {
   return m.effectiveMs > 0 && m.streamMs > 0 && m.streamMs < m.effectiveMs * TAIL_BURST_RATIO;
 }
@@ -163,7 +167,7 @@ export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
     return { ...item, usedDurationMs, tps: round(item.out * 1000 / usedDurationMs) };
   });
   const tps = sample.length
-    ? round(median(sample.map(item => item.out * 1000 / item.usedDurationMs)))
+    ? round((streaming ? mean : median)(sample.map(item => item.out * 1000 / item.usedDurationMs)))
     : null;
   if (!streaming && sample.length) peak = Math.max(...sample.map(item => item.tps));
   const last = calls.at(-1);

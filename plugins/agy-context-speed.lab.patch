@@ -2297,7 +2297,8 @@ index e0571e5..02e88af 100644
 
    const m = analyzeSteps(steps, { calls });
 +  // The top level is the merged session view; each model keeps its own view.
-   assert.equal(m.performance.tps, 300); // 2100 / 7s
+-  assert.equal(m.performance.tps, 300); // 2100 / 7s
++  assert.equal(m.performance.tps, 325); // mean of 100, 400, 600, 200 TPS
 -  assert.deepEqual(m.performance.history.map(h => h.modelId), [
 -    'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-neon',
 -  ]);
@@ -2470,7 +2471,7 @@ index e0571e5..02e88af 100644
 +  }));
 +  const { performance } = analyzeSteps(steps, { calls });
 +  assert.equal(performance.mode, 'streaming');
-+  assert.equal(performance.tps, 150); // median of valid 100 and 200 TPS calls
++  assert.equal(performance.tps, 150); // mean of valid 100 and 200 TPS calls
 +  assert.deepEqual(performance.history.map(point => point.tps), [100, 200]);
 +  assert.equal(performance.lastTps, null);
 +  assert.equal(performance.ttftMedianSeconds, 3);
@@ -2505,7 +2506,7 @@ new file mode 100644
 index 0000000..45ecd34
 --- /dev/null
 +++ b/sidecars/monitor/lab-speed-core.mjs
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,189 @@
 +// Shared with the standalone Context & Speed patch; keep that embedded copy in sync.
 +export const SPEED_SAMPLE = 20;
 +export const MIN_STREAM_MS = 500;
@@ -2567,6 +2568,10 @@ index 0000000..45ecd34
 +
 +function median(values) {
 +  return values.length ? quantile([...values].sort((a, b) => a - b), 0.5) : null;
++}
++
++function mean(values) {
++  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 +}
 +
 +function isTailBurst(m) {
@@ -2671,7 +2676,7 @@ index 0000000..45ecd34
 +    return { ...item, usedDurationMs, tps: round(item.out * 1000 / usedDurationMs) };
 +  });
 +  const tps = sample.length
-+    ? round(median(sample.map(item => item.out * 1000 / item.usedDurationMs)))
++    ? round((streaming ? mean : median)(sample.map(item => item.out * 1000 / item.usedDurationMs)))
 +    : null;
 +  if (!streaming && sample.length) peak = Math.max(...sample.map(item => item.tps));
 +  const last = calls.at(-1);

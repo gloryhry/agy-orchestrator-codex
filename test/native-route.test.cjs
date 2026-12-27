@@ -67,8 +67,27 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(again.models[ids[1]].model, 'MODEL_PLACEHOLDER_M1204');
   assert.equal(again.models[ids[2]].model, 'MODEL_PLACEHOLDER_M1203');
   // The host compacts at maxTokens - max(maxOutputTokens, 40000): that is the connection's size.
-  assert.equal(again.models[ids[0]].maxTokens, 512000 + 40000);
-  assert.equal(again.models[ids[0]].maxOutputTokens, 32768);
+  assert.equal(again.models[ids[0]].maxTokens, 512000 + 100000);
+  assert.equal(again.models[ids[0]].maxOutputTokens, 100000);
+  for (const [modelName, expectedOutput] of [
+    ['deepseek-v4.1-flash', 65536], ['deepseek/deepseek-v4', 65536],
+    ['openai/gpt-6.2-sol', 128000], ['gemini-4-neon', 65536],
+    ['google/gemini-helium', 65536], ['o3', 100000],
+    ['claude-3-opus', 4096], ['claude-3-5-sonnet', 8192], ['claude-opus-4-1', 32000],
+    ['claude-sonnet-4-5', 64000], ['claude-opus-4-6', 128000], ['claude-sonnet-4-7', 128000],
+    ['zai/glm-5.3', 65536], ['moonshotai/kimi-k3', 65536], ['qwen4-max', 65536],
+    ['minimax-m3.1-flash', 65536], ['grok-4.6', 65536], ['doubao-seed-2-1', 65536],
+    ['custom-model', 32768],
+  ]) {
+    const row = { ...connection, id: 'b'.repeat(36), model: modelName };
+    const built = injectCatalogue(officialCatalogue(), [row], new SlotTable(file)).catalogue;
+    const entry = built.models[variantsFor(row)[0].id];
+    assert.equal(entry.maxOutputTokens, expectedOutput, modelName);
+    assert.equal(entry.maxTokens - Math.max(entry.maxOutputTokens, 40000), 512000, modelName);
+  }
+  const reportedOutputRow = { ...connection, id: 'd'.repeat(36), model: 'custom-model', providerOutputTokens: 96000 };
+  const reportedBuilt = injectCatalogue(officialCatalogue(), [reportedOutputRow], new SlotTable(file)).catalogue;
+  assert.equal(reportedBuilt.models[variantsFor(reportedOutputRow)[0].id].maxOutputTokens, 96000);
 
   const small = injectCatalogue(officialCatalogue(), [{ ...connection, contextTokens: 32000 }], new SlotTable(file)).catalogue;
   assert.equal(small.models[ids[0]].maxTokens, 32000 + 40000);
@@ -2076,4 +2095,23 @@ test('suggests bounded host retries on malformed tool JSON after streamed output
   const third = await statusOf(await send());
   assert.equal(third.code, 400);
   assert.equal(third.status, 'FAILED_PRECONDITION');
+});
+
+test('uses the selected executor context for Anthropic without changing the saved connection', async () => {
+  const connection = { id: CONNECTION_ID, model: 'claude-sonnet-4-5', wireApi: 'anthropic',
+    baseUrl: 'https://relay.example/v1', contextTokens: 128000, effortOverride: [] };
+  const budgets = [];
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection,
+    signatures: { track: async () => ({ conceal: async () => {} }) },
+    async generate(options) {
+      budgets.push(require('../lab/anthropic.cjs').requestFor(options.connection, options.request).max_tokens);
+    },
+  });
+  const exec = GROUP.replace('agy-ext-', ORCHESTRATOR_EXEC_PREFIX) + '--ctx32000';
+  for (const model of [exec, GROUP]) {
+    await route.handle({ model, request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } },
+      { on() {}, end() {}, writeHead() {} });
+  }
+  assert.deepEqual(budgets, [16000, 64000]);
 });

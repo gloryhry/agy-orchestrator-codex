@@ -490,24 +490,41 @@ test('DeepSeek Responses bridges foreign planner results and isolates chat/respo
   assert.equal(sent.at(-1).input.at(-1).content, prompt);
 });
 
-test('DeepSeek Responses recovers once on 400 reasoning_text refusal and bridges after restart', async context => {
-  const connection = {
+test('DeepSeek Responses replays plain reasoning after restart and recovers once on 400 reasoning_text refusal', async context => {
+  const file = signatureFile(context);
+  const primary = {
     id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'deepseek-flash',
     baseUrl: 'https://api.deepseek.com', apiKey: 'fixture-api-key', wireApi: 'responses',
   };
+  const other = { ...primary, id: 'other-plain-conn' };
   const payloads = [];
-  let mode = 'tool';
+  let mode = 'tool-with-reasoning';
   mockUpstream(context, async (_url, options) => {
     const payload = JSON.parse(options.body);
     payloads.push(payload);
-    if (mode === 'tool') {
-      mode = 'recover';
+    if (mode === 'tool-with-reasoning') {
+      mode = 'require-reasoning';
       return responsesSse([
         { type: 'reasoning', content: [{ type: 'reasoning_text', text: '思考中' }] },
         { type: 'function_call', call_id: 'call-a', name: 'read_file', arguments: '{"path":"a.txt"}' },
       ]);
     }
-    if (mode === 'recover') {
+    if (mode === 'require-reasoning') {
+      const hasReasoning = payload.input.some(item => item.type === 'reasoning' && item.content?.[0]?.text === '思考中');
+      if (hasReasoning || payload.input.at(-1)?.content === prompt) {
+        return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+      }
+      return Response.json({
+        error: { message: missing, type: 'invalid_request_error', code: 'invalid_request_error' },
+      }, { status: 400 });
+    }
+    if (mode === 'tool-without-reasoning') {
+      mode = 'require-bridge';
+      return responsesSse([
+        { type: 'function_call', call_id: 'call-b', name: 'read_file', arguments: '{"path":"b.txt"}' },
+      ]);
+    }
+    if (mode === 'require-bridge') {
       if (payload.input.at(-1)?.content === prompt) {
         return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
       }
@@ -523,32 +540,70 @@ test('DeepSeek Responses recovers once on 400 reasoning_text refusal and bridges
     return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
   });
 
-  const { send } = fixture(undefined, { connections: [connection] });
+  const store = new SignatureStore(file);
+  const { send } = fixture(undefined, { signatures: store, connections: [primary] });
   const turn1 = await send([user], 's', 'max');
   const storedCallA = emittedParts(turn1.response).find(part => part.functionCall?.id === 'call-a');
   assert.ok(storedCallA);
+  assert.equal(storedCallA.thoughtSignature, PLACEHOLDER_SIGNATURE);
 
-  // Same process: issued call has no encrypted reasoning, so POST 1 does not bridge,
-  // upstream returns 400 reasoning_text, and recover() retries once with the user turn.
-  const turn2 = await send([
+  // Plain reasoning returned for DeepSeek Responses is preserved and replayed on POST 1,
+  // including after restart with stripped call IDs.
+  const strippedCallA = {
+    functionCall: { name: 'read_file', args: { path: 'a.txt' } },
+    thoughtSignature: storedCallA.thoughtSignature,
+  };
+  const strippedResultA = { functionResponse: { name: 'read_file', response: { output: 'ok' } } };
+  const restarted = fixture(undefined, { signatures: new SignatureStore(file), connections: [primary] });
+  const turn2 = await restarted.send([
+    user,
+    { role: 'model', parts: [strippedCallA] },
+    { role: 'model', parts: [strippedResultA] },
+  ], 's', 'max');
+  assert.equal(turn2.response.status, 200);
+  assert.equal(turn2.stats.postAttempts, 1);
+  assert.equal(turn2.stats.generations, 1);
+  assert.equal(payloads.at(-1).input.some(item => item.role === 'user' && item.content === prompt), false);
+  const replayedReasoning = payloads.at(-1).input.find(item => item.type === 'reasoning');
+  assert.deepEqual(replayedReasoning, { type: 'reasoning', content: [{ type: 'reasoning_text', text: '思考中' }] });
+
+  // Cross-connection handoff does not leak plain reasoning and bridges cleanly.
+  const crossClient = fixture(undefined, { signatures: store, connections: [other] });
+  const crossTurn = await crossClient.send([
     user,
     { role: 'model', parts: [storedCallA] },
     { role: 'model', parts: [result('call-a')] },
   ], 's', 'max');
-  assert.equal(turn2.response.status, 200);
-  assert.equal(turn2.stats.postAttempts, 2);
-  assert.equal(turn2.stats.generations, 2);
-  assert.equal(payloads[1].input.at(-1).type, 'function_call_output');
-  assert.equal(payloads[2].input.at(-1).content, prompt);
-  assert.deepEqual(payloads[2].input.slice(0, -1), payloads[1].input);
+  assert.equal(crossTurn.response.status, 200);
+  assert.equal(crossTurn.stats.postAttempts, 1);
+  assert.equal(payloads.at(-1).input.some(item => item.type === 'reasoning'), false);
+  assert.equal(payloads.at(-1).input.at(-1).content, prompt);
+
+  // When reasoning is omitted, upstream returns 400 reasoning_text and recover() retries once with prompt.
+  mode = 'tool-without-reasoning';
+  const turn3 = await send([user], 's', 'max');
+  const storedCallB = emittedParts(turn3.response).find(part => part.functionCall?.id === 'call-b');
+  assert.ok(storedCallB);
+  const beforeTurn4 = payloads.length;
+  const turn4 = await send([
+    user,
+    { role: 'model', parts: [storedCallB] },
+    { role: 'model', parts: [result('call-b')] },
+  ], 's', 'max');
+  assert.equal(turn4.response.status, 200);
+  assert.equal(turn4.stats.postAttempts, 2);
+  assert.equal(turn4.stats.generations, 2);
+  assert.equal(payloads[beforeTurn4].input.at(-1).type, 'function_call_output');
+  assert.equal(payloads[beforeTurn4 + 1].input.at(-1).content, prompt);
+  assert.deepEqual(payloads[beforeTurn4 + 1].input.slice(0, -1), payloads[beforeTurn4].input);
 
   // A second 400 refusal surfaces HTTP 400 without a third attempt.
   const beforeDouble = payloads.length;
   mode = 'double400';
   const refused = await send([
     user,
-    { role: 'model', parts: [storedCallA] },
-    { role: 'model', parts: [result('call-a')] },
+    { role: 'model', parts: [storedCallB] },
+    { role: 'model', parts: [result('call-b')] },
   ], 's', 'max');
   assert.equal(refused.response.status, 400);
   assert.equal(refused.stats.postAttempts, 2);
@@ -558,15 +613,15 @@ test('DeepSeek Responses recovers once on 400 reasoning_text refusal and bridges
 
   // Fresh route (process restart) with empty issued state proactively bridges on POST 1.
   mode = 'ok';
-  const restarted = fixture(undefined, { connections: [connection] });
-  const turn3 = await restarted.send([
+  const restartedBridge = fixture(undefined, { connections: [primary] });
+  const turn5 = await restartedBridge.send([
     user,
-    { role: 'model', parts: [storedCallA] },
-    { role: 'model', parts: [result('call-a')] },
+    { role: 'model', parts: [storedCallB] },
+    { role: 'model', parts: [result('call-b')] },
   ], 's', 'max');
-  assert.equal(turn3.response.status, 200);
-  assert.equal(turn3.stats.postAttempts, 1);
-  assert.equal(turn3.stats.generations, 1);
+  assert.equal(turn5.response.status, 200);
+  assert.equal(turn5.stats.postAttempts, 1);
+  assert.equal(turn5.stats.generations, 1);
   assert.equal(payloads.at(-1).input.at(-1).content, prompt);
 });
 
@@ -645,7 +700,7 @@ test('DeepSeek Responses replays encrypted reasoning after restart and bridges o
   }
 });
 
-test('other OpenAI-compatible chat/responses models do not pre-bridge but recover once on explicit missing reasoning 400', async context => {
+test('compatible non-DeepSeek models skill-bridge foreign handoffs after a missing reasoning 400 and isolate own tool calls', async context => {
   const sent = [];
   let mode = 'ok';
   let unrelated400 = false;
@@ -694,6 +749,12 @@ test('other OpenAI-compatible chat/responses models do not pre-bridge but recove
   assert.equal(recovered.stats.generations, 2);
   assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'user', content: prompt });
 
+  // Subsequent foreign handoffs proactively bridge without another 400.
+  const afterRecovered = await chatClient.send(history, 's', 'max');
+  assert.equal(afterRecovered.response.status, 200);
+  assert.equal(afterRecovered.stats.postAttempts, 1);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'user', content: prompt });
+
   // Unrelated 400 errors do not retry.
   unrelated400 = true;
   const unrelated = await chatClient.send(history, 's', 'max');
@@ -701,6 +762,17 @@ test('other OpenAI-compatible chat/responses models do not pre-bridge but recove
   assert.equal(unrelated.stats.postAttempts, 1);
   assert.equal(unrelated.stats.generations, 1);
   unrelated400 = false;
+
+  // Own tool calls on the learned endpoint are still recognized and not bridged.
+  const ownHistory = [
+    user,
+    { role: 'model', parts: [{ functionCall: { id: 'own-a', name: 'read_file', args: {} }, thoughtSignature: chatReasoningSignatureFor('own thinking') }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'own-a', name: 'read_file', response: { output: 'ok' } } }] },
+  ];
+  const ownTurn = await chatClient.send(ownHistory, 's', 'max');
+  assert.equal(ownTurn.response.status, 200);
+  assert.equal(ownTurn.stats.postAttempts, 1);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1).role, 'tool');
 
   const responsesModel = {
     id: '0f1e2d3c-4b5a-4968-8776-655443322111', model: 'ep-20260301-abc',
@@ -712,6 +784,13 @@ test('other OpenAI-compatible chat/responses models do not pre-bridge but recove
   assert.equal(respRecovered.response.status, 200);
   assert.equal(respRecovered.stats.postAttempts, 2);
   assert.equal(respRecovered.stats.generations, 2);
+  assert.deepEqual(sent.at(-1).body.input.at(-1), { role: 'user', content: prompt });
+
+  // Subsequent Responses handoff on the same model bridges proactively too.
+  mode = 'ok';
+  const respProactive = await responsesClient.send(history, 's', 'max');
+  assert.equal(respProactive.response.status, 200);
+  assert.equal(respProactive.stats.postAttempts, 1);
   assert.deepEqual(sent.at(-1).body.input.at(-1), { role: 'user', content: prompt });
 });
 
