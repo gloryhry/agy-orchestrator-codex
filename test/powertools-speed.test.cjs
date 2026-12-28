@@ -27,11 +27,11 @@ function mixedCalls() {
   ];
 }
 
-test('weights recent qualified streaming calls without whole-request time or buffered tails', async () => {
+test('uses per-request median for recent qualified streaming calls without whole-request time or buffered tails', async () => {
   const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
   const result = analyzePureStreamSpeed(mixedCalls());
   assert.equal(result.mode, 'streaming');
-  assert.equal(result.tps, 46.2); // 600 tokens / 13s, not the mean of 40 and 50.
+  assert.equal(result.tps, 45); // Median of [40, 50], not duration-weighted or mean.
   assert.equal(result.peakTps, 50);
   assert.equal(result.lastTps, null);
   assert.deepEqual(result.history.map(({ idx, tps, model }) => [idx, tps, model]), [[1, 40, planner], [2, 50, executor]]);
@@ -47,23 +47,26 @@ test('a display peak does not discard otherwise qualified faster samples', async
     generation(120, 3000, 500),
     ...Array.from({ length: 5 }, () => generation(120, 2000, 500)),
   ]);
-  assert.deepEqual([result.tps, result.lastTps, result.peakTps, result.sampleCount], [55.4, 60, 60, 6]);
+  assert.deepEqual([result.tps, result.lastTps, result.peakTps, result.sampleCount], [60, 60, 60, 6]);
 });
 
-test('session speed rejects outliers within a model without dropping a genuinely faster model', async () => {
+test('session speed rejects extreme outliers within a model without dropping a genuinely faster model', async () => {
   const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
   const slow = Array.from({ length: 4 }, () => generation(120, 3000, 500, { model: planner }));
   const fast = generation(450, 3000, 500, { model: executor });
   const calls = [...slow, fast];
   const shared = analyzePureStreamSpeed(calls);
   const options = { peakGroup: request => request.model };
-  assert.deepEqual([shared.peakTps, shared.tps], [40, 40]);
+  // 150 tok/s is 3.75x of 40 tok/s (below 4x non-tail fence), so it is retained.
+  assert.deepEqual([shared.peakTps, shared.tps], [150, 40]);
   const grouped = analyzePureStreamSpeed(calls, options);
-  assert.deepEqual([grouped.peakTps, grouped.tps], [150, 62]); // 930 tokens / 15s.
+  // Executor has only one sample ([150]); planner's [40] is below the 20% combined outlier fence.
+  assert.deepEqual([grouped.peakTps, grouped.tps], [150, 40]);
   const outlier = generation(2700, 3000, 500, { model: planner });
   const endToEnd = generation(2000, null, null, { model: spaced, durationMs: 1000 });
   const mixed = analyzePureStreamSpeed([...slow, outlier, fast, endToEnd], options);
-  assert.deepEqual([mixed.peakTps, mixed.tps], [150, 62]);
+  // Extreme 900 tok/s glitch in planner ([40, 40, 40, 40, 900]) is rejected; 5 valid calls remain.
+  assert.deepEqual([mixed.peakTps, mixed.tps], [150, 40]);
 });
 
 test('a brief output burst after a long first-token wait cannot inflate streaming speed', async () => {
@@ -115,7 +118,7 @@ test('a couple of slow stalls on a fast model do not discard normal calls while 
   assert.equal(result.sampleCount, 20);
   assert.equal(result.history.length, 20);
   assert.equal(result.history.filter(point => point.tps === 800).length, 18);
-  assert.equal(result.tps, 581);
+  assert.equal(result.tps, 800);
 });
 
 test('a short tail burst on a slow model is still rejected when only medium calls exist', async () => {
@@ -129,6 +132,102 @@ test('a short tail burst on a slow model is still rejected when only medium call
   assert.equal(result.sampleCount, 2);
   assert.deepEqual(result.history.map(point => point.tps), [50, 50]);
   assert.equal(result.tps, 50);
+});
+
+test('flash mixed short and long streams are not dragged below their median or filtered as spikes', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  // Reproduces 16 fast short/medium calls (220-410 tok/s) alongside 4 slow long calls (130-195 tok/s).
+  const calls = [
+    generation(400, 1700, 5100), // #1: 235.3
+    generation(120, 430, 800), // #2: 279.1
+    generation(330, 1340, 1200), // #3: 246.3
+    generation(280, 1300, 1400), // #4: 215.4
+    generation(360, 1850, 900), // #5: 194.6
+    generation(450, 1900, 1000), // #6: 236.8
+    generation(520, 2600, 1100), // #7: 200.0
+    generation(640, 3000, 1400), // #8: 213.3
+    generation(1180, 5600, 1800), // #9: 210.7
+    generation(860, 3200, 1500), // #10: 268.8
+    generation(560, 2550, 1200), // #11: 219.6
+    generation(520, 2450, 1100), // #12: 212.2
+    generation(620, 2700, 1300), // #13: 229.6
+    generation(410, 1020, 5000), // #14: 402.0 (5s TTFT, 0.83 ratio)
+    generation(390, 950, 5200), // #15: 410.5 (5.2s TTFT, 0.85 ratio)
+    generation(130, 900, 600), // #16: 144.4
+    generation(170, 1250, 700), // #17: 136.0
+    generation(60, 300, 600), // #18: 200.0
+    generation(55, 250, 600), // #19: 220.0
+    generation(117, 285, 5100), // #20: 410.5 (5.1s TTFT, 0.95 ratio)
+  ];
+  const result = analyzePureStreamSpeed(calls);
+  assert.equal(result.mode, 'streaming');
+  assert.equal(result.sampleCount, 20);
+  assert.equal(result.history.length, 20);
+  assert.equal(result.lastTps, 410.5);
+  assert.equal(result.peakTps, 410.5);
+  // Sorted middle values: 219.6 and 220.0 -> median 219.8 (not duration-weighted ~208.8).
+  assert.equal(result.tps, 219.8);
+});
+
+test('genuine fast bursts above old Tukey fences are retained', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const calls = [
+    ...Array.from({ length: 15 }, (_, index) => generation(200 + (index % 3) * 10, 1000, 3000)), // 200, 210, 220
+    ...Array.from({ length: 4 }, (_, index) => generation(380 + index * 10, 1000, 3000)), // 380..410
+    generation(450, 1000, 3000), // 450
+  ];
+  const result = analyzePureStreamSpeed(calls);
+  assert.equal(result.sampleCount, 20);
+  assert.equal(result.peakTps, 450);
+  assert.equal(result.lastTps, 450);
+  assert.equal(result.tps, 215);
+});
+
+test('mid-session speedup keeps recent fast calls via recent window', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const calls = [
+    ...Array.from({ length: 55 }, () => generation(150, 1000, 4000)), // 150 tok/s
+    ...Array.from({ length: 15 }, () => generation(550, 1000, 5000)), // 550 tok/s, above the 4x fence
+  ];
+  const result = analyzePureStreamSpeed(calls);
+  assert.equal(result.sampleCount, 20);
+  assert.equal(result.tps, 550);
+  assert.equal(result.peakTps, 550);
+  assert.equal(result.lastTps, 550);
+});
+
+test('fast calls with long TTFT are not filtered out by slow long calls', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const calls = [
+    ...Array.from({ length: 15 }, () => generation(250, 700, 5000)), // 357.1 tok/s, ratio 0.88
+    ...Array.from({ length: 5 }, () => generation(600, 5500, 5000)), // 109.1 tok/s, ratio 0.48
+  ];
+  const result = analyzePureStreamSpeed(calls);
+  assert.equal(result.sampleCount, 20);
+  assert.equal(result.tps, 357.1);
+  assert.equal(result.peakTps, 357.1);
+});
+
+test('small groups with a slow non-tail stall retain faster peer streams', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const calls = [
+    generation(200, 2000, 500), // 100 tok/s
+    generation(180, 500, 5000), // 360 tok/s
+    generation(190, 500, 5000), // 380 tok/s
+    generation(175, 500, 5000), // 350 tok/s
+  ];
+  const result = analyzePureStreamSpeed(calls);
+  assert.equal(result.sampleCount, 4);
+  assert.equal(result.tps, 355);
+  assert.equal(result.peakTps, 380);
+});
+
+test('fast model with large-context TTFT is not flagged as a buffered tail while true flushes remain filtered', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const largeContext = analyzePureStreamSpeed([generation(550, 1200, 20000)]);
+  assert.deepEqual([largeContext.mode, largeContext.tps], ['streaming', 458.3]);
+  const trueFlush = analyzePureStreamSpeed([generation(1000, 1000, 49000)]);
+  assert.deepEqual([trueFlush.mode, trueFlush.tps], ['effective', 20]);
 });
 
 test('session groups include native and external models without crowding planner calls out of history', async () => {
@@ -235,7 +334,7 @@ function assertComposerSpeeds(composer) {
   const info = composer.resolve(mixed);
   assert.equal(info.dual.map(model => model.role).join('/'), 'planner/executor');
   assert.equal(info.iconTps, 19.2);
-  assert.equal(composer.tooltip(info, uiText), 'Plan Neon: 142.3 tok/s (avg 135.8 tok/s) · Exec Sol: ~19.2 tok/s (avg ~16.2 tok/s)');
+  assert.equal(composer.tooltip(info, uiText), 'Plan Neon: 142.3 tok/s (median 135.8 tok/s) · Exec Sol: ~19.2 tok/s (median ~16.2 tok/s)');
   const label = composer.renderLabel(info, options);
   assert.equal(label.props['data-testid'], 'agy-composer-speed-dual');
   const values = Array.from(label.children, child => child.children[0]);
@@ -358,7 +457,7 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   const dataDir = path.join(dir, 'data');
   const { rates } = createPricingStore(dataDir).get();
   const result = pricedSession({ requests: mixedCalls(), contextWindow: {} }, rates, {}, '2026-12-05');
-  assert.equal(result.labSpeed.overall.speed.tps, 46.2);
+  assert.equal(result.labSpeed.overall.speed.tps, 45);
   assert.deepEqual(result.labSpeed.overall.breakdown.map(model => model.isExternal), [false, true, true]);
   assert.equal(result.labSpeed.models.at(-1).costUsd, null);
   assert.ok(result.labSpeed.models[1].costUsd > 0);
@@ -377,11 +476,11 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     const { models: [model] } = summarizeRequests(requests, { start: 0, end: 10 });
     const [device] = summarizeDevices(requests);
     for (const summary of [model, device]) {
-      assert.deepEqual([summary.requests, summary.avgTps, summary.peakTps], [4, 55, 65.6]); // 1100 tokens / 20s.
+      assert.deepEqual([summary.requests, summary.avgTps, summary.peakTps], [4, 61.1, 65.6]); // Median of [65.6, 37, 61.1].
     }
     const { variants } = summarizeModelVariants(requests).get(modelIdentity(planner).id);
     const variant = variants.find(row => row.responseModel === 'gemini-4-neon');
-    assert.deepEqual([variant.requests, variant.streamCount, variant.avgTps, variant.peakTps], [3, 2, 50, 65.6]); // 550 tokens / 11s.
+    assert.deepEqual([variant.requests, variant.streamCount, variant.avgTps, variant.peakTps], [3, 2, 51.3, 65.6]); // Median of [65.6, 37].
   });
   await t.test('dashboard includes qualified short samples and groups device outliers by model', async () => {
     const { summarizeRequests, summarizeDevices } = await importLib('dashboard.mjs');
@@ -392,7 +491,7 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     const varied = [row(planner, 120, 3000, 1),
       ...Array.from({ length: 5 }, (_, index) => row(planner, 120, 2000, index + 2))];
     const { models: [model] } = summarizeRequests(varied, { start: 0, end: 10 });
-    assert.equal(Number(model.avgTps.toFixed(1)), 55.4);
+    assert.equal(Number(model.avgTps.toFixed(1)), 60);
     assert.equal(model.peakTps, 60);
     const [single] = summarizeDevices([row(planner, 301, 3000, 1)]);
     assert.equal(single.avgTps, single.peakTps, 'a single sample uses the same precision for mean and peak');
@@ -400,7 +499,7 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     const mixed = [...Array.from({ length: 4 }, (_, index) => row(planner, 120, 3000, index)),
       row(executor, 450, 3000, 4), row(planner, 800, 1600, 5, 10000)];
     const [device] = summarizeDevices(mixed);
-    assert.deepEqual([device.avgTps, device.peakTps], [62, 150]);
+    assert.deepEqual([device.avgTps, device.peakTps], [40, 150]);
 
     const fastShortWhole = Array.from({ length: 4 }, (_, index) => generation(200, 250, 3000, {
       model: planner, responseModel: 'gemini-neon', timestampMs: index, status: 'success', deviceId: 'desktop-fixture',
@@ -414,7 +513,54 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
       ...Array.from({ length: 2 }, (_, index) => row(planner, 500, 3500, 100 + index, 3000)),
     ];
     const { models: [stableModel] } = summarizeRequests(fastWithStalls, { start: 0, end: 200 });
-    assert.deepEqual([stableModel.requests, stableModel.avgTps, stableModel.peakTps], [22, 557.9, 800]);
+    assert.deepEqual([stableModel.requests, stableModel.avgTps, stableModel.peakTps], [22, 800, 800]);
+  });
+  await t.test('dashboard uses chronological recent windows and shared speed-qualification rules', async () => {
+    const { summarizeRequests, summarizeDevices, summarizeModelVariants, modelIdentity, resolveRequestSpeed, isBufferedTailFlush } = await importLib('dashboard.mjs');
+    const row = (outputTokens, timestampMs, responseModel = 'gemini-4-neon') => generation(outputTokens, 1000, 3000, {
+      model: planner, responseModel, timestampMs, status: 'success', deviceId: 'desktop-fixture',
+      tpsMode: 'stream', tpsDurationMs: 1000, durationMs: 4000,
+    });
+    const rows = [
+      row(100, 900, 'gemini-4-old'),
+      ...Array.from({ length: 55 }, (_, index) => row(100, 1000 + index)),
+      ...Array.from({ length: 15 }, (_, index) => row(500, 2000 + index)),
+    ];
+    for (const ordered of [rows, [...rows].reverse()]) {
+      const before = ordered.map(row => row.timestampMs);
+      const { models: [model] } = summarizeRequests(ordered, { start: 0, end: 3000 });
+      const [device] = summarizeDevices(ordered);
+      for (const summary of [model, device]) assert.deepEqual([summary.requests, summary.avgTps, summary.peakTps], [71, 100, 500]);
+      const { variants } = summarizeModelVariants(ordered).get(modelIdentity(planner).id);
+      const variant = variants.find(row => row.responseModel === 'gemini-4-neon');
+      assert.deepEqual([variant.requests, variant.streamCount, variant.avgTps, variant.peakTps], [70, 70, 100, 500]);
+      assert.deepEqual(ordered.map(row => row.timestampMs), before);
+    }
+    const largeContext = { outputTokens: 550, streamingMs: 1200, ttftMs: 20000, durationMs: 21200 };
+    const largeSpeed = resolveRequestSpeed(largeContext);
+    assert.equal(isBufferedTailFlush(550, 1200, 21200), false);
+    assert.deepEqual(largeSpeed, { durationMs: 21200, tpsDurationMs: 1200, tps: 458.3, wholeTps: 25.9, tpsMode: 'stream', isStreamed: true });
+    const trueFlush = { ...largeContext, outputTokens: 1000, streamingMs: 1000, ttftMs: 49000, durationMs: 50000 };
+    const trueSpeed = resolveRequestSpeed(trueFlush);
+    assert.equal(isBufferedTailFlush(1000, 1000, 50000), true);
+    assert.deepEqual([trueSpeed.tpsMode, trueSpeed.tps], ['whole', 20]);
+    const real = [
+      ...Array.from({ length: 4 }, () => ({ ...largeContext, ...largeSpeed, model: planner, timestampMs: 1 })),
+      { ...trueFlush, ...trueSpeed, model: planner, timestampMs: 2 },
+    ];
+    const { models: [ttftModel] } = summarizeRequests(real, { start: 0, end: 10 });
+    assert.equal(ttftModel.genuineTtftCount, 4);
+    assert.equal(ttftModel.bufferedTtftCount, 1);
+    assert.equal(ttftModel.avgTtftMs, 20000);
+    assert.equal(ttftModel.p50TtftMs, 20000);
+    assert.equal(ttftModel.avgTps, 458.3);
+  });
+  await t.test('uses median wording for computed speed and keeps native panels syntax valid', async () => {
+    const panels = script('native-panels.js');
+    assert.match(panels, /text\('中位速度','Median speed'\)/);
+    assert.match(panels, /text\('流式速度中位（已隔离短尾缓冲）','Streaming median \(excl\. buffered\)'\)/);
+    assert.match(panels, /text\('仅端到端样本中位（未混入流式样本）','Whole-request median only'\)/);
+    assert.doesNotThrow(() => new vm.Script(panels));
   });
   const DatabaseSync = process.getBuiltinModule?.('node:sqlite')?.DatabaseSync;
   await t.test('parses SQLite enum, effort and role into separate context, speeds and caches', { skip: !DatabaseSync }, async () => {

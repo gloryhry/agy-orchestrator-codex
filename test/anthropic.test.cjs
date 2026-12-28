@@ -428,7 +428,7 @@ test('defers Anthropic tool input validation until STOP and rejects explicit non
 
   const rejected = [];
   await assert.rejects(readAnthropic(sseMessage('tool_use'), chunk => rejected.push(chunk), {}),
-    /invalid JSON arguments/);
+    error => /invalid JSON arguments/.test(error.message) && error.code === 'MODEL_INVALID_TOOL_ARGUMENTS');
   assert.doesNotMatch(JSON.stringify(rejected), /functionCall/);
 
   for (const input of [null, [], 'not-an-object', 1, false]) {

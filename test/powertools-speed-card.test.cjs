@@ -89,7 +89,7 @@ test('all models: fixed All, model comparison, cumulative usage and subagents wi
   assert.equal(switcher.children[0].props['aria-pressed'], true);
   const [planningTab] = switcher.children[1].children;
   assert.equal(text(planningTab), 'Plan Planner');
-  assert.equal(planningTab.props['data-pt-tip'], 'Full Planning Model · Plan · 2 requests · Avg 105 tok/s · Context 2500 / 10000 (25%) · Compactions: 2');
+  assert.equal(planningTab.props['data-pt-tip'], 'Full Planning Model · Plan · 2 requests · Median 105 tok/s · Context 2500 / 10000 (25%) · Compactions: 2');
   const [overview] = byId(card, 'agy-lab-model-breakdown');
   const entries = find(overview, item => item.type === 'button');
   assert.equal(entries.length, 2);
@@ -122,8 +122,8 @@ test('selected model: own gauge, history, context, usage and locale-aware cache 
   }
   const card = renderCard({ models: [planner, executor], selected: 'planner', Date: FixtureDate, expanded: true });
   const [gauge] = byId(card, 'agy-lab-speed-gauge');
-  assert.match(text(gauge), /105 tok\/s Average speed/);
-  assert.match(gauge.props['data-pt-tip'], /Avg 105 tok\/s · Latest 120 tok\/s · Peak 130 tok\/s/);
+  assert.match(text(gauge), /105 tok\/s Median speed/);
+  assert.match(gauge.props['data-pt-tip'], /Median 105 tok\/s · Latest 120 tok\/s · Peak 130 tok\/s/);
   assert.equal(find(gauge, item => item.type === 'g' && item.props.transform.startsWith('rotate(')).length, 1);
   const [contextGauge] = byId(card, 'agy-lab-context-gauge');
   assert.equal(text(contextGauge), '25% Context');
@@ -209,7 +209,7 @@ test('composer uses the most recent sample before averages and telemetry fallbac
   const info = composer.resolve(data);
   assert.equal(info.dual.map(model => model.tps).join('/'), '120/20');
   assert.equal(info.iconTps, 20);
-  assert.equal(composer.tooltip(info, (_, english) => english), 'Plan Planner: 120 tok/s (avg 105 tok/s) · Exec Runner: ~20 tok/s (avg ~25 tok/s)');
+  assert.equal(composer.tooltip(info, (_, english) => english), 'Plan Planner: 120 tok/s (median 105 tok/s) · Exec Runner: ~20 tok/s (median ~25 tok/s)');
   const signature = composer.signature(data);
   labSpeed.models[0].speed.history[0].tps = 21;
   assert.notEqual(composer.signature(data), signature);

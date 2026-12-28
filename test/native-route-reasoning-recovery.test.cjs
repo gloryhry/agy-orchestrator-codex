@@ -714,3 +714,42 @@ test('other OpenAI-compatible chat/responses models do not pre-bridge but recove
   assert.equal(respRecovered.stats.generations, 2);
   assert.deepEqual(sent.at(-1).body.input.at(-1), { role: 'user', content: prompt });
 });
+
+test('third-party DeepSeek Responses relays skip proactive CONTINUE until a 400 missing-reasoning proves it required', async context => {
+  const relay = {
+    id: 'relay-opencode-deepseek', model: 'deepseek-v4.1-flash',
+    baseUrl: 'https://opencode.ai/zen/v1', apiKey: 'fixture-api-key', wireApi: 'responses',
+  };
+  const sent = [];
+  let requireReasoning = false;
+  mockUpstream(context, async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    sent.push(payload);
+    if (requireReasoning && payload.input.at(-1)?.role !== 'user') {
+      return Response.json({ error: { message: missing, type: 'invalid_request_error' } }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+  });
+
+  const { send } = fixture(undefined, { connections: [relay] });
+
+  // Relay accepts stateless function_call_output turns without reasoning items: skip CONTINUE to keep wire prefix stable.
+  const first = await send(history, 's', 'max');
+  assert.equal(first.response.status, 200);
+  assert.equal(first.stats.postAttempts, 1);
+  assert.equal(sent.at(-1).input.at(-1).type, 'function_call_output');
+
+  // Once a relay returns 400 missing reasoning_text, recover once with CONTINUE and remember for later handoffs.
+  requireReasoning = true;
+  const recovered = await send(history, 's', 'max');
+  assert.equal(recovered.response.status, 200);
+  assert.equal(recovered.stats.postAttempts, 2);
+  assert.equal(recovered.stats.generations, 2);
+  assert.deepEqual(sent.at(-1).input.at(-1), { role: 'user', content: prompt });
+
+  // Subsequent foreign handoff bridges proactively on POST 1.
+  const bridged = await send(history, 's', 'max');
+  assert.equal(bridged.response.status, 200);
+  assert.equal(bridged.stats.postAttempts, 1);
+  assert.deepEqual(sent.at(-1).input.at(-1), { role: 'user', content: prompt });
+});

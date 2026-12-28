@@ -817,3 +817,41 @@ test('a rejected tool declaration cannot poison later requests in the same sessi
     assert.deepEqual(next.input, first.input);
   }
 });
+
+test('freezes nested parameter descriptions mid-session without ignoring structural schema changes', () => {
+  const makeSwarm = (modelDescription, extraProps = {}) => ({
+    name: 'swarm',
+    description: 'Manage the swarm.',
+    parameters: {
+      type: 'object',
+      properties: {
+        model: { type: 'string', description: modelDescription },
+        description: { type: 'string', ...extraProps },
+      },
+    },
+  });
+  const make = (toolDecl, contents = [{ role: 'user', parts: [{ text: 'Run.' }] }], sessionId = 's1') => ({
+    sessionId,
+    systemInstruction: { parts: [{ text: BASE.join('\n\n') }] },
+    tools: [{ functionDeclarations: [toolDecl] }],
+    contents,
+  });
+
+  // Nested parameter description changes are frozen mid-session, including on a checkpoint.
+  const stability = new PromptStability();
+  stability.apply('c1', make(makeSwarm('Pin to Gemini')), { describeUnavailable: true });
+  const tweaked = stability.apply('c1', make(makeSwarm('Pin to DeepSeek')), { describeUnavailable: true });
+  assert.equal(tweaked.request.tools[0].functionDeclarations[0].parameters.properties.model.description, 'Pin to Gemini');
+  const checkpoint = stability.apply('c1', make(makeSwarm('Pin to GPT')), { requestType: 'checkpoint', describeUnavailable: true });
+  assert.equal(checkpoint.request.tools[0].functionDeclarations[0].parameters.properties.model.description, 'Pin to Gemini');
+  assert.notEqual(checkpoint.diagnostics.stabilityResetReason, 'checkpoint_reset');
+
+  // A property literally named "description" is structural data, not prose.
+  const propSchemaChanged = stability.apply('c1', make(makeSwarm('Pin to DeepSeek', { maxLength: 120 })), { describeUnavailable: true });
+  assert.equal(propSchemaChanged.request.tools[0].functionDeclarations[0].parameters.properties.description.maxLength, 120);
+  assert.equal(propSchemaChanged.request.tools[0].functionDeclarations[0].parameters.properties.model.description, 'Pin to DeepSeek');
+
+  // A fresh session adopts the latest parameter description.
+  const fresh = stability.apply('c1', make(makeSwarm('Pin to DeepSeek'), [{ role: 'user', parts: [{ text: 'New.' }] }], 's2'), { describeUnavailable: true });
+  assert.equal(fresh.request.tools[0].functionDeclarations[0].parameters.properties.model.description, 'Pin to DeepSeek');
+});

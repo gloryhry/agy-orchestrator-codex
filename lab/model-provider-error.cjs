@@ -11,6 +11,10 @@ function emptyModelOutputError() {
   return Object.assign(new Error('The model returned no text or tool calls'), { code: 'MODEL_OUTPUT_EMPTY' });
 }
 
+function invalidToolArgumentsError(message) {
+  return Object.assign(new Error(message), { code: 'MODEL_INVALID_TOOL_ARGUMENTS' });
+}
+
 function errorText(value, apiKey) {
   if (typeof value !== 'string') return '';
   const text = apiKey ? value.replaceAll(apiKey, '[已隐去]') : value;
@@ -89,4 +93,4 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   });
 }
 
-module.exports = { ModelProviderError, emptyModelOutputError, modelFailureMessage, upstreamProblem, isTransientStreamProviderError, withProviderDetails };
+module.exports = { ModelProviderError, emptyModelOutputError, invalidToolArgumentsError, modelFailureMessage, upstreamProblem, isTransientStreamProviderError, withProviderDetails };

@@ -535,6 +535,7 @@ async function requestProviderStream(url, init, {
   // Losing the headers and losing the response body can both follow a billable generation.
   const retryBudget = { postSend: 0 };
   let emptyRetries = 0;
+  let invalidToolArgRetries = 0;
   let emitted = false;
   async function emitChunk(chunk) {
     emitted = true;
@@ -570,20 +571,23 @@ async function requestProviderStream(url, init, {
     } catch (error) {
       init.signal?.throwIfAborted();
       const emptyOutput = error?.downstreamFailure !== true && error?.code === 'MODEL_OUTPUT_EMPTY';
-      const transient = !emptyOutput && isTransientStreamError(error);
+      const invalidToolArgs = error?.downstreamFailure !== true && error?.code === 'MODEL_INVALID_TOOL_ARGUMENTS';
+      const transient = !emptyOutput && !invalidToolArgs && isTransientStreamError(error);
       const canRetry = retryBudget.postSend < streamRetries && (canRetryStream?.() ?? !emitted);
       let retry;
       if (canRetry && transient) retry = 'stream_reset';
       else if (canRetry && emptyOutput && emptyRetries < emptyOutputRetries) retry = 'empty_output';
+      else if (canRetry && invalidToolArgs && invalidToolArgRetries < EMPTY_OUTPUT_RETRIES) retry = 'invalid_tool_args';
       if (!error?.downstreamFailure) {
         reportTransportFailure(onTransportFailure, { stage: 'response_stream', started, error, httpStatus: response.status, retry });
       }
       if (!retry) {
         const failure = withProviderDetails(error, response, undefined, apiKey);
-        if (transient) failure.transientStreamFailure = true;
+        if (transient || invalidToolArgs) failure.transientStreamFailure = true;
         throw failure;
       }
       if (emptyOutput) emptyRetries++;
+      if (invalidToolArgs) invalidToolArgRetries++;
       const attempt = ++retryBudget.postSend;
       console.error(`[agy-lab] Model stream failed before output; retry=${retry} attempt=${attempt}.`);
       await sleep(streamRetryDelay * 2 ** (attempt - 1), undefined, { signal: init.signal });

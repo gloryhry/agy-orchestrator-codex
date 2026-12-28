@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { usageTracker } = require('./provider-usage.cjs');
 const { responseFrames, responseChunk, responseMetadataTracker, isPlainObject } = require('./provider-wire.cjs');
 const {
-  emptyModelOutputError, isTransientStreamProviderError, withProviderDetails, ModelProviderError,
+  emptyModelOutputError, invalidToolArgumentsError, isTransientStreamProviderError, withProviderDetails, ModelProviderError,
 } = require('./model-provider-error.cjs');
 
 const SIGNATURE_PREFIX = 'agy-anthropic-thinking-v1:';
@@ -78,7 +78,7 @@ function parseToolInput(rawJson, initialInput, name) {
     try {
       args = JSON.parse(rawJson);
     } catch {
-      throw new Error(`The model returned invalid JSON arguments for tool ${name || 'unknown'}`);
+      throw invalidToolArgumentsError(`The model returned invalid JSON arguments for tool ${name || 'unknown'}`);
     }
     if (!isPlainObject(args)) throw new Error(`The model returned non-object arguments for tool ${name || 'unknown'}`);
     return args;
