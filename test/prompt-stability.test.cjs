@@ -855,3 +855,77 @@ test('freezes nested parameter descriptions mid-session without ignoring structu
   const fresh = stability.apply('c1', make(makeSwarm('Pin to DeepSeek'), [{ role: 'user', parts: [{ text: 'New.' }] }], 's2'), { describeUnavailable: true });
   assert.equal(fresh.request.tools[0].functionDeclarations[0].parameters.properties.model.description, 'Pin to DeepSeek');
 });
+
+test('refines large single-paragraph instruction edits by line instead of dumping the whole block', () => {
+  const stability = new PromptStability();
+  const bigLines = ['<RULE[user_global]>', ...Array.from({ length: 60 }, (_, i) => `Rule line ${i}: ${'x'.repeat(40)}`),
+    'toggle: rule line 30 old target', ...Array.from({ length: 30 }, (_, i) => `Tail rule ${i}: ${'y'.repeat(40)}`), '</RULE[user_global]>'];
+  const bigBlock = bigLines.join('\n');
+  const replaceLine = (text, from, to) => text.replace(from, to);
+  const turn1 = [{ role: 'user', parts: [{ text: 'Start.' }] }];
+  const turn2 = [...turn1, { role: 'model', parts: [{ text: 'Ack.' }] }, { role: 'user', parts: [{ text: 'Next.' }] }];
+  const make = (block, contents) => ({
+    sessionId: 's1',
+    systemInstruction: { parts: [{ text: [
+      '<identity>\nYou are AGY.', 'Stable note A.', 'Stable note B.', 'Stable note C.', 'Stable note D.',
+      block, 'Keep edits small.',
+    ].join('\n\n') }] },
+    tools: [{ functionDeclarations: [tool('read_file')] }],
+    contents,
+  });
+
+  const initial = stability.apply('c1', make(bigBlock, turn1));
+  const opening = initial.request.systemInstruction.parts[0].text;
+
+  // 1. Single-line edit inside > 5 KB block emits only the changed line.
+  const editedBlock = replaceLine(bigBlock, 'toggle: rule line 30 old target', 'toggle: rule line 30 new target');
+  const edited = stability.apply('c1', make(editedBlock, turn2));
+  assert.equal(edited.request.systemInstruction.parts[0].text, opening);
+  assert.equal(edited.historyUpdates.length, 1);
+  assert.match(edited.historyUpdates[0].text, /toggle: rule line 30 old target/);
+  assert.match(edited.historyUpdates[0].text, /toggle: rule line 30 new target/);
+  assert.doesNotMatch(edited.historyUpdates[0].text, /Rule line 0:/);
+  assert.doesNotMatch(edited.historyUpdates[0].text, /Tail rule 0:/);
+  assert.ok(edited.historyUpdates[0].text.length < 400);
+
+  // 2. Subsequent turn with same edited block emits no duplicate update and keeps opening prefix.
+  const turn3 = [...turn2, { role: 'model', parts: [{ text: 'Done.' }] }, { role: 'user', parts: [{ text: 'More.' }] }];
+  const steady = stability.apply('c1', make(editedBlock, turn3));
+  assert.equal(steady.historyUpdates.length, 1);
+  assert.equal(steady.request.systemInstruction.parts[0].text, opening);
+
+  // 3. Adding one line to the large block emits only Additional system instructions.
+  const stabilityAdd = new PromptStability();
+  stabilityAdd.apply('c1', make(bigBlock, turn1));
+  const appendedBlock = replaceLine(bigBlock, 'toggle: rule line 30 old target',
+    'toggle: rule line 30 old target\nNew rule line inserted');
+  const added = stabilityAdd.apply('c1', make(appendedBlock, turn2));
+  assert.equal(added.historyUpdates.length, 1);
+  assert.match(added.historyUpdates[0].text, /Additional system instructions:\n\nNew rule line inserted/);
+  assert.doesNotMatch(added.historyUpdates[0].text, /no longer apply/);
+  assert.ok(added.historyUpdates[0].text.length < 300);
+
+  // 4. Splitting a large block with a blank line without changing text emits no update;
+  // adding a new paragraph after the blank line emits only the added paragraph.
+  const stabilitySplit = new PromptStability();
+  stabilitySplit.apply('c1', make(bigBlock, turn1));
+  const blankSplit = replaceLine(bigBlock, 'toggle: rule line 30 old target',
+    'toggle: rule line 30 old target\n\n');
+  const blankSplitResult = stabilitySplit.apply('c1', make(blankSplit, turn1));
+  assert.equal(blankSplitResult.historyUpdates.length, 0);
+  const splitBlock = replaceLine(bigBlock, 'toggle: rule line 30 old target',
+    'toggle: rule line 30 old target\n\nSplit second paragraph');
+  const split = stabilitySplit.apply('c1', make(splitBlock, turn2));
+  assert.equal(split.historyUpdates.length, 1);
+  assert.match(split.historyUpdates[0].text, /Additional system instructions:\n\nSplit second paragraph/);
+  assert.ok(split.historyUpdates[0].text.length < 300);
+
+  // 5. Complete rewrite of the large block falls back to full block replacement.
+  const stabilityRewrite = new PromptStability();
+  stabilityRewrite.apply('c1', make(bigBlock, turn1));
+  const rewritten = bigLines.map((line, index) => (index > 0 && index < bigLines.length - 1 ? `Completely different line ${index}: ${'z'.repeat(40)}` : line)).join('\n');
+  const rewrite = stabilityRewrite.apply('c1', make(rewritten, turn2));
+  assert.equal(rewrite.historyUpdates.length, 1);
+  assert.match(rewrite.historyUpdates[0].text, /Rule line 0:/);
+  assert.match(rewrite.historyUpdates[0].text, /Completely different line 1:/);
+});

@@ -11,32 +11,51 @@ const { plainSystemInstructionText, chatReasoningSignatureFor, chatReasoningSign
 // The native plan_mode_gate checks these names even if the request declares them.
 // An automatic review can change roles without an enter_plan_mode call. Inspect only
 // the current host protocol, before prefix caching adds earlier instructions.
-const workspaceWrites = new Set([
+const WORKSPACE_WRITES = new Set([
   'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'edit_file',
 ]);
 const twoPhase = 'This conversation runs in two phases, on two models, and each phase is a turn. ';
+const executionMarker = 'This turn is an execution turn: you are the execution model';
 const planner = twoPhase + 'This turn is a planning turn: you are the planning model ' +
   '(the strongest and most expensive one), and plan mode is on.';
+const executor = twoPhase + executionMarker;
+
+function turnPhase(request, allowed) {
+  const text = plainSystemInstructionText(request.systemInstruction?.parts || []);
+  if (!text) return;
+  if (allowed?.has('exit_plan_mode') && text.includes(planner) && !text.includes(executionMarker)) return 'planning';
+  if (allowed?.has('enter_plan_mode') && text.includes(executor)) return 'execution';
+}
 
 function isPlanningTurn(request, allowed) {
-  if (!allowed?.has('exit_plan_mode')) return false;
-  const text = plainSystemInstructionText(request.systemInstruction?.parts || []);
-  return Boolean(text?.includes(planner) && !text.includes('This turn is an execution turn: you are the execution model'));
+  return turnPhase(request, allowed) === 'planning';
 }
+
+const PLANNING_GUIDANCE = '\n\nWorkspace write tools are restricted only during this read-only planning step; ' +
+  'the execution model has them after exit_plan_mode when permitted by the host. ' +
+  'Plan normal file edits instead of shell workarounds. ' +
+  'During planning, prefer read_file for reading source files (reading long files by line range), ' +
+  'use rg for search and symbol lookup rather than concatenating multiple large files in one shell command, ' +
+  'read any missing key sections on demand if command output is truncated, ' +
+  'and include concrete file paths, symbol or function names, and exact edit locations in the handoff plan.';
 
 // Narrow only this turn's permissions. Rewriting the cached declarations on
 // every review invalidates the shared prefix even when the host tools are identical.
 function restrictPlanningTools(request, allowed) {
-  const allowedFunctionNames = [...allowed].filter(name => !workspaceWrites.has(name));
-  if (allowedFunctionNames.length === allowed.size) return request;
+  const allowedFunctionNames = [...allowed].filter(name => !WORKSPACE_WRITES.has(name));
+  // The host can omit write declarations entirely. Explain the role boundary
+  // independently of the tool catalogue, including on stateless requests.
+  const instruction = request.systemInstruction;
+  const systemInstruction = { ...instruction, parts: [...instruction.parts, { text: PLANNING_GUIDANCE }] };
+  if (allowedFunctionNames.length === allowed.size) return { ...request, systemInstruction };
   const toolConfig = request.toolConfig || {};
   const functionCallingConfig = { ...toolConfig.functionCallingConfig, allowedFunctionNames };
-  return { ...request, toolConfig: { ...toolConfig, functionCallingConfig } };
+  return { ...request, systemInstruction, toolConfig: { ...toolConfig, functionCallingConfig } };
 }
 
 function unavailableResult(part, planning) {
   const { id, name } = part.functionCall;
-  const error = planning && workspaceWrites.has(name)
+  const error = planning && WORKSPACE_WRITES.has(name)
     ? 'This planning turn is read-only. Finish the plan and call exit_plan_mode to hand changes to the execution model.'
     : `Tool ${name} is not available at this step.`;
   return { functionResponse: { id, name, response: { error } } };
@@ -183,4 +202,4 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
   };
 }
 
-module.exports = { screenReply, isPlanningTurn, restrictPlanningTools };
+module.exports = { screenReply, turnPhase, isPlanningTurn, restrictPlanningTools };

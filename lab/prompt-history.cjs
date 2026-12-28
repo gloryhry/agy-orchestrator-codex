@@ -20,7 +20,10 @@ function uniquePositions(paragraphs, start, end) {
   return positions;
 }
 
-function difference(base, current) {
+const LARGE_SPAN_CHARS = 1024;
+const MAX_REFINED_RATIO = 0.6;
+
+function diffSpans(base, current) {
   let start = 0;
   while (start < base.length && start < current.length && base[start] === current[start]) start++;
   let end = 0;
@@ -30,13 +33,13 @@ function difference(base, current) {
   const currentEnd = current.length - end;
   const oldPositions = uniquePositions(base, start, baseEnd);
   const newPositions = uniquePositions(current, start, currentEnd);
-  const removed = [];
-  const added = [];
+  const spans = [];
   let oldStart = start;
   let newStart = start;
   function addChange(oldEnd, newEnd) {
-    removed.push(...base.slice(oldStart, oldEnd));
-    added.push(...current.slice(newStart, newEnd));
+    const removed = base.slice(oldStart, oldEnd);
+    const added = current.slice(newStart, newEnd);
+    if (removed.length || added.length) spans.push({ removed, added });
   }
   // An unchanged, uniquely matched paragraph separates edits. Repeating the entire span
   // between two small changes would resend any long project instructions in that span twice.
@@ -62,6 +65,56 @@ function difference(base, current) {
     newStart = newIndex + 1;
   }
   addChange(baseEnd, currentEnd);
+  return spans;
+}
+
+function difference(base, current) {
+  const removed = [];
+  const added = [];
+  for (const span of diffSpans(base, current)) {
+    removed.push(...span.removed);
+    added.push(...span.added);
+  }
+  return { removed, added };
+}
+
+function spanChars(items) {
+  let total = 0;
+  for (const item of items) total += item.length;
+  return total;
+}
+
+function refineSpan(removed, added) {
+  if (!removed.length || !added.length) return { removed, added };
+  const originalChars = spanChars(removed) + spanChars(added);
+  if (originalChars < LARGE_SPAN_CHARS) return { removed, added };
+  const oldLines = removed.flatMap(text => text.split('\n')).filter(line => line.trim());
+  const newLines = added.flatMap(text => text.split('\n')).filter(line => line.trim());
+  if (!oldLines.length || !newLines.length || (oldLines.length <= 1 && newLines.length <= 1)) {
+    return { removed, added };
+  }
+  const subSpans = diffSpans(oldLines, newLines);
+  const refinedRemoved = [];
+  const refinedAdded = [];
+  for (const span of subSpans) {
+    if (span.removed.length) refinedRemoved.push(span.removed.join('\n'));
+    if (span.added.length) refinedAdded.push(span.added.join('\n'));
+  }
+  const refinedChars = spanChars(refinedRemoved) + spanChars(refinedAdded);
+  if (refinedChars < MAX_REFINED_RATIO * originalChars) {
+    return { removed: refinedRemoved, added: refinedAdded };
+  }
+  return { removed, added };
+}
+
+function instructionDifference(base, current) {
+  const removed = [];
+  const added = [];
+  for (const span of diffSpans(base, current)) {
+    const refined = refineSpan(span.removed, span.added);
+    removed.push(...refined.removed);
+    added.push(...refined.added);
+  }
   return { removed, added };
 }
 
@@ -204,7 +257,7 @@ function recordUpdate(history, length, keyAt, current) {
   // A retry or another mode selection at the same history boundary replaces a pending note.
   if (last?.after === length) history.updates.pop();
   const before = history.updates.at(-1) ?? history.initial;
-  const notes = [instructionUpdate(difference(before.current.paragraphs, current.paragraphs))];
+  const notes = [instructionUpdate(instructionDifference(before.current.paragraphs, current.paragraphs))];
   if (!isDeepStrictEqual(before.current.unavailable, current.unavailable)) notes.push(availabilityUpdate(current.unavailable));
   const text = notes.filter(Boolean).join('\n\n');
   if (!text) return;

@@ -10,7 +10,7 @@ const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-mode
 const { createWireCacheObserver } = require('./wire-cache-observer.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
-const { screenReply, isPlanningTurn, restrictPlanningTools } = require('./unoffered-tools.cjs');
+const { screenReply, turnPhase, restrictPlanningTools } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -290,7 +290,8 @@ function createNativeRoute({
     });
     const hostRequest = structuredClone(envelope.request || {});
     const hostTools = callableToolNames(hostRequest);
-    const planning = isPlanningTurn(hostRequest, hostTools);
+    const phase = turnPhase(hostRequest, hostTools);
+    const planning = phase === 'planning';
     const original = planning ? restrictPlanningTools(hostRequest, hostTools) : hostRequest;
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     const convKey = conversationKeyOf(envelope, cacheSessionId);
@@ -368,6 +369,13 @@ function createNativeRoute({
     }
     if (controller.signal.aborted) return;
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
+    // A native handoff may omit generationConfig or carry the planner's
+    // larger limit. Never increase an explicit per-step budget.
+    if (!isReview && !isCompact && (variant.orchestratorExec || phase) && connection.authType !== 'siwc' &&
+        (!envelope.requestType || envelope.requestType === 'agent')) {
+      const config = original.generationConfig ??= {};
+      config.maxOutputTokens = Math.min(config.maxOutputTokens ?? variant.outputTokens, variant.outputTokens);
+    }
     // CLI and desktop expose different tool sets even when they use the same connection.
     const cacheScope = variant.orchestratorExec && includeOrchestratorExec ? `executor:${connectionId}` : connectionId;
     const stabilityId = cliReferences ? `cli:${cacheScope}` : cacheScope;

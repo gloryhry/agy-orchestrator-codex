@@ -172,6 +172,14 @@ for (const protocol of ['chat', 'responses', 'subscription']) {
     assert.equal(review.result.unofferedCalls, writes.length);
     assert.deepEqual(review.post.tools, exit.post.tools);
     assert.match(JSON.stringify(review.post.messages ?? review.post.input), /not available at this step[^.]*edit_file/);
+    assert.match(
+      JSON.stringify(review.post.messages ?? review.post.input),
+      /restricted only during this read-only planning step; the execution model has them after exit_plan_mode/,
+    );
+    const planningNotices = (JSON.stringify(review.post.messages ?? review.post.input).match(
+      /restricted only during this read-only planning step/g,
+    ) || []).length;
+    assert.equal(planningNotices, 1);
     assert.deepEqual((await send(toolsForReview, ['exit_plan_mode'], undefined, planning)).names, ['exit_plan_mode']);
     assert.deepEqual((await send(toolsForExecution, writes, undefined, execution)).names, writes);
   });
@@ -208,7 +216,9 @@ test('review correction respects subscription limits and never sends a denied wr
 test('tool names or quoted plan messages alone do not restrict a normal turn (#55)', async t => {
   const send = fixture(t, 'chat');
   const quote = { parts: [{ text: '[plan review] Plan mode is on.' }] };
-  assert.deepEqual((await send(toolsForReview, writes, undefined, quote)).names, writes);
+  const quoted = await send(toolsForReview, writes, undefined, quote);
+  assert.deepEqual(quoted.names, writes);
+  assert.doesNotMatch(JSON.stringify(quoted.post.messages), /prefer read_file for reading source files/);
   assert.deepEqual((await send(toolsForExecution, writes, undefined, planning)).names, writes);
 });
 
@@ -245,4 +255,52 @@ test('execution with quoted planner instructions respects the current host allow
   assert.deepEqual(result.names, ['edit_file']);
   const review = await send(tools, ['edit_file', 'enter_plan_mode', 'exit_plan_mode'], restricted, planning);
   assert.deepEqual(review.names, ['exit_plan_mode']);
+});
+
+test('non-planning unavailable tools omit the planning read-only clarification', async t => {
+  const send = fixture(t, 'chat');
+  const tools = declare(['read_file', 'edit_file']);
+  const restricted = { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['read_file'] } };
+  const result = await send(tools, ['read_file'], restricted, execution);
+  assert.deepEqual(result.names, ['read_file']);
+  const payload = JSON.stringify(result.post.messages);
+  assert.match(payload, /not available at this step[^.]*edit_file/);
+  assert.doesNotMatch(payload, /restricted only during this read-only planning step/);
+  const repeated = await send(tools, ['read_file'], restricted, execution);
+  assert.equal((JSON.stringify(repeated.post.messages).match(/not available at this step/g) || []).length, 1);
+});
+
+for (const protocol of ['responses', 'subscription', 'openai']) {
+  test(protocol + ' explains handoff even when the host already omitted editing tools', async t => {
+    const send = fixture(t, protocol);
+    const review = await send(declare(['read_file', 'exit_plan_mode']), ['exit_plan_mode'], undefined, planning);
+    const reviewText = JSON.stringify(review.post);
+    assert.match(reviewText, /instead of shell workarounds/);
+    assert.match(reviewText, /prefer read_file for reading source files \(reading long files by line range\)/);
+    assert.match(reviewText, /use rg for search and symbol lookup rather than concatenating multiple large files in one shell command/);
+    assert.match(reviewText, /if command output is truncated/);
+    assert.match(reviewText, /concrete file paths, symbol or function names, and exact edit locations/);
+    assert.doesNotMatch(JSON.stringify(review.post.tools), /edit_file/);
+    const next = await send(toolsForExecution, ['edit_file'], undefined, execution);
+    assert.deepEqual(next.names, ['edit_file']);
+    assert.doesNotMatch(JSON.stringify(next.post), /instead of shell workarounds/);
+    assert.doesNotMatch(JSON.stringify(next.post), /prefer read_file for reading source files/);
+  });
+}
+
+test('adds planning tool-usage guidance only for Orchestrator planning turns without blocking run_command', async t => {
+  const send = fixture(t, 'chat');
+  const tools = declare(['read_file', 'run_command', 'exit_plan_mode', ...writes]);
+  const plan = await send(tools, ['run_command'], undefined, planning);
+  assert.deepEqual(plan.names, ['run_command']);
+  const planText = JSON.stringify(plan.post.messages);
+  assert.match(planText, /prefer read_file for reading source files/);
+  assert.match(planText, /use rg for search and symbol lookup/);
+  assert.match(planText, /if command output is truncated/);
+  assert.match(planText, /file paths, symbol or function names, and exact edit locations/);
+  assert.doesNotMatch(planText, /Tool run_command is not available/);
+
+  const exec = await send(declare(['read_file', 'run_command', ...writes]), ['run_command'], undefined, execution);
+  assert.deepEqual(exec.names, ['run_command']);
+  assert.doesNotMatch(JSON.stringify(exec.post.messages), /prefer read_file for reading source files/);
 });
