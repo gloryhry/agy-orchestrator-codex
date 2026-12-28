@@ -117,7 +117,7 @@ test('streams tool calls and replays encrypted reasoning with tool results', asy
   assert.equal(received[0].path, '/v1/responses');
   assert.equal(received[0].authorization, 'Bearer provider-key');
   assert.equal(received[0].googleKey, undefined);
-  assert.deepEqual(received[0].payload.reasoning, { effort: 'high' });
+  assert.deepEqual(received[0].payload.reasoning, { effort: 'high', summary: 'auto' });
   assert.equal(received[0].payload.store, false);
   assert.equal(received[0].payload.parallel_tool_calls, undefined);
   assert.equal(received[0].payload.tools[0].parameters.properties.path.type, 'string');
@@ -716,7 +716,8 @@ test('replays compatible Responses history when the host omits or rewrites comme
   contents.push({ role: 'model', parts: [{ text: '宿主保留的说明。' }, secondPart] }, readResult('file B'));
   await send();
 
-  assert.deepEqual(received[1].input, [{ role: 'user', content: 'Read the files.' }, first, providerResult(1, 'file A')]);
+  const plainReasoning = { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: '想一想' }] };
+  assert.deepEqual(received[1].input, [{ role: 'user', content: 'Read the files.' }, plainReasoning, first, providerResult(1, 'file A')]);
   assert.deepEqual(received[2].input, [
     ...received[1].input, { role: 'assistant', content: '宿主保留的说明。' }, second, providerResult(2, 'file B'),
   ]);
@@ -744,6 +745,235 @@ test('states host updates to compatible providers as a user message and sends pr
   assert.equal(opencodeSessionless.prompt_cache_key, undefined);
   assert.equal(official.input.at(-1).role, 'developer');
   assert.equal(official.prompt_cache_key, 'agy-lab-session');
+
+  const relayOpenAiHigh = requestFor({ model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, request, 'high', update);
+  const relayOpenAiNone = requestFor({ model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, request, 'none', update);
+  const opencodeHigh = requestFor({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses' }, request, 'high', update);
+  const opencodeNone = requestFor({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses' }, request, 'none', update);
+  const nonOpenAiHigh = requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, 'high', update);
+  assert.deepEqual(relayOpenAiHigh.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(relayOpenAiHigh.reasoning, { effort: 'high', summary: 'auto' });
+  assert.equal(relayOpenAiNone.include, undefined);
+  assert.deepEqual(opencodeHigh.include, ['reasoning.encrypted_content']);
+  assert.equal(opencodeNone.include, undefined);
+  assert.deepEqual(nonOpenAiHigh.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(nonOpenAiHigh.reasoning, { effort: 'high' });
+  const officialHigh = requestFor({ baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' }, request, 'high', update);
+  assert.deepEqual(officialHigh.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(officialHigh.reasoning, { effort: 'high', summary: 'auto' });
+});
+
+function responsesSse(output) {
+  return subscriptionEvents([{ type: 'response.completed', response: { status: 'completed', output } }]);
+}
+
+test('replays plain reasoning for compatible DeepSeek Responses and keeps official or generic relays strict', async context => {
+  const sent = [];
+  mockUpstream(context, async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    sent.push(payload);
+    if (sent.length === 1) {
+      return responsesSse([
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: '检查文件中' }] },
+        { type: 'function_call', call_id: 'call_plain', name: 'read_file', arguments: '{"path":"a.txt"}' },
+      ]);
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+  });
+  const connection = {
+    baseUrl: 'https://opencode.ai/zen/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses', apiKey: 'fixture-key',
+  };
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const chunks = [];
+  await generateResponses({
+    connection, request: { sessionId: 's', tools, contents: [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }] },
+    reasoningEffort: 'high', onChunk: chunk => chunks.push(chunk),
+  });
+  const call = replyParts(chunks).find(part => part.functionCall);
+  assert.deepEqual(call.functionCall, { id: 'call_plain', name: 'read_file', args: { path: 'a.txt' } });
+  delete call.functionCall.id;
+  await generateResponses({
+    connection, reasoningEffort: 'high', onChunk() {},
+    request: { sessionId: 's', tools, contents: [
+      { role: 'user', parts: [{ text: 'Read a.txt.' }] },
+      { role: 'model', parts: [call] },
+      { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { output: 'ok' } } }] },
+    ] },
+  });
+  assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+  assert.deepEqual(sent[1].input.slice(1), [
+    { type: 'reasoning', content: [{ type: 'reasoning_text', text: '检查文件中' }] },
+    { type: 'function_call', call_id: 'call_plain', name: 'read_file', arguments: '{"path":"a.txt"}' },
+    { type: 'function_call_output', call_id: 'call_plain', output: '{"output":"ok"}' },
+  ]);
+
+  // Official OpenAI and ChatGPT subscription still reject plain reasoning without encrypted_content.
+  for (const strictConnection of [
+    { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol', apiKey: 'fixture-key' },
+    { model: 'gpt-6.2-sol', authType: 'siwc' },
+  ]) {
+    mockUpstream(context, () => responsesSse([
+      { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'plain should be refused' }] },
+      { type: 'function_call', call_id: 'call_plain', name: 'read_file', arguments: '{}' },
+    ]));
+    await assert.rejects(generateResponses({
+      connection: strictConnection, request: { contents: [] }, reasoningEffort: 'high', onChunk() {},
+    }), /encrypted reasoning/i);
+  }
+
+  // Generic compatible relays now preserve and replay plain reasoning across tool turns.
+  const genericSent = [];
+  mockUpstream(context, async (_url, options) => {
+    genericSent.push(JSON.parse(options.body));
+    if (genericSent.length === 1) {
+      return responsesSse([
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'preserve me' }] },
+        { type: 'function_call', call_id: 'call_generic', name: 'read_file', arguments: '{}' },
+      ]);
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] }]);
+  });
+  const genericConnection = { baseUrl: 'https://compatible.example/v1', model: 'glm-5.3', wireApi: 'responses' };
+  const genericChunks = [];
+  await generateResponses({ connection: genericConnection, request: { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }, onChunk: c => genericChunks.push(c) });
+  const genericCall = replyParts(genericChunks).find(part => part.functionCall);
+  await generateResponses({ connection: genericConnection, request: { contents: [
+    { role: 'user', parts: [{ text: 'Hi' }] },
+    { role: 'model', parts: [genericCall] },
+    { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { output: 'ok' } } }] },
+  ] }, onChunk() {} });
+  assert.deepEqual(genericSent[1].input.find(item => item.type === 'reasoning'), {
+    type: 'reasoning', content: [{ type: 'reasoning_text', text: 'preserve me' }],
+  });
+});
+
+test('subscription requests auto reasoning summaries when enabled and downgrade once for unsupported accounts', async context => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+  const high = requestFor({ model: 'gpt-6.3-astra', authType: 'siwc' }, request, 'high');
+  const none = requestFor({ model: 'gpt-6.3-astra', authType: 'siwc' }, request, 'none');
+  assert.deepEqual(high.reasoning, { effort: 'high', summary: 'auto' });
+  assert.deepEqual(none.reasoning, { effort: 'none' });
+
+  const sent = [];
+  let rejectSummary = true;
+  mockUpstream(context, async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    sent.push(payload);
+    if (rejectSummary && payload.reasoning?.summary) {
+      return Response.json({
+        error: {
+          message: 'Validation error: reasoning.summary is not supported for this account',
+          type: 'invalid_request_error',
+          param: 'reasoning.summary',
+          code: 'subscription_sharing_unsupported_capability',
+        },
+      }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }]);
+  });
+  const connection = { model: 'summary-fixture-model-a', authType: 'siwc', siwcAccountId: 'summary-account-a' };
+  const firstChunks = [];
+  await generateResponses({
+    connection, request, reasoningEffort: 'high', onChunk: chunk => firstChunks.push(chunk),
+  });
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].reasoning, { effort: 'high', summary: 'auto' });
+  assert.deepEqual(sent[1].reasoning, { effort: 'high' });
+  assert.deepEqual(replyParts(firstChunks), [{ text: 'OK' }]);
+
+  // Remembered for the same account + model without retrying again.
+  const secondChunks = [];
+  await generateResponses({
+    connection, request, reasoningEffort: 'high', onChunk: chunk => secondChunks.push(chunk),
+  });
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent[2].reasoning, { effort: 'high' });
+  assert.deepEqual(replyParts(secondChunks), [{ text: 'OK' }]);
+
+  // A different account still enables summary automatically.
+  const otherConnection = { model: 'summary-fixture-model-a', authType: 'siwc', siwcAccountId: 'summary-account-b' };
+  await generateResponses({ connection: otherConnection, request, reasoningEffort: 'high', onChunk() {} });
+  assert.deepEqual(sent[3].reasoning, { effort: 'high', summary: 'auto' });
+  assert.deepEqual(sent[4].reasoning, { effort: 'high' });
+
+  // Unrelated HTTP 400 does not disable summary fallback.
+  sent.length = 0;
+  rejectSummary = false;
+  let failOnce = true;
+  mockUpstream(context, async (_url, options) => {
+    sent.push(JSON.parse(options.body));
+    if (failOnce) {
+      failOnce = false;
+      return Response.json({ error: { message: 'invalid tool schema', type: 'invalid_request_error' } }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }]);
+  });
+  const unrelatedConn = { model: 'summary-fixture-model-b', authType: 'siwc', siwcAccountId: 'summary-account-c' };
+  await assert.rejects(generateResponses({
+    connection: unrelatedConn, request, reasoningEffort: 'high', onChunk() {},
+  }), /invalid tool schema/);
+  assert.equal(sent.length, 1);
+  await generateResponses({ connection: unrelatedConn, request, reasoningEffort: 'high', onChunk() {} });
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1].reasoning, { effort: 'high', summary: 'auto' });
+});
+
+test('downgrades unsupported include and reasoning.summary once per endpoint and remembers them', async context => {
+  const sent = [];
+  mockUpstream(context, async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    sent.push(payload);
+    if (payload.include) {
+      return Response.json({
+        error: { message: 'Invalid parameter: include is not supported for this endpoint', type: 'invalid_request_error' },
+      }, { status: 400 });
+    }
+    if (payload.reasoning?.summary) {
+      return Response.json({
+        error: { message: 'Your organization must be verified to use reasoning.summary', type: 'invalid_request_error' },
+      }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }]);
+  });
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+
+  // Compatible OpenAI-family relay rejects include first, then summary: degrades both and remembers.
+  const relayOpenAi = {
+    id: 'downgrade-relay', baseUrl: 'https://relay.example/v1', model: 'gpt-6.2-sol', wireApi: 'responses', cacheProfile: 'off',
+  };
+  const descriptors = [];
+  await generateResponses({ connection: relayOpenAi, request, reasoningEffort: 'high', cache: { key: 'fixture-key' },
+    onPost: descriptor => descriptors.push(descriptor), onChunk() {} });
+  assert.equal(sent.length, 3);
+  assert.equal(descriptors.length, 3);
+  assert.ok(sent.every(payload => !('prompt_cache_key' in payload)));
+  assert.ok(descriptors.every(row => row.configuredCacheProfile === 'off' && !row.cacheKeySent));
+  assert.equal(new Set(descriptors.map(row => row.bodyIdentityHash)).size, 3);
+  assert.deepEqual(descriptors.map(row => row.payloadBytes), sent.map(payload => Buffer.byteLength(JSON.stringify(payload))));
+  assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+  assert.deepEqual(sent[0].reasoning, { effort: 'high', summary: 'auto' });
+  assert.equal(sent[1].include, undefined);
+  assert.deepEqual(sent[1].reasoning, { effort: 'high', summary: 'auto' });
+  assert.equal(sent[2].include, undefined);
+  assert.deepEqual(sent[2].reasoning, { effort: 'high' });
+
+  // Second call remembers both downgrades without retrying.
+  sent.length = 0;
+  await generateResponses({ connection: relayOpenAi, request, reasoningEffort: 'high', onChunk() {} });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].include, undefined);
+  assert.deepEqual(sent[0].reasoning, { effort: 'high' });
+
+  // A different compatible relay still sends include and retains its non-OpenAI reasoning shape.
+  sent.length = 0;
+  const otherRelay = { id: 'other-relay', baseUrl: 'https://other.example/v1', model: 'glm-5.3', wireApi: 'responses' };
+  await generateResponses({ connection: otherRelay, request, reasoningEffort: 'high', onChunk() {} });
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+  assert.deepEqual(sent[0].reasoning, { effort: 'high' });
+  assert.equal(sent[1].include, undefined);
+  assert.deepEqual(sent[1].reasoning, { effort: 'high' });
 });
 
 test('official OpenAI retains cache routing and encrypted replay with redundant wireApi', () => {
@@ -1242,4 +1472,107 @@ test('handles whitespace-only tool arguments and retries malformed tool JSON onc
     return true;
   });
   assert.equal(afterReasoningPosts, 1);
+});
+
+test('replays reasoning and original call ID after blank tool arguments', async context => {
+  const reasoning = { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'check' }] };
+  const call = { type: 'function_call', call_id: 'original', name: 'inspect', arguments: '   ' };
+  mockUpstream(context, async () => responsesSse([reasoning, call]));
+  const connection = { baseUrl: 'https://relay.example/v1', model: 'custom', wireApi: 'responses' };
+  const chunks = [];
+  await generateResponses({ connection, request: {}, onChunk: chunk => chunks.push(chunk) });
+  const part = replyParts(chunks).find(item => item.functionCall);
+  assert.deepEqual(part.functionCall.args, {});
+  const { signatureFrom, signatureFor } = require('../lab/responses-output.cjs');
+  const options = { allowPlainReasoning: true };
+  assert.equal(signatureFrom(part.thoughtSignature, options).call.arguments, '{}');
+  delete part.functionCall.id;
+  const legacy = signatureFor(call, [reasoning], options);
+  for (const thoughtSignature of [part.thoughtSignature, legacy]) {
+    const { input } = requestFor(connection, { contents: [
+      { role: 'model', parts: [{ ...part, thoughtSignature }] },
+      { role: 'model', parts: [{ functionResponse: { name: 'inspect', response: { ok: true } } }] },
+    ] });
+    assert.deepEqual(input, [
+      reasoning, { ...call, arguments: '{}' },
+      { type: 'function_call_output', call_id: 'original', output: '{"ok":true}' },
+    ]);
+  }
+});
+
+test('does not retry unrelated Responses parameter errors or input validation errors', async context => {
+  let posts = 0;
+  let problem;
+  mockUpstream(context, async () => {
+    posts++;
+    return Response.json({ error: problem }, { status: 400 });
+  });
+  const connection = { baseUrl: 'https://unrelated.example/v1', model: 'gpt-5', wireApi: 'responses' };
+  for (problem of [
+    { code: 'unsupported_parameter', param: 'temperature', message: 'Unsupported parameter: temperature' },
+    { param: 'reasoning', message: 'Unsupported reasoning effort' },
+    { param: 'temperature', message: 'Unsupported parameter with reasoning summaries' },
+    { message: 'Unsupported parameter: temperature. Supported fields: reasoning.summary, reasoning.encrypted_content.' },
+    { message: 'Unsupported value: input[0].reasoning.encrypted_content' },
+    { message: 'Unsupported parameter: temperature', request_id: 'reasoning.summary' },
+    { message: 'Input must include a valid summary' },
+    { message: 'Unsupported tool. Please include a valid tool definition.' },
+    { param: 'input[0].encrypted_content', message: 'Invalid encrypted_content' },
+  ]) {
+    posts = 0;
+    await assert.rejects(generateResponses({ connection, request: {}, reasoningEffort: 'high', onChunk() {} }), /HTTP 400/);
+    assert.equal(posts, 1);
+  }
+});
+
+const summaryRelay = { baseUrl: 'https://summary.example/v1', wireApi: 'responses' };
+const sharingCode = 'subscription_sharing_unsupported_capability';
+for (const [name, endpoint, problem, removed] of [
+  ['error prefix', summaryRelay, { message: 'Error: Unsupported parameter: reasoning.summary' }, 'summary'],
+  ['suffix rejection', summaryRelay, { message: "The field 'include' is unsupported." }, 'include'],
+  ['argument supplied', summaryRelay, { message: 'Unrecognized request argument supplied: include' }, 'include'],
+  ['summary wording', summaryRelay, { message: 'This model does not support reasoning summaries.' }, 'summary'],
+  ['encrypted wording', summaryRelay, { message: 'This model does not support reasoning.encrypted_content.' }, 'include'],
+  ['qualified summary', summaryRelay, { param: 'body.reasoning.summary', message: 'Unsupported parameter' }, 'summary'],
+  ['qualified include', summaryRelay, { param: 'body.include', message: 'Unsupported parameter' }, 'include'],
+  ['organization verification', { baseUrl: 'https://api.openai.com/v1' },
+    { code: 'unsupported_value', param: null, message: 'Your organization must be verified to generate reasoning summaries.' }, 'summary'],
+  ['parent reasoning parameter', summaryRelay,
+    { param: 'reasoning', message: 'Unsupported parameter: reasoning.summary' }, 'summary'],
+  ['encrypted content value', summaryRelay,
+    { param: null, message: "Unsupported value: 'reasoning.encrypted_content'" }, 'include'],
+  ['subscription capability code alone', { authType: 'siwc', siwcAccountId: 'code-only' },
+    { code: sharingCode }, 'summary'],
+]) {
+  test(`retries only the rejected Responses field and remembers it for ${name}`, async context => {
+    const sent = [];
+    mockUpstream(context, async (_url, options) => {
+      sent.push(JSON.parse(options.body));
+      if (sent.length === 1) return Response.json({ error: problem }, { status: 400 });
+      return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }]);
+    });
+    const connection = { ...endpoint, id: name, model: 'gpt-5' };
+    const request = { tools: [{ functionDeclarations: [{ name: 'inspect' }] }] };
+    const send = () => generateResponses({ connection, request, reasoningEffort: 'high', onChunk() {} });
+    await send();
+    await send();
+    assert.equal(sent.length, 3);
+    assert.equal(sent[0].reasoning.summary, 'auto');
+    assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+    const expected = structuredClone(sent[0]);
+    if (removed === 'summary') delete expected.reasoning.summary;
+    else delete expected.include;
+    assert.deepEqual(sent.slice(1), [expected, expected]);
+  });
+}
+
+test('does not remove subscription summaries for a different rejected capability', async context => {
+  let posts = 0;
+  mockUpstream(context, async () => {
+    posts++;
+    return Response.json({ error: { code: sharingCode, message: 'Unsupported tool type' } }, { status: 400 });
+  });
+  const connection = { authType: 'siwc', siwcAccountId: 'unsupported-tool', model: 'gpt-5' };
+  await assert.rejects(generateResponses({ connection, request: {}, reasoningEffort: 'high', onChunk() {} }), /Unsupported tool/);
+  assert.equal(posts, 1);
 });

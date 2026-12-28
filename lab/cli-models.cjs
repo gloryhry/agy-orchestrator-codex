@@ -55,6 +55,9 @@ function applyReport(raw, reported, previous = raw, report) {
       raw.contextTokens = reported.contextTokens;
     }
   }
+  if (reported.providerOutputTokens !== undefined && raw.providerOutputTokens === previous.providerOutputTokens) {
+    raw.providerOutputTokens = reported.providerOutputTokens;
+  }
   if (raw.supportsImages === undefined && typeof reported.supportsImages === 'boolean') {
     raw.supportsImages = reported.supportsImages;
   }

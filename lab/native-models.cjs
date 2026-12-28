@@ -5,6 +5,7 @@
 // are persisted so the same selection keeps its enum across restarts.
 const { OPENAI_ICON_DETAILS, iconDetailsFor } = require('./native-model-icons.cjs');
 const { SlotTable, placeholderNumber } = require('./native-model-slots.cjs');
+const { DEFAULT_CONTEXT_TOKENS, outputTokensFor } = require('./output-tokens.cjs');
 const { effortsFor } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
 const {
@@ -41,23 +42,7 @@ const ORCHESTRATOR_EXEC_PREFIX = 'agy-ext--exec-';
 // A connection's context size is the point where the language server compacts the history.
 // The host compacts at maxTokens - max(maxOutputTokens, HOST_OUTPUT_RESERVE), so the catalogue
 // declares that much more. Platform builds lift the host's 256K cap (scripts/bundle_context.py).
-const DEFAULT_CONTEXT_TOKENS = 512000;
 const MIN_CONTEXT_TOKENS = 8000;
-const OUTPUT_TOKENS = 32768;
-// OpenAI lists 128K output for GPT-5 and later (GPT-6.2 Sol/Astra checked 2026-11-26).
-const GPT_OUTPUT_TOKENS = 128000;
-
-function outputTokensFor(connection, contextTokens) {
-  const name = String(connection.model || '').toLowerCase().split('/').pop();
-  if (connection.wireApi === 'anthropic') {
-    if (/^claude-3[-.]5(?:[-.]|$)/.test(name)) return Math.min(8192, Math.floor(contextTokens / 2));
-    if (/^claude-3(?:[-.]0)?-(?:opus|sonnet|haiku)(?:[-.]|$)/.test(name)) {
-      return Math.min(4096, Math.floor(contextTokens / 2));
-    }
-  }
-  const limit = /^gpt-([5-9]|\d{2,})/i.test(connection.model) ? GPT_OUTPUT_TOKENS : OUTPUT_TOKENS;
-  return Math.min(limit, Math.floor(contextTokens / 2));
-}
 
 function groupId(connection) {
   return MODEL_PREFIX + connection.id.replace(/-/g, '').slice(0, 12);

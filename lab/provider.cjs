@@ -206,7 +206,7 @@ async function readCompletions(response, onChunk, { onUsage, onUsageDiagnostic, 
     }
     const choice = event.choices?.find((item) => item.index === 0 || item.index == null);
     const delta = choice?.delta || {};
-    const reasoning = delta.reasoning_content ?? delta.reasoning;
+    const reasoning = delta.reasoning_content ?? delta.reasoning ?? delta.reasoning_text;
     const hasReasoning = typeof reasoning === 'string' && reasoning.length > 0;
     const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
     if (usage?.advanced || choice?.finish_reason || texts.length || hasReasoning) providerIdle.progress();

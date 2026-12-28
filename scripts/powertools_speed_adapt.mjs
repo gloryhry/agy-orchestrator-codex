@@ -204,12 +204,13 @@ function summarizeSpeedBuckets(rows = []) {
     bucket.push({ row: r, output, duration, tps, streamMs: isStream ? r.streamingMs : 0, fullDuration });
   }
   const sum = list => {
-    let output = 0, duration = 0;
+    let output = 0, duration = 0, tpsTotal = 0;
     for (const row of list) {
       output += row.output;
       duration += row.duration;
+      tpsTotal += row.tps;
     }
-    const tps = list.length ? Number(dashboardMedian(list.map(row => row.tps)).toFixed(1)) : null;
+    const tps = list.length ? Number((tpsTotal / list.length).toFixed(1)) : null;
     return { output, duration, tps, count: list.length };
   };
   const cleanStream = filterDashboardSpeedOutliers(streamRows, { checkBurst: true, recentWindow: 20 });
@@ -428,35 +429,5 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
     const css = '      .agy-stats-model-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px 3px 16px;font-variant-numeric:tabular-nums;min-width:0}\n';
     src = replaceOnce(src, css, css + SPEED_CARD_CSS, 'speed card CSS');
     return patchComposerSpeed(src, replaceOnce);
-  });
-  await patchFile(path.join(libDir, 'native-panels.js'), src => {
-    src = replaceOnce(
-      src,
-      "if(item.avgTps!=null)tipParts.push(`${t('平均速度')}: ${item.avgTps.toFixed(1)} tok/s`);",
-      "if(item.avgTps!=null)tipParts.push(`${text('中位速度','Median speed')}: ${item.avgTps.toFixed(1)} tok/s`);",
-      'native-panels.js device median speed label',
-    );
-    src = replaceOnce(
-      src,
-      "['平均速度',t('平均速度')],['峰值速度',t('峰值速度')]",
-      "['平均速度',text('中位速度','Median speed')],['峰值速度',t('峰值速度')]",
-      'native-panels.js model median speed header',
-    );
-    const variantTip = "`${text('仅端到端样本（未混入流式均速）','Whole-request samples only')}: ${v.wholeAvgTps.toFixed(1)} tok/s (${v.wholeCount})`";
-    if (src.includes("text('流式均速（已隔离短尾缓冲）','Streaming avg (excl. buffered)')")) {
-      src = replaceOnce(
-        src,
-        "text('流式均速（已隔离短尾缓冲）','Streaming avg (excl. buffered)')",
-        "text('流式速度中位（已隔离短尾缓冲）','Streaming median (excl. buffered)')",
-        'native-panels.js variant streaming median label',
-      );
-      src = replaceOnce(
-        src,
-        variantTip,
-        "`${text('仅端到端样本中位（未混入流式样本）','Whole-request median only')}: ${v.wholeAvgTps.toFixed(1)} tok/s (${v.wholeCount})`",
-        'native-panels.js variant whole median label',
-      );
-    }
-    return src;
   });
 }

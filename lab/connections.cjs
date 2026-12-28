@@ -7,7 +7,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey } = require('./provider-wire.cjs');
-const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts, providerContextTokensOf } = require('./model-discovery.cjs');
+const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts, providerContextTokensOf, providerOutputTokensOf } = require('./model-discovery.cjs');
 const { effortsFor, WIRE_APIS, wireApiChoosable, isOfficialOpenAI } = require('./reasoning.cjs');
 const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
@@ -42,11 +42,13 @@ function publicRow(row) {
     contextTokens, orchestratorContextTokens, wireApi, cacheProfile, orchestratorOnly, reviewOnly, supportsImages,
   } = row;
   const providerContextTokens = providerContextTokensOf(row.providerContextTokens);
+  const providerOutputTokens = providerOutputTokensOf(row.providerOutputTokens);
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(orchestratorContextTokens != null && { orchestratorContextTokens }),
     ...(providerContextTokens !== undefined && { providerContextTokens }),
+    ...(providerOutputTokens !== undefined && { providerOutputTokens }),
     ...(wireApi ? { wireApi } : {}),
     ...(cacheProfile && cacheProfile !== 'auto' && CACHE_PROFILES.includes(cacheProfile) ? { cacheProfile } : {}),
     ...(reviewOnly ? { reviewOnly: true } : orchestratorOnly ? { orchestratorOnly } : {}),
@@ -380,6 +382,8 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
     if (reported && !row.contextTokens) row.contextTokens = reported;
     const providerContextTokens = providerContextTokensOf(details.providerContextTokens);
     if (providerContextTokens !== undefined) row.providerContextTokens = providerContextTokens;
+    const providerOutputTokens = providerOutputTokensOf(details.providerOutputTokens);
+    if (providerOutputTokens !== undefined) row.providerOutputTokens = providerOutputTokens;
     if (row.supportsImages === undefined && typeof details.supportsImages === 'boolean') row.supportsImages = details.supportsImages;
     if (isSiwc) row.authType = 'siwc';
     const reasoningEfforts = normalizeReasoningEfforts(details.reasoningEfforts);

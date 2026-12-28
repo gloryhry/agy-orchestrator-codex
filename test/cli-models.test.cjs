@@ -257,7 +257,7 @@ test('a pending refresh preserves concurrent adds, edits, deletions and source c
   const respond = index => {
     replies[index].writeHead(200, { 'content-type': 'application/json' });
     replies[index].end(JSON.stringify({ data: [
-      { id: 'base-model', supported_reasoning_efforts: ['high'], context_length: 64000, input_modalities: ['text', 'image'] },
+      { id: 'base-model', supported_reasoning_efforts: ['high'], context_length: 64000, max_output_tokens: 8192, input_modalities: ['text', 'image'] },
       { id: 'changed-model', supported_reasoning_efforts: ['high'] },
       { id: 'new-model', supported_reasoning_efforts: ['low'], context_length: 32000, input_modalities: ['text', 'image'] },
     ] }));
@@ -281,6 +281,7 @@ test('a pending refresh preserves concurrent adds, edits, deletions and source c
   changed[0].reasoningEfforts = ['medium'];
   changed[0].effortOverride = ['low'];
   changed[0].contextTokens = 24000;
+  changed[0].providerOutputTokens = 4096;
   changed[0].supportsImages = false;
   changed[1].model = 'replaced-model';
   fs.writeFileSync(file, JSON.stringify(changed));
@@ -291,6 +292,7 @@ test('a pending refresh preserves concurrent adds, edits, deletions and source c
   assert.deepEqual(after[0].reasoningEfforts, ['medium']);
   assert.deepEqual(after[0].effortOverride, ['low']);
   assert.equal(after[0].contextTokens, 24000);
+  assert.equal(after[0].providerOutputTokens, 4096);
   assert.equal(after[0].supportsImages, false);
   assert.equal(after[1].model, 'replaced-model');
   assert.equal(after[1].reasoningEfforts, undefined);
@@ -505,4 +507,31 @@ test('discover refuses additions when the source cache profile changes during th
   reply.resolve(Response.json({ data: [{ id: 'anthropic/claude-new' }] }));
   await assert.rejects(addition, /模型连接已更改/);
   assert.equal(fs.readFileSync(file, 'utf8'), edited);
+});
+
+test('CLI preserves discovered output limits across add, refresh and reload', async t => {
+  const dir = directory(t);
+  const file = path.join(dir, 'connections.json');
+  const base = { id: 'source', model: 'source', baseUrl: 'https://relay.example/v1', apiKeyEnv: 'KEY', wireApi: 'anthropic' };
+  fs.writeFileSync(file, JSON.stringify([base]));
+  let limit = 8192;
+  const model = 'claude-sonnet-4-5';
+  mockUpstream(t, async () => Response.json({ data: [{ id: base.model }, { id: model, max_tokens: limit }] }));
+  const open = () => openCliConnections(dir, { KEY: 'test' });
+  const [id] = await createModelCatalog(dir, open()).add('source', [model]);
+  const { requestFor } = require('../lab/anthropic.cjs');
+  async function check(expected) {
+    const connection = await open().getConnection(id);
+    assert.equal(connection.providerOutputTokens, expected);
+    assert.equal(requestFor(connection, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'high').max_tokens, expected);
+  }
+  await check(8192);
+  limit = 4096;
+  assert.deepEqual(await createModelCatalog(dir, open()).refresh(), []);
+  await check(4096);
+  limit = undefined;
+  await createModelCatalog(dir, open()).refresh();
+  await check(4096);
+  fs.writeFileSync(file, JSON.stringify([{ ...base, providerOutputTokens: 10 }]));
+  assert.throws(open, /providerOutputTokens/);
 });

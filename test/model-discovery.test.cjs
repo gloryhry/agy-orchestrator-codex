@@ -167,3 +167,51 @@ test('discovers Anthropic and Gemini models with protocol headers, pagination, a
     { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', contextTokens: 1048576, providerContextTokens: 1048576 },
   ]);
 });
+
+test('discovers provider-reported output token limits across OpenAI, Anthropic, and Gemini', async context => {
+  const openAiUrl = await serverFor((_request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ data: [
+      { id: 'direct', max_output_tokens: 65536 },
+      { id: 'completion', max_completion_tokens: 128000 },
+      { id: 'openrouter', top_provider: { max_completion_tokens: 64000 } },
+      { id: 'invalid-low', max_output_tokens: 256 },
+      { id: 'invalid-high', max_output_tokens: 5000000 },
+      { id: 'invalid-type', max_output_tokens: '65536' },
+    ] }));
+  }, context);
+  assert.deepEqual(await discoverModels({ baseUrl: openAiUrl }), [
+    { id: 'completion', providerOutputTokens: 128000 },
+    { id: 'direct', providerOutputTokens: 65536 },
+    { id: 'invalid-high' },
+    { id: 'invalid-low' },
+    { id: 'invalid-type' },
+    { id: 'openrouter', providerOutputTokens: 64000 },
+  ]);
+
+  const anthropicUrl = await serverFor((_request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ data: [
+      { id: 'claude-opus-4-6', max_tokens: 128000, max_input_tokens: 1000000 },
+      { id: 'claude-3-5-sonnet', max_output_tokens: 8192 },
+    ], has_more: false }));
+  }, context);
+  assert.deepEqual(await discoverModels({ baseUrl: anthropicUrl, wireApi: 'anthropic' }), [
+    { id: 'claude-3-5-sonnet', providerOutputTokens: 8192 },
+    { id: 'claude-opus-4-6', contextTokens: 1000000, providerContextTokens: 1000000, providerOutputTokens: 128000 },
+  ]);
+
+  const geminiUrl = await serverFor((_request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ models: [
+      { name: 'models/gemini-3-flash', inputTokenLimit: 1048576, outputTokenLimit: 65536, supportedGenerationMethods: ['streamGenerateContent'] },
+      { name: 'models/gemini-old', inputTokenLimit: 128000, outputTokenLimit: 100, supportedGenerationMethods: ['generateContent'] },
+    ] }));
+  }, context);
+  assert.deepEqual(await discoverModels({
+    baseUrl: geminiUrl.replace(/\/v1$/, ''), wireApi: 'gemini',
+  }), [
+    { id: 'gemini-3-flash', contextTokens: 1048576, providerContextTokens: 1048576, providerOutputTokens: 65536 },
+    { id: 'gemini-old', contextTokens: 128000, providerContextTokens: 128000 },
+  ]);
+});

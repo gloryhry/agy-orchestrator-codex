@@ -92,6 +92,7 @@ test('maps thinking effort for adaptive Claude and legacy budget Claude, and enf
   const base = { baseUrl: 'https://api.anthropic.com', wireApi: 'anthropic' };
   const adaptive = requestFor({ ...base, model: 'claude-sonnet-4-5' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'high');
   assert.deepEqual(adaptive.thinking, { type: 'enabled', budget_tokens: 24576 });
+  assert.equal(adaptive.max_tokens, 64000);
 
   const claude47 = requestFor({ ...base, model: 'claude-sonnet-4-7' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'xhigh');
   assert.deepEqual(claude47.thinking, { type: 'adaptive', display: 'summarized' });
@@ -99,6 +100,20 @@ test('maps thinking effort for adaptive Claude and legacy budget Claude, and enf
 
   const claude46 = requestFor({ ...base, model: 'claude-opus-4-6' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'xhigh');
   assert.deepEqual(claude46.output_config, { effort: 'high' });
+  assert.equal(claude46.max_tokens, 128000);
+
+  const claude45Max = requestFor({ ...base, model: 'claude-sonnet-4-5' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'max');
+  assert.equal(claude45Max.max_tokens, 64000);
+  assert.deepEqual(claude45Max.thinking, { type: 'enabled', budget_tokens: 49152 });
+
+  const claude41 = requestFor({ ...base, model: 'claude-opus-4-1' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'high');
+  assert.equal(claude41.max_tokens, 32000);
+
+  const claude35 = requestFor({ ...base, model: 'claude-3-5-sonnet-20241022' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] });
+  assert.equal(claude35.max_tokens, 8192);
+
+  const claude3 = requestFor({ ...base, model: 'claude-3-opus' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] });
+  assert.equal(claude3.max_tokens, 4096);
 
   const request = {
     contents: [{ role: 'user', parts: [{ text: 'call tool' }] }],
@@ -468,4 +483,36 @@ test('Anthropic native requests honor an explicit cache-off profile', () => {
     contents: [{ role: 'user', parts: [{ text: 'Fixture user text' }] }],
   });
   assert.doesNotMatch(JSON.stringify(payload), /cache_control/);
+});
+
+test('caps Anthropic output and thinking at the discovered limit even with explicit generation settings', () => {
+  const contents = [{ role: 'user', parts: [{ text: 'Hi' }] }];
+  for (const model of ['claude-sonnet-4-6', 'custom']) {
+    const connection = { model, providerOutputTokens: 8192 };
+    for (const maxOutputTokens of [undefined, 4096, 32768]) {
+      const payload = requestFor(connection, { contents, generationConfig: { maxOutputTokens } }, 'max');
+      assert.equal(payload.max_tokens, maxOutputTokens === 4096 ? 4096 : 8192);
+      if (model === 'custom') assert.equal(payload.thinking.budget_tokens, payload.max_tokens - 1024);
+    }
+  }
+  const small = requestFor({ model: 'custom', providerOutputTokens: 1024 }, { contents }, 'high');
+  assert.equal(small.max_tokens, 1024);
+  assert.equal(small.thinking, undefined);
+});
+
+test('Anthropic shares the catalogue output budget even when the host omits maxOutputTokens', () => {
+  const { variantsFor } = require('../lab/native-models.cjs');
+  for (const providerOutputTokens of [undefined, 128000, 8192]) {
+    const connection = { id: 'test', model: 'claude-sonnet-4-5', baseUrl: 'https://relay.example/v1',
+      wireApi: 'anthropic', contextTokens: 64000, providerOutputTokens };
+    const [variant] = variantsFor(connection);
+    assert.equal(variant.outputTokens, providerOutputTokens === 8192 ? 8192 : 32000);
+    for (const maxOutputTokens of [undefined, 96000, 4096]) {
+      const payload = requestFor(connection, {
+        contents: [{ role: 'user', parts: [{ text: 'hi' }] }], generationConfig: { maxOutputTokens },
+      }, 'max');
+      assert.equal(payload.max_tokens, Math.min(variant.outputTokens, maxOutputTokens ?? Infinity));
+      assert.ok(payload.thinking.budget_tokens < payload.max_tokens);
+    }
+  }
 });

@@ -29,34 +29,57 @@ const REPORTABLE_EVENTS = new Set([
   'response.function_call_arguments.delta', 'response.function_call_arguments.done',
 ]);
 
-function signatureFor(call, prefix) {
-  if (prefix.some(item => item.type === 'reasoning' && !item.encrypted_content)) {
+function hasReasoningText(parts) {
+  return Array.isArray(parts) && parts.some(part => typeof part?.text === 'string' && part.text.length > 0);
+}
+
+function hasPlainReasoning(item) {
+  if (item?.type !== 'reasoning') return false;
+  return hasReasoningText(item.content) || hasReasoningText(item.summary) ||
+    (typeof item.reasoning_text === 'string' && item.reasoning_text.length > 0) ||
+    hasReasoningText(item.reasoning_text);
+}
+
+function isReplayableReasoning(item, allowPlainReasoning = false) {
+  return item?.type === 'reasoning' && (Boolean(item.encrypted_content) || (allowPlainReasoning && hasPlainReasoning(item)));
+}
+
+function normalizeCallArguments(call) {
+  if (call.arguments != null && typeof call.arguments !== 'string') return call;
+  const normalized = call.arguments?.trim() || '{}';
+  return normalized === call.arguments ? call : { ...call, arguments: normalized };
+}
+
+function signatureFor(call, prefix, { allowPlainReasoning = false } = {}) {
+  if (prefix.some(item => item.type === 'reasoning' && !isReplayableReasoning(item, allowPlainReasoning))) {
     throw new Error('The model provider did not return encrypted reasoning for the tool call');
   }
   return Buffer.from(SIGNATURE_PREFIX + JSON.stringify({ call, prefix })).toString('base64');
 }
 
-function signatureFrom(signature) {
+function signatureFrom(signature, { allowPlainReasoning = false } = {}) {
   if (!signature) return undefined;
   const decoded = Buffer.from(signature, 'base64').toString();
   if (!decoded.startsWith(SIGNATURE_PREFIX)) return undefined;
   const metadata = JSON.parse(decoded.slice(SIGNATURE_PREFIX.length));
   if (metadata.call?.type !== 'function_call' || !metadata.call.call_id ||
       !Array.isArray(metadata.prefix) || metadata.prefix.some(item =>
-        item.type !== 'message' && (item.type !== 'reasoning' || !item.encrypted_content))) {
+        item.type !== 'message' && !isReplayableReasoning(item, allowPlainReasoning))) {
     throw new Error('The conversation contains invalid encrypted reasoning');
   }
+  // Older sessions can contain whitespace even though the host executed an empty object.
+  metadata.call = normalizeCallArguments(metadata.call);
   return metadata;
 }
 
 // OpenAI's own endpoints return only these item types and always encrypt reasoning. Other
-// providers may add item types of their own and send plain reasoning, which cannot be
-// replayed, so those items are left out of the history.
-function toolParts(output, openai) {
+// providers may add item types of their own; compatible Responses endpoints may send plain
+// reasoning that can be preserved and replayed.
+function toolParts(output, openai, { allowPlainReasoning = false } = {}) {
   const parts = [];
   let prefix = [];
   for (const item of output) {
-    if (item.type === 'reasoning' && !openai && !item.encrypted_content) continue;
+    if (item.type === 'reasoning' && !openai && !isReplayableReasoning(item, allowPlainReasoning)) continue;
     if (item.type === 'reasoning' || item.type === 'message') {
       prefix.push(item);
       continue;
@@ -66,12 +89,11 @@ function toolParts(output, openai) {
       throw new Error('The model returned an unsupported output item');
     }
     if (!item.call_id || !item.name) throw new Error('The model returned an incomplete function call');
-    const rawArgs = item.arguments == null ? '{}'
-      : (typeof item.arguments === 'string' ? (item.arguments.trim() || '{}') : null);
+    const call = normalizeCallArguments(item);
     let args;
     try {
-      if (rawArgs === null) throw new Error();
-      args = JSON.parse(rawArgs);
+      if (typeof call.arguments !== 'string') throw new Error();
+      args = JSON.parse(call.arguments);
     } catch {
       throw invalidToolArgumentsError('The model returned invalid JSON arguments for a tool call');
     }
@@ -79,7 +101,7 @@ function toolParts(output, openai) {
       throw new Error('The model returned non-object arguments for a tool call');
     }
     const part = { functionCall: { id: item.call_id, name: item.name, args } };
-    part.thoughtSignature = signatureFor(item, prefix);
+    part.thoughtSignature = signatureFor(call, prefix, { allowPlainReasoning: !openai && allowPlainReasoning });
     prefix = [];
     parts.push(part);
   }
@@ -190,11 +212,11 @@ function recoverDoneText(done, streamedBlank) {
   }));
 }
 
-async function emitCompleted(response, onChunk, { openai }, { streamed, streamedBlank, done, hasText, usage }) {
+async function emitCompleted(response, onChunk, { openai, allowPlainReasoning = false }, { streamed, streamedBlank, done, hasText, usage }) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
-    parts = toolParts(response.output || [], openai);
+    parts = toolParts(response.output || [], openai, { allowPlainReasoning });
     reason = 'STOP';
   } else if (response.status === 'incomplete' && response.incomplete_details?.reason === 'max_output_tokens') {
     reason = 'MAX_TOKENS';
@@ -407,4 +429,4 @@ async function readResponses(response, onChunk, options) {
   }
 }
 
-module.exports = { readResponses, signatureFor, signatureFrom };
+module.exports = { readResponses, signatureFor, signatureFrom, hasPlainReasoning };
