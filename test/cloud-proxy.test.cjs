@@ -1124,6 +1124,66 @@ test('resetIdleSockets destroys idle upstream keep-alive sockets while keeping i
   assert.equal(await slowRequest, 'slow-ok');
 });
 
+for (const trigger of ['client-abort', 'upstream-error']) {
+  test(`an interrupted generation clears idle upstream sockets (${trigger})`, { timeout: 3000 }, async context => {
+    const generationArrived = Promise.withResolvers();
+    const generationClosed = Promise.withResolvers();
+    const upstreamSockets = [];
+    let connections = 0;
+    let generationResponse;
+    const upstream = http.createServer(async (request, response) => {
+      request.resume();
+      if (request.url.startsWith('/v1internal:streamGenerateContent')) {
+        request.once('end', () => {
+          response.writeHead(200, { 'content-type': 'text/event-stream' });
+          response.write('data: ping\n\n');
+          generationResponse = response;
+          response.once('close', generationClosed.resolve);
+          generationArrived.resolve();
+        });
+        return;
+      }
+      response.end(`ok:${request.url}`);
+    });
+    upstream.on('connection', socket => { connections++; upstreamSockets.push(socket); });
+    const origin = await listen(upstream);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-proxy-test-'));
+    const proxy = await startCloudProxy({ upstream: origin, inventoryFile: path.join(directory, 'inventory.json') });
+    context.after(async () => {
+      generationResponse?.destroy();
+      await proxy.close();
+      upstream.closeAllConnections();
+      await new Promise(resolve => upstream.close(resolve));
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
+
+    const generationController = new AbortController();
+    const generation = await fetch(proxy.url + '/v1internal:streamGenerateContent?alt=sse', {
+      method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: '{"model":"gemini-test","request":{}}', signal: generationController.signal,
+    });
+    await generationArrived.promise;
+    assert.equal(await (await fetch(proxy.url + '/idle')).text(), 'ok:/idle');
+    assert.equal(connections, 2, 'the completed request leaves one idle socket alongside the active generation');
+    const idleSocket = upstreamSockets[1];
+    assert.equal(upstreamSockets.length, 2);
+
+    if (trigger === 'client-abort') {
+      generationController.abort();
+      await assert.rejects(generation.text());
+    } else {
+      generationResponse.socket.destroy();
+      await assert.rejects(generation.text());
+    }
+    await generationClosed.promise;
+    await nextTurn();
+    assert.equal(idleSocket.destroyed, true, 'interrupting a generation drops the idle pooled socket');
+    assert.equal(await (await fetch(proxy.url + '/fresh')).text(), 'ok:/fresh');
+    assert.equal(connections, 3, 'the next request opens a fresh connection');
+    assert.notEqual(upstreamSockets.at(-1), idleSocket);
+  });
+}
+
 test('reports a rejected external generation and keeps serving requests', { timeout: 2000 }, async context => {
   const external = {
     matches: model => model === 'fixture',

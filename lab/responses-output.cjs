@@ -253,25 +253,43 @@ function parseFrame({ data, format }) {
   throw new Error(format === 'JSON' ? 'The model provider returned invalid JSON' : 'The model provider returned invalid stream data');
 }
 
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function hasMessagePart(part) {
+  const field = MESSAGE_TEXT_FIELDS.get(part?.type);
+  return Boolean(field) && nonEmptyString(part?.[field]);
+}
+
+function hasMessageContent(item) {
+  return item?.type === 'message' && Array.isArray(item.content) && item.content.some(hasMessagePart);
+}
+
 function isOutputMilestone(type, event) {
   switch (type) {
     case 'response.output_item.added':
-    case 'response.output_item.done':
-      return ['reasoning', 'message', 'function_call'].includes(event.item?.type);
+    case 'response.output_item.done': {
+      const item = event.item;
+      if (item?.type === 'message') return hasMessageContent(item);
+      if (item?.type === 'reasoning') return isReplayableReasoning(item, true);
+      if (item?.type === 'function_call') return nonEmptyString(item.arguments);
+      return false;
+    }
     case 'response.content_part.added':
     case 'response.content_part.done':
-      return MESSAGE_TEXT_FIELDS.has(event.part?.type);
+      return hasMessagePart(event.part);
     case 'response.reasoning_summary_part.added':
     case 'response.reasoning_summary_part.done':
-      return event.part?.type === 'summary_text';
+      return event.part?.type === 'summary_text' && nonEmptyString(event.part.text);
     case 'response.output_text.done':
     case 'response.reasoning_summary_text.done':
     case 'response.reasoning_text.done':
-      return typeof event.text === 'string' && event.text.length > 0;
+      return nonEmptyString(event.text);
     case 'response.refusal.done':
-      return typeof event.refusal === 'string' && event.refusal.length > 0;
+      return nonEmptyString(event.refusal);
     case 'response.function_call_arguments.done':
-      return typeof event.arguments === 'string' && event.arguments.length > 0;
+      return nonEmptyString(event.arguments);
     default:
       return false;
   }
@@ -377,7 +395,7 @@ async function readResponses(response, onChunk, options) {
         format === 'JSON' || type === 'response.completed' || type === 'response.incomplete');
       const report = observeUsage(snapshot.usage);
       usage = report ?? usage;
-      if (hasResponseProgress(type, event) || report?.advanced) options.providerIdle?.progress();
+      if (hasResponseProgress(type, event) || report?.outputAdvanced) options.providerIdle?.progress();
       if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
           (format === 'JSON' && snapshot.status === 'failed')) {

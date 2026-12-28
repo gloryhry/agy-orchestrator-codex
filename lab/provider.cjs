@@ -209,7 +209,7 @@ async function readCompletions(response, onChunk, { onUsage, onUsageDiagnostic, 
     const reasoning = delta.reasoning_content ?? delta.reasoning ?? delta.reasoning_text;
     const hasReasoning = typeof reasoning === 'string' && reasoning.length > 0;
     const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
-    if (usage?.advanced || choice?.finish_reason || texts.length || hasReasoning) providerIdle.progress();
+    if (usage?.outputAdvanced || choice?.finish_reason || texts.length || hasReasoning) providerIdle.progress();
     if (choice) {
       if (hasReasoning) {
         reasoningText += reasoning;

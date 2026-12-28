@@ -7,6 +7,7 @@ const tls = require('node:tls');
 const { domainToASCII } = require('node:url');
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const IDLE_SOCKET_TIMEOUT_MS = 30_000;
 const MAX_CONNECT_HEAD = 16 * 1024;
 const proxyConnectFailures = new WeakSet();
 const tunnelSetupFailures = new WeakSet();
@@ -283,6 +284,37 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
 
   class TunnelAgent extends BaseAgent {
     #pending = new AbortController();
+    #idleSockets = new Map();
+
+    #clearIdleSocket(socket) {
+      const clear = this.#idleSockets.get(socket);
+      if (!clear) return;
+      this.#idleSockets.delete(socket);
+      clear();
+    }
+
+    keepSocketAlive(socket) {
+      if (!super.keepSocketAlive(socket)) return false;
+      this.#clearIdleSocket(socket);
+      const expire = () => {
+        this.#clearIdleSocket(socket);
+        socket.destroy();
+      };
+      const timer = setTimeout(expire, IDLE_SOCKET_TIMEOUT_MS);
+      timer.unref();
+      const onClose = () => this.#clearIdleSocket(socket);
+      this.#idleSockets.set(socket, () => {
+        clearTimeout(timer);
+        socket.off('close', onClose);
+      });
+      socket.once('close', onClose);
+      return true;
+    }
+
+    reuseSocket(socket, request) {
+      this.#clearIdleSocket(socket);
+      super.reuseSocket(socket, request);
+    }
 
     createConnection(options, callback) {
       let signal;
@@ -324,6 +356,8 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
     }
 
     destroy() {
+      for (const clear of this.#idleSockets.values()) clear();
+      this.#idleSockets.clear();
       this.#pending.abort(connectionError('Proxy tunnel agent destroyed', 'ECONNABORTED'));
       this.#pending = new AbortController();
       return super.destroy();

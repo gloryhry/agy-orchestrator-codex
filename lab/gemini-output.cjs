@@ -152,7 +152,7 @@ async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbac
       const report = observeUsage(normalizeGeminiUsage(rawUsage, outputCounts));
       if (report) {
         usage = report;
-        if (report.advanced) providerIdle?.progress();
+        if (report.outputAdvanced) providerIdle?.progress();
       }
     }
     const blockReason = target.promptFeedback?.blockReason ?? event.promptFeedback?.blockReason;

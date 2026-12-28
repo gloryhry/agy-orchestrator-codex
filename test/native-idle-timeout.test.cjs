@@ -158,6 +158,49 @@ test('provider activity lets a single generation exceed fifteen minutes', async 
   assert.match(blocks.join(''), /first.*second.*STOP/s);
 });
 
+test('Responses empty milestones and input-only usage cannot extend the fifteen-minute wait', async t => {
+  const responses = { ...chat, wireApi: 'responses' };
+  const run = await start(t, responses);
+  const emptyEvents = [
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'empty-rs', summary: [], content: [] } },
+    { type: 'response.output_item.added', output_index: 1, item: { type: 'message', id: 'empty-msg', content: [] } },
+    { type: 'response.output_item.added', output_index: 2, item: { type: 'function_call', id: 'empty-call', name: 'fixture', arguments: '' } },
+    { type: 'response.content_part.added', output_index: 1, content_index: 0, part: { type: 'output_text', text: '' } },
+    { type: 'response.reasoning_summary_part.added', output_index: 0, summary_index: 0, part: { type: 'summary_text', text: '' } },
+    { type: 'response.reasoning_summary_part.done', output_index: 0, summary_index: 1, part: { type: 'summary_text', text: '' } },
+    { type: 'response.output_text.done', item_id: 'empty-msg', content_index: 0, text: '' },
+    { type: 'response.reasoning_text.done', item_id: 'empty-rs', content_index: 0, text: '' },
+    { type: 'response.refusal.done', item_id: 'empty-msg', content_index: 1, refusal: '' },
+    { type: 'response.function_call_arguments.done', item_id: 'empty-call', arguments: '' },
+    { type: 'ping', delta: '', part: {}, item: {} },
+  ];
+  for (const event of emptyEvents) {
+    t.mock.timers.tick(MINUTE);
+    await run.send(event);
+  }
+  t.mock.timers.tick(MINUTE);
+  await run.send({ type: 'response.in_progress', response: { status: 'in_progress',
+    usage: { input_tokens: 1500, cache_read_input_tokens: 1200, total_tokens: 1500, output_tokens: 0 } } });
+  t.mock.timers.tick(2 * MINUTE);
+  await nextTurn();
+  assert.equal(run.response.writableEnded, false);
+  t.mock.timers.tick(MINUTE - 1);
+  await nextTurn();
+  assert.equal(run.response.writableEnded, false);
+  t.mock.timers.tick(1);
+  await nextTurn();
+  assert.equal(run.response.writableEnded, true);
+  const call = await run.result;
+  assert.equal(run.cancelled, true);
+  assert.equal(run.post.mock.callCount(), 1);
+  assert.equal(call.failed, true);
+  assert.equal(call.cancelled, undefined);
+  assert.equal(call.hostRetryHint, undefined);
+  assert.equal(call.durationMs, 15 * MINUTE);
+  assert.deepEqual(call.transportFailures.map(f => [f.stage, f.code, f.retry]),
+    [['response_stream', 'MODEL_STREAM_IDLE_TIMEOUT', undefined]]);
+});
+
 for (const [label, settings, snapshot, empty] of [
   ['Chat', chat, usage => ({ choices: [], usage }),
     { choices: [{ delta: { tool_calls: [{ index: 0, function: {} }] } }] }],
@@ -189,5 +232,44 @@ for (const [label, settings, snapshot, empty] of [
     assert.equal(call.usageReports, 1);
     assert.equal(post.mock.callCount(), 1);
     assert.equal(call.hostRetryHint, undefined);
+  });
+}
+
+for (const [label, settings, updates] of [
+  ['Chat', { ...chat, wireApi: 'chat' }, [
+    { choices: [], usage: { prompt_tokens: 1500, total_tokens: 1500 } },
+    { choices: [], usage: { prompt_tokens: 1500, prompt_tokens_details: { cached_tokens: 1200 }, total_tokens: 2700 } },
+  ]],
+  ['Anthropic', { ...chat, wireApi: 'anthropic' }, [
+    { type: 'message_start', message: { id: 'm1', usage: { input_tokens: 1500, output_tokens: 0, total_tokens: 1500 } } },
+    { type: 'message_delta', delta: {}, usage: { cache_read_input_tokens: 1200 } },
+  ]],
+  ['Gemini', { ...chat, wireApi: 'gemini' }, [
+    { usageMetadata: { promptTokenCount: 1500, totalTokenCount: 1500 } },
+    { usageMetadata: { promptTokenCount: 1500, cachedContentTokenCount: 1200, totalTokenCount: 2700 } },
+  ]],
+]) {
+  test(`${label} input-only, cache, and total usage updates do not extend the fifteen-minute wait`, async t => {
+    const run = await start(t, settings);
+    t.mock.timers.tick(5 * MINUTE);
+    await run.send(updates[0]);
+    t.mock.timers.tick(5 * MINUTE);
+    await run.send(updates[1]);
+    t.mock.timers.tick(5 * MINUTE - 1);
+    await nextTurn();
+    assert.equal(run.response.writableEnded, false);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(run.response.writableEnded, true);
+    const call = await run.result;
+    assert.equal(run.cancelled, true);
+    assert.equal(run.post.mock.callCount(), 1);
+    assert.equal(call.failed, true);
+    assert.equal(call.cancelled, undefined);
+    assert.equal(call.hostRetryHint, undefined);
+    assert.equal(call.durationMs, 15 * MINUTE);
+    assert.deepEqual(call.transportFailures.map(f => [f.stage, f.code, f.retry]),
+      [['response_stream', 'MODEL_STREAM_IDLE_TIMEOUT', undefined]]);
+    assert.equal(call.usage.cachedContentTokenCount, 1200, 'usage accounting still records the cache update');
   });
 }

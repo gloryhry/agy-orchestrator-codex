@@ -133,6 +133,13 @@ async function readAnthropic(response, onChunk, { onUsage, apiKey, onPhase, fall
     }
   }
 
+  function trackUsage(rawUsage) {
+    const report = observeUsage(rawUsage);
+    if (!report) return;
+    usage = report;
+    if (report.outputAdvanced) providerIdle?.progress();
+  }
+
   async function finishStream() {
     if (finished) return;
     if (hasFinish) throw new Error('The model returned multiple finish events');
@@ -216,8 +223,7 @@ async function readAnthropic(response, onChunk, { onUsage, apiKey, onPhase, fall
       if (type === 'message_start') {
         const message = event.message;
         meta.observe(message);
-        usage = observeUsage(message?.usage) ?? usage;
-        providerIdle?.progress();
+        trackUsage(message?.usage);
         continue;
       }
       if (type === 'content_block_start') {
@@ -292,11 +298,7 @@ async function readAnthropic(response, onChunk, { onUsage, apiKey, onPhase, fall
           stopReason = event.delta.stop_reason;
           providerIdle?.progress();
         }
-        const report = observeUsage(event.usage);
-        if (report) {
-          usage = report;
-          if (report.advanced) providerIdle?.progress();
-        }
+        trackUsage(event.usage);
         continue;
       }
       if (type === 'message_stop') {

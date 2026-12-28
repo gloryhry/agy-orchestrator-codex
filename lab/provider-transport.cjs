@@ -9,7 +9,17 @@ const CONNECT_RETRIES = 5;
 const STREAM_RETRIES = 2;
 const EMPTY_OUTPUT_RETRIES = 1;
 const RETRY_DELAY_MS = 1000;
-const MODEL_IDLE_MINUTES = 15;
+const DEFAULT_MODEL_IDLE_MINUTES = 15;
+function resolveModelIdleMinutes(raw) {
+  if (raw === undefined) return DEFAULT_MODEL_IDLE_MINUTES;
+  if (raw.length > 0 && !/[^0-9]/.test(raw)) {
+    const minutes = Number(raw);
+    if (Number.isSafeInteger(minutes) && minutes >= 3 && minutes <= 15) return minutes;
+  }
+  console.warn(`[agy-lab] Ignoring invalid AGY_LAB_MODEL_IDLE_MINUTES; expected an integer from 3 to 15. Using ${DEFAULT_MODEL_IDLE_MINUTES} minutes.`);
+  return DEFAULT_MODEL_IDLE_MINUTES;
+}
+const MODEL_IDLE_MINUTES = resolveModelIdleMinutes(process.env.AGY_LAB_MODEL_IDLE_MINUTES);
 const MODEL_IDLE_MS = MODEL_IDLE_MINUTES * 60_000;
 const TRANSIENT_STREAM_CODES = new Set([
   'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE',
