@@ -577,6 +577,8 @@ def patch_linux_server(binary_path, version, arch=None):
             image = ElfArm64Image(stream)
             patch_arm64_layout(image, layouts[version])
             patch_arm64_cap(image, LINUX_ARM64_CAP_RVAS[version])
+    from bundle_review_cadence import patch_review_cadence
+    patch_review_cadence(binary, "linux", arch, version)
 
 
 def write_linux_server_metadata(servers, app_root, arch=None):

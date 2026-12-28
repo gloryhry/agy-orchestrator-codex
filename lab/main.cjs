@@ -54,6 +54,8 @@ const { defaultCompactConfig } = require('./compact-config.cjs');
 const { probeCompactModel } = require('./compact-probe.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { readSubagentPolicy, writeSubagentPolicy } = require('./subagent-models.cjs');
+const orchestratorReview = require('./orchestrator-review.cjs');
+const restarter = require('./ls-restart.cjs');
 const { resetIdleProxySockets } = require('./proxy-transport.cjs');
 closeProxyOnQuit(app);
 const showErrorExport = require('./error-export.cjs').installErrorExport();
@@ -328,6 +330,19 @@ register('set-subagent-models', input => {
   const policy = writeSubagentPolicy(userData, input);
   broadcastUiEvent('agy-lab:subagent-models-changed', policy);
   return { policy, availableModels: require('./cloud-desktop.cjs').availableSubagentModels() };
+});
+register('orchestrator-review', () => orchestratorReview.reviewState(app.getPath('userData')));
+register('set-orchestrator-review', async value => {
+  const result = await orchestratorReview.saveReviewInterval(value, {
+    userDataDir: app.getPath('userData'),
+    proxyRecovery,
+    restartWith: proxyRecovery ? undefined : restarter.restartWith,
+  });
+  if (result.changed) {
+    const { changed, restarted, ...state } = result;
+    broadcastUiEvent('agy-lab:orchestrator-review-changed', state);
+  }
+  return result;
 });
 async function saveProxy(input, { onlyRestartIfChanged = false } = {}) {
   const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery, onlyRestartIfChanged });

@@ -10,6 +10,7 @@ const { effortsFor } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
 const {
   HOST_OUTPUT_RESERVE, MAX_CONTEXT_TOKENS, executionLimit, executionWindows, plannerLimits,
+  reconcileExecutionWindows,
 } = require('./execution-context.cjs');
 
 // Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
@@ -103,26 +104,43 @@ function executorVariant(connection, variant, contextTokens, alternate = false) 
   };
 }
 
-function executorVariants(catalogue, connections, variants) {
+function executorVariants(catalogue, connections, variants, sessionWindows) {
   const planners = plannerLimits(catalogue, variants);
   const byConnection = new Map(connections.map(row => [row.id, row]));
   const windows = new Map();
-  const base = [], extra = [];
+  const reconciled = new Map();
+  const base = [], extra = [], retained = [];
   for (const variant of variants) {
     const row = byConnection.get(variant.connectionId);
-    if (!windows.has(row.id)) windows.set(row.id, executionWindows(row, variant.contextTokens, planners));
+    if (!windows.has(row.id)) {
+      const limits = executionWindows(row, variant.contextTokens, planners);
+      windows.set(row.id, limits);
+      reconciled.set(row.id, reconcileExecutionWindows(limits.extra, sessionWindows?.get(row.id)));
+    }
     const limits = windows.get(row.id);
+    const plan = reconciled.get(row.id);
     const companion = executorVariant(row, variant, limits.base);
     if (limits.tagDescription) companion.tagDescription = limits.tagDescription;
     base.push(companion);
-    for (const [index, tokens] of limits.extra.entries()) {
+    for (const [index, tokens] of plan.active.entries()) {
       const item = executorVariant(row, variant, tokens, true);
       // A budget edit must not retire a new enum. A slot never changes model, effort or speed.
       item.binding = companion.id + '--window' + index;
+      item.windowIndex = index;
       extra.push(item);
     }
+    for (const [index, tokens] of plan.retained.entries()) {
+      const item = executorVariant(row, variant, tokens, true);
+      item.binding = companion.id + '--window' + index;
+      item.windowIndex = index;
+      retained.push(item);
+    }
   }
-  return base.concat(extra).filter(item => !Object.hasOwn(catalogue.models ?? {}, item.id));
+  const notInCatalogue = item => !Object.hasOwn(catalogue.models ?? {}, item.id);
+  return {
+    required: base.concat(extra).filter(notInCatalogue),
+    retained: retained.filter(notInCatalogue),
+  };
 }
 
 function catalogueEntry(variant, slot) {
@@ -156,7 +174,7 @@ function skippedLevels(variants) {
 
 // Adds the external models to a fetchAvailableModels response. Families whose ids clash
 // with official models are skipped rather than overriding the official entry.
-function injectCatalogue(catalogue, connections, slotTable, { includeOrchestratorExec = false } = {}) {
+function injectCatalogue(catalogue, connections, slotTable, { includeOrchestratorExec = false, sessionWindows } = {}) {
   const official = catalogue.models || {};
   const reserved = Object.values(official).map(entry => placeholderNumber(entry.model)).filter(Number.isInteger);
   const groups = connections.flatMap(groupsFor).filter(group => {
@@ -165,17 +183,37 @@ function injectCatalogue(catalogue, connections, slotTable, { includeOrchestrato
     return !clash;
   });
   const regularVariants = groups.flatMap(group => group.variants);
-  let companions = [];
+  let requiredCompanions = [], retainedCompanions = [];
   const binding = variant => variant.binding ?? variant.id;
   const slots = slotTable.assign(regularVariants.map(binding), reserved, active => {
     if (!includeOrchestratorExec) return [];
     // Only published choices can participate in a handoff, on either side.
     const loaded = regularVariants.filter(variant => Object.hasOwn(active, variant.id));
-    companions = executorVariants(catalogue, connections, loaded);
-    return companions.map(binding);
+    const companions = executorVariants(catalogue, connections, loaded, sessionWindows);
+    requiredCompanions = companions.required;
+    retainedCompanions = companions.retained;
+    return {
+      required: requiredCompanions.map(binding),
+      retained: retainedCompanions.map(binding),
+    };
   });
-  const requested = regularVariants.concat(companions);
-  const variants = requested.filter(variant => Object.hasOwn(slots, binding(variant)));
+  const requested = regularVariants.concat(requiredCompanions);
+  const publishedRequested = requested.filter(variant => Object.hasOwn(slots, binding(variant)));
+  const publishedRetained = retainedCompanions.filter(variant => Object.hasOwn(slots, binding(variant)));
+  const variants = publishedRequested.concat(publishedRetained);
+  if (sessionWindows && includeOrchestratorExec) {
+    const publishedByConnection = new Map();
+    for (const variant of variants) {
+      if (variant.windowIndex === undefined) continue;
+      let map = publishedByConnection.get(variant.connectionId);
+      if (!map) publishedByConnection.set(variant.connectionId, map = new Map());
+      map.set(variant.windowIndex, variant.contextTokens);
+    }
+    for (const id of [...sessionWindows.keys()]) {
+      if (!publishedByConnection.has(id)) sessionWindows.delete(id);
+    }
+    for (const [id, map] of publishedByConnection) sessionWindows.set(id, map);
+  }
   const skipped = requested.filter(variant => !Object.hasOwn(slots, binding(variant)));
   if (skipped.length) {
     console.error(`外部模型编号已用完，已跳过：${skipped.map(({ id, label }) => `${label} [${id}]`).join('、')}`);
@@ -237,8 +275,18 @@ function contextTokensOf(value) {
   return Number.isInteger(number) && number >= MIN_CONTEXT_TOKENS && number <= MAX_CONTEXT_TOKENS ? number : undefined;
 }
 
+// New models default to DEFAULT_CONTEXT_TOKENS (512K) and only cap downward when
+// the provider's reported maximum context window is smaller than 512K.
+function initialContextTokens(details) {
+  const ceiling = [details?.providerContextTokens, details?.contextTokens].find(
+    value => Number.isSafeInteger(value) && value > 0,
+  );
+  const valid = contextTokensOf(ceiling);
+  return valid && valid < DEFAULT_CONTEXT_TOKENS ? valid : undefined;
+}
+
 module.exports = {
   DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
   ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, connectionLabel, contextTokensOf, groupsFor, iconDetailsFor,
-  injectCatalogue, resolveVariant, skippedLevels, variantsFor,
+  injectCatalogue, initialContextTokens, resolveVariant, skippedLevels, variantsFor,
 };

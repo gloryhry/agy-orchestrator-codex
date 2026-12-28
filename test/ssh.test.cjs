@@ -66,3 +66,19 @@ test('SHARE_SCRIPT links rules and Skills under set -u and never fails the boots
   assert.equal(fs.readlinkSync(path.join(lab, 'config/skills')), path.join(home, '.gemini/config/skills'));
   assert.equal(fs.existsSync(path.join(lab, 'GEMINI.md')), false);
 });
+
+test('SSH bootstrap passes AGY_LAB_REVIEW_INTERVAL only above the default 30 invocations', { skip: process.platform === 'win32' }, () => {
+  assert.match(ssh.bootstrapVars(null, 30), /agy_lab_review_interval=''/);
+  assert.match(ssh.bootstrapVars(null, 45), /agy_lab_review_interval='45'/);
+  assert.match(ssh.bootstrapVars(null, 61), /agy_lab_review_interval=''/);
+  assert.match(ssh.EXEC_PROXY, /AGY_LAB_REVIEW_INTERVAL="\$agy_lab_review_interval"/);
+  assert.match(ssh.EXEC_PROXY, /unset AGY_LAB_REVIEW_INTERVAL/);
+
+  const script45 = `set -u\nagy_lab_ok=1\n${ssh.bootstrapVars(null, 45)}\n${ssh.EXEC_PROXY}\nprintf '%s' "\${AGY_LAB_REVIEW_INTERVAL:-unset}"`;
+  const out45 = execFileSync('sh', ['-c', script45], { env: { PATH: process.env.PATH, HOME: os.tmpdir(), AGY_LAB_REVIEW_INTERVAL: '99' } }).toString();
+  assert.equal(out45, '45');
+
+  const script30 = `set -u\nagy_lab_ok=1\n${ssh.bootstrapVars(null, 30)}\n${ssh.EXEC_PROXY}\nprintf '%s' "\${AGY_LAB_REVIEW_INTERVAL:-unset}"`;
+  const out30 = execFileSync('sh', ['-c', script30], { env: { PATH: process.env.PATH, HOME: os.tmpdir(), AGY_LAB_REVIEW_INTERVAL: '45' } }).toString();
+  assert.equal(out30, 'unset');
+});

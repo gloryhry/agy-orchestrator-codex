@@ -1777,3 +1777,66 @@ test('Google import defaults valid rows on and keeps explicit choices across edi
   await state.preview(JSON.stringify([first, first], null, 2));
   assert.deepEqual(checked, [false, true]);
 });
+
+test('env panel mounts Orchestrator scheduled review controls with recommended 45, bounds 30..60, and cleans up listener', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  run('lab-panel-env.js');
+  const container = document.createElement('div');
+  let changeCb;
+  let unsubscribed = false;
+  const saved = [];
+  const api = {
+    orchestratorReview: async () => ({ interval: 30, active: 30, defaultInterval: 30, minInterval: 30, maxInterval: 60, recommendedInterval: 45 }),
+    setOrchestratorReview: async value => {
+      saved.push(value);
+      return { interval: value, active: value, defaultInterval: 30, minInterval: 30, maxInterval: 60, recommendedInterval: 45, restarted: true };
+    },
+    onOrchestratorReviewChange: fn => {
+      changeCb = fn;
+      return () => { unsubscribed = true; };
+    },
+    proxyState: async () => ({ mode: 'system', url: '', activeSummary: 'ok' }),
+    historyMode: async () => ({ mode: 'separate', active: 'separate' }),
+    mcpSyncMode: async () => ({ mode: 'separate', active: 'separate' }),
+  };
+  const handle = sandbox.__agyLabUi.mountEnvPanel(container, { api, lang: 'zh-CN', showTools: false });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const nodes = descendants(container);
+  const preset = nodes.find(n => n.dataset?.testid === 'agy-lab-review-preset');
+  const custom = nodes.find(n => n.dataset?.testid === 'agy-lab-review-custom');
+  const apply = nodes.find(n => n.dataset?.testid === 'agy-lab-review-apply');
+  const customRow = custom.parentElement;
+  assert.ok(preset && custom && apply);
+  assert.equal(preset.value, '30');
+  assert.equal(apply.disabled, true, 'unchanged default 30 must keep Apply disabled');
+  assert.equal(nodes.find(n => n.attrs?.role === 'status').textContent, '', 'loading status clears after refresh');
+  assert.match(preset.textContent, /45 次（推荐）/);
+  assert.equal(customRow.hidden, true);
+
+  // Custom mode rejects < 30 and > 60.
+  preset.value = 'custom';
+  preset.listeners.get('change')();
+  assert.equal(customRow.hidden, false);
+  custom.value = '29';
+  custom.listeners.get('input')();
+  assert.equal(apply.disabled, true);
+  custom.value = '61';
+  custom.listeners.get('input')();
+  assert.equal(apply.disabled, true);
+  custom.value = '45';
+  custom.listeners.get('input')();
+  assert.equal(apply.disabled, false);
+
+  apply.listeners.get('click')();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(saved, [45]);
+
+  changeCb({ interval: 50, active: 50, defaultInterval: 30, minInterval: 30, maxInterval: 60, recommendedInterval: 45 });
+  assert.equal(preset.value, '50');
+
+  handle.destroy();
+  assert.equal(unsubscribed, true);
+});

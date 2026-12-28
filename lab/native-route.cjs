@@ -544,8 +544,10 @@ function createNativeRoute({
     return result;
   }
 
+  const sessionWindows = new Map();
+
   function rewriteCatalogue(catalogue) {
-    const result = injectCatalogue(catalogue, listConnections(), slotTable, { includeOrchestratorExec });
+    const result = injectCatalogue(catalogue, listConnections(), slotTable, { includeOrchestratorExec, sessionWindows });
     onCatalogueSkipped?.(result.skipped);
     compactTracker?.recordCatalogue(result.catalogue);
     return result.catalogue;

@@ -11,6 +11,8 @@
     const txt = makeText(lang);
     let destroyed = false;
     let busy = false;
+    let reviewState;
+    let reviewUnsubscribe;
     let savedProxy;
     let mcpSyncState;
     let mcpRevision = 0;
@@ -18,6 +20,43 @@
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-env-panel' } });
     const weakAlert = el('div', { className: 'agy-lab-alert', role: 'alert', hidden: true });
+
+    // 0. Orchestrator scheduled review cadence card
+    const REVIEW_PRESETS = new Set(['30', '40', '45', '50', '60']);
+    const reviewPreset = el('select', { className: 'agy-lab-select', disabled: true, dataset: { testid: 'agy-lab-review-preset' } });
+    for (const [val, lbl] of [
+      ['30', txt('30 次（官方默认）', '30 steps (Official default)')],
+      ['40', txt('40 次', '40 steps')],
+      ['45', txt('45 次（推荐）', '45 steps (Recommended)')],
+      ['50', txt('50 次', '50 steps')],
+      ['60', txt('60 次', '60 steps')],
+      ['custom', txt('自定义 (30–60)', 'Custom (30–60)')],
+    ]) {
+      reviewPreset.append(new Option(lbl, val));
+    }
+    const reviewCustom = el('input', {
+      className: 'agy-lab-input',
+      type: 'number',
+      min: 30,
+      max: 60,
+      step: 1,
+      disabled: true,
+      dataset: { testid: 'agy-lab-review-custom' },
+    });
+    const reviewCustomRow = el('div', { className: 'agy-lab-row agy-lab-field', hidden: true },
+      el('span', null, txt('自定义次数', 'Custom steps')), reviewCustom);
+    const reviewStatus = el('span', { className: 'agy-lab-grow agy-lab-muted', role: 'status' }, txt('正在读取定时复核设置…', 'Loading review cadence…'));
+    const reviewApply = btn(txt('应用并重启服务', 'Apply & restart'), () => void handleReviewApply(), 'primary', {
+      disabled: true,
+      dataset: { testid: 'agy-lab-review-apply' },
+    });
+    const reviewCard = el('section', { className: 'agy-lab-card', hidden: true, dataset: { testid: 'agy-lab-review-card' } },
+      el('div', { className: 'agy-lab-card-head' },
+        el('h2', { className: 'agy-lab-card-title' }, txt('Orchestrator 定时复核', 'Orchestrator Scheduled Review'))),
+      el('div', { className: 'agy-lab-row agy-lab-field' },
+        el('span', null, txt('触发间隔', 'Review interval')), reviewPreset),
+      reviewCustomRow,
+      el('div', { className: 'agy-lab-row' }, reviewStatus, reviewApply));
 
     // 1. Proxy card
     const proxyMode = el('select', { className: 'agy-lab-select', disabled: true });
@@ -95,17 +134,87 @@
         el('span', null, txt('Antigravity Lab 更新', 'Antigravity Lab updates')),
         btn(txt('检查更新…', 'Check for updates…'), () => void api.checkForUpdates?.().catch(e => { toolsStatus.textContent = cleanError(e); })))) : null;
 
-    root.append(...[weakAlert, proxyCard, historyCard, mcpCard, toolsCard, toolsStatus].filter(Boolean));
+    root.append(...[weakAlert, reviewCard, proxyCard, historyCard, mcpCard, toolsCard, toolsStatus].filter(Boolean));
     container.replaceChildren(root);
 
     const mcpImportDisabled = () => !mcpSyncState || mcpSyncState.mode === 'shared' || mcpSyncState.active === 'shared';
     const mcpSelection = () => [...mcpRows.querySelectorAll('input:checked:not(:disabled)')].map(b => b.value);
     const matchingMcpPreview = () => (mcpPreview?.text === mcpText.value ? mcpPreview : undefined);
 
+    function selectedReviewInterval() {
+      if (reviewPreset.value === 'custom') {
+        const raw = String(reviewCustom.value || '').trim();
+        if (!/^\d+$/.test(raw)) return null;
+        const n = Number(raw);
+        return Number.isSafeInteger(n) && n >= 30 && n <= 60 ? n : null;
+      }
+      return Number(reviewPreset.value);
+    }
+
+    function renderReviewControls() {
+      const custom = reviewPreset.value === 'custom';
+      reviewCustomRow.hidden = !custom;
+      if (!reviewState || reviewState.supported === false) {
+        reviewPreset.disabled = true;
+        reviewCustom.disabled = true;
+        reviewApply.disabled = true;
+        return;
+      }
+      reviewPreset.disabled = busy;
+      reviewCustom.disabled = busy;
+      const chosen = selectedReviewInterval();
+      reviewApply.disabled = busy || chosen === null || chosen === reviewState.interval;
+    }
+
+    function renderReviewState(state) {
+      if (destroyed || !state) return;
+      const supported = state.supported !== false;
+      reviewCard.hidden = !supported;
+      reviewState = state;
+      reviewStatus.textContent = '';
+      if (!supported) {
+        renderReviewControls();
+        return;
+      }
+      const interval = String(state.interval);
+      if (REVIEW_PRESETS.has(interval)) {
+        reviewPreset.value = interval;
+        reviewCustom.value = interval;
+      } else {
+        reviewPreset.value = 'custom';
+        reviewCustom.value = interval;
+      }
+      renderReviewControls();
+    }
+
+    async function handleReviewApply() {
+      if (!reviewState || reviewState.supported === false) return;
+      const chosen = selectedReviewInterval();
+      if (chosen === null) {
+        reviewStatus.textContent = txt('定时复核间隔需为 30 至 60 的整数。', 'Review interval must be an integer between 30 and 60.');
+        return;
+      }
+      await runBusy(txt('正在保存并重启语言服务…', 'Saving & restarting language service…'), async () => {
+        const next = await api.setOrchestratorReview(chosen);
+        renderReviewState(next);
+        if (next.interval === 30) {
+          reviewStatus.textContent = next.restarted
+            ? txt('已保存官方默认 30 次，正在重启语言服务（SSH 远端需重启语言服务后生效）。', 'Saved the official default of 30 steps; restarting the language service (restart the remote language service for SSH).')
+            : txt('已保存官方默认 30 次，语言服务启动后生效（SSH 请重启远端语言服务）。', 'Saved the official default of 30 steps; takes effect when the language service starts (restart the remote language service for SSH).');
+        } else {
+          reviewStatus.textContent = next.restarted
+            ? txt(`已保存：每 ${next.interval} 次执行复核一次，正在重启语言服务（SSH 远端需重启语言服务后生效）。`, `Saved: review every ${next.interval} steps; restarting the language service (restart the remote language service for SSH).`)
+            : txt(`已保存：每 ${next.interval} 次执行复核一次，语言服务启动后生效（SSH 请重启远端语言服务）。`, `Saved: review every ${next.interval} steps; takes effect when the language service starts (restart the remote language service for SSH).`);
+        }
+      }, reviewStatus);
+    }
+
     function syncDisabled() {
+      reviewCard.inert = busy;
       proxyCard.inert = busy;
       historyCard.inert = busy;
       mcpCard.inert = busy;
+      renderReviewControls();
       renderProxyControls();
       mcpApplyBtn.disabled = busy || !matchingMcpPreview() || !mcpSelection().length;
     }
@@ -243,6 +352,17 @@
       }, mcpStatus);
     }
 
+    reviewPreset.addEventListener('change', () => {
+      if (reviewPreset.value === 'custom' && !String(reviewCustom.value || '').trim()) {
+        reviewCustom.value = String(reviewState?.interval ?? 45);
+      }
+      reviewStatus.textContent = '';
+      renderReviewControls();
+    });
+    reviewCustom.addEventListener('input', () => {
+      reviewStatus.textContent = '';
+      renderReviewControls();
+    });
     proxyMode.addEventListener('change', renderProxyControls);
     proxyUrl.addEventListener('input', renderProxyControls);
     historyMode.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
@@ -268,6 +388,11 @@
     async function refresh() {
       if (destroyed) return;
       await Promise.all([
+        api.orchestratorReview?.().then(renderReviewState, e => {
+          if (destroyed) return;
+          reviewCard.hidden = false;
+          reviewStatus.textContent = cleanError(e);
+        }),
         api.proxyState().then(renderProxyState, e => { if (!destroyed) proxySummary.textContent = cleanError(e); }),
         api.historyMode().then(renderHistoryState, () => {}),
         api.mcpSyncMode().then(renderMcpSyncState, e => { if (!destroyed) mcpStatus.textContent = cleanError(e); }),
@@ -281,10 +406,17 @@
       ]);
     }
 
+    if (typeof api.onOrchestratorReviewChange === 'function') {
+      reviewUnsubscribe = api.onOrchestratorReviewChange(state => renderReviewState(state));
+    }
     void refresh();
     return {
       refresh,
-      destroy() { destroyed = true; },
+      destroy() {
+        destroyed = true;
+        if (typeof reviewUnsubscribe === 'function') reviewUnsubscribe();
+        reviewUnsubscribe = undefined;
+      },
     };
   }
 

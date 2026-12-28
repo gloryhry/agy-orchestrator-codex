@@ -14,7 +14,7 @@ const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-
 const siwc = require('./siwc.cjs');
 const credentials = require('./credential-storage.cjs').credentialStorage(safeStorage);
 const accounts = require('./siwc-desktop.cjs');
-const { DEFAULT_CONTEXT_TOKENS, connectionLabel, contextTokensOf } = require('./native-models.cjs');
+const { DEFAULT_CONTEXT_TOKENS, connectionLabel, contextTokensOf, initialContextTokens } = require('./native-models.cjs');
 
 function filename() {
   return path.join(app.getPath('userData'), 'model-connections.json');
@@ -379,9 +379,10 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
         row.key = key;
       }
     }
-    // A size the service reports fills only an unset one, so a user's choice survives a refetch.
-    const reported = contextTokensOf(details.contextTokens);
-    if (reported && !row.contextTokens) row.contextTokens = reported;
+    // Default to 512K unless the provider's reported maximum context is smaller;
+    // a user's manual choice always survives a refetch.
+    const initial = initialContextTokens(details);
+    if (initial && !row.contextTokens) row.contextTokens = initial;
     const providerContextTokens = providerContextTokensOf(details.providerContextTokens);
     if (providerContextTokens !== undefined) row.providerContextTokens = providerContextTokens;
     const providerOutputTokens = providerOutputTokensOf(details.providerOutputTokens);

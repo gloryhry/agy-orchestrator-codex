@@ -38,7 +38,7 @@ Under **ChatGPT Subscription**, each added model can independently enable **Also
 
 ### Context windows
 
-Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. It defaults to the provider's reported size, or 512K if none is available.
+Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. New models default to 512K, capped downward only when the provider's reported maximum context window is smaller; manual settings survive a refresh.
 
 Leave **Orch Exec** blank to follow the planner in the current conversation. Switching planners from 512K to 800K also changes the external executor's window from 512K to 800K. Other conversations and the executor's ordinary chats keep their own settings. Automatic selection respects a lower capacity reported by the executor's provider. If the planner catalogue has no usable limit, Lab uses the executor's ordinary window.
 
@@ -59,6 +59,7 @@ New models default to all reasoning levels genuinely supported by that model: pr
 - **Per-Conversation Picker**: In the model picker's **Orchestrator** menu, pick **Orchestrator Model** (planner) and **Executor Model** (executor) independently for the current conversation. In custom mode, the composer button and menu row show `Planner / Executor` (hover for full names). Picked roles persist per conversation across reopens and restarts; unpicked roles and new conversations follow **Orchestrator Settings**. **Default (Gemini Pro)** resets both roles to official defaults. Lab holds sending with a notice if settings are still loading or a selected model is unavailable.
 - Orchestrator stores role choices as numbers. Lab assigns IDs in `M800–M1650`, keeps disabled variants’ IDs and avoids known official IDs. Picker choices take priority over execution contexts. When capacity runs out, each connection shows how many variants failed to load and how many lack some execution contexts. If you removed connections, hid levels or changed speeds in an older build, verify both saved roles after upgrading.
 - **Model Selector Display**: The composer trigger hides the provider suffix (keeping the full name in its hover tooltip). Dropdown rows and the Orchestrator submenu also omit the provider suffix when there is no name collision while attaching the full name as a tooltip, preserving canonical labels underneath for Powertools attribution and pricing.
+- **Scheduled Review Cadence**: Supported desktop builds (2.41.1, 2.41.2, 2.42.0, 2.43.0, 2.43.1) expose Orchestrator scheduled review under **AGY Lab → Environment & Tools** (**AGY Lab → Settings → AGY Lab** in Powertools mode). The interval counts executions from 30–60 (default 30, recommended 45). Applying restarts the language service; restart the remote language service separately for SSH.
 
 ### Subagent Model Policy
 

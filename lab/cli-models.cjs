@@ -6,7 +6,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { discoverModels } = require('./model-discovery.cjs');
 const { CHATGPT, parseRows, readRows, setCliSpeedMode, speedRestriction, writeRows } = require('./cli-config.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
-const { MODEL_PREFIX, contextTokensOf, resolveVariant } = require('./native-models.cjs');
+const { DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, contextTokensOf, resolveVariant } = require('./native-models.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { SUBSCRIPTION_SPEEDS, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
@@ -48,11 +48,14 @@ function applyReport(raw, reported, previous = raw, report) {
     if (reported.reasoningEfforts?.length) raw.reasoningEfforts = reported.reasoningEfforts;
     else delete raw.reasoningEfforts;
   }
-  if (raw.contextTokens === undefined && previous.contextTokens === undefined && reported.contextTokens) {
-    if (report && !contextTokensOf(reported.contextTokens)) {
-      report.push(`${raw.id}：服务上报的上下文大小 ${reported.contextTokens} 不在 8K 到 10M 范围内，已跳过该项设置。`);
-    } else {
-      raw.contextTokens = reported.contextTokens;
+  const reportedMax = [reported.providerContextTokens, reported.contextTokens].find(
+    value => Number.isSafeInteger(value) && value > 0,
+  );
+  if (raw.contextTokens === undefined && previous.contextTokens === undefined && reportedMax !== undefined) {
+    if (!contextTokensOf(reportedMax)) {
+      if (report) report.push(`${raw.id}：服务上报的上下文大小 ${reportedMax} 不在 8K 到 10M 范围内，已跳过该项设置。`);
+    } else if (reportedMax < DEFAULT_CONTEXT_TOKENS) {
+      raw.contextTokens = reportedMax;
     }
   }
   if (reported.providerOutputTokens !== undefined && raw.providerOutputTokens === previous.providerOutputTokens) {

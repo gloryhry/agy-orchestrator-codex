@@ -337,7 +337,26 @@ test('refresh separates OpenAI, Anthropic, and Gemini discovery endpoints on the
   const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(rows[0].contextTokens, 128000);
   assert.equal(rows[1].contextTokens, 200000);
-  assert.equal(rows[2].contextTokens, 1048576);
+  assert.equal(rows[2].contextTokens, undefined);
+});
+
+test('new CLI models default to 512K unless provider max context is smaller', async t => {
+  const dir = directory(t);
+  const service = await provider(t, [
+    { id: 'gpt-6.3-astra', context_window: 272000, max_context_window: 1000000 },
+    { id: 'gemini-1m', context_length: 1048576, max_context_length: 1048576 },
+    { id: 'small-max', max_context_window: 131072 },
+    { id: 'small-ctx', context_length: 200000 },
+  ]);
+  const file = path.join(dir, 'connections.json');
+  fs.writeFileSync(file, JSON.stringify([{ id: 'c', model: 'seed', baseUrl: service.baseUrl }]));
+  const catalog = createModelCatalog(dir, openCliConnections(dir, {}));
+  await catalog.add('c', ['gpt-6.3-astra', 'gemini-1m', 'small-max', 'small-ctx']);
+  const rows = Object.fromEntries(JSON.parse(fs.readFileSync(file, 'utf8')).map(row => [row.model, row]));
+  assert.equal(rows['gpt-6.3-astra'].contextTokens, undefined);
+  assert.equal(rows['gemini-1m'].contextTokens, undefined);
+  assert.equal(rows['small-max'].contextTokens, 131072);
+  assert.equal(rows['small-ctx'].contextTokens, 200000);
 });
 
 test('discover refuses to add results if the source changed while fetching', async t => {

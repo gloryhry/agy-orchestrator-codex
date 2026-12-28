@@ -18,7 +18,7 @@ function createRestarter(getProcess, terminate = defaultTerminate) {
   async function restartWith(action) {
     if (pending) throw new Error('语言服务正在重启。');
     const proc = getProcess();
-    if (!proc || proc.exitCode != null || proc.signalCode != null) return action();
+    if (!proc || proc.exitCode != null || proc.signalCode != null) return action(false);
     return new Promise((resolve, reject) => {
       const request = { action, resolve, reject };
       pending = request;
@@ -45,7 +45,7 @@ function createRestarter(getProcess, terminate = defaultTerminate) {
     pending = undefined;
     clearTimeout(request.timer);
     try {
-      request.resolve(await request.action());
+      request.resolve(await request.action(true));
     } catch (error) {
       request.reject(error);
     }
