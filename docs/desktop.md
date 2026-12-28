@@ -122,6 +122,7 @@ Google 与 ChatGPT 均支持保存多个账号，同一时间各生效一个「�
 - **工具限制与兼容细节**：官方 OpenAI Responses 使用 `allowed_tools` 限制本轮工具。Lab 会按本轮工具清单检查外部模型返回的调用，只有明确允许时才放行规划模式切换。同批合法调用可以继续。兼容接口或订阅使用缓存工具清单时，模型若只调用了不可用工具，可按原有规则纠正（订阅最多一次）。无规划工具的会话中，Skills、插件或规则的小改动保留在生效处；非规划会话的大幅改写会重建开头。第三方工具调用以占位签名写入会话，推理状态保存在本机供同服务后续使用。兼容 Chat 接口请求流式用量（含 DeepSeek 缓存命中字段），并在工具续写中回放 `reasoning_content`；xAI 连接按会话发送 `x-grok-conv-id`。`recentCalls` 同步记录脱敏后的最终出站前缀变化（`prefixChanges`、`truncated`），不保存请求正文或认证头。
 - **测试调用与 Best of N**：登录和获取模型列表不消耗生成；**测试对话**与速度测试各发起 1 次生成；**测试工具**成功会发起 2 次（调用工具 + 读取结果），均独立于会话请求清单。开启 **Best of N** 对比时，单选一个订阅模型也会按分支数并行运行；订阅接口不接受 `max_output_tokens`，无法由宿主输出上限推算额度（参见 [OpenAI 订阅接口限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)）。
 - **重试策略**　外部模型请求明确未送达时最多补试 5 次。可能已送达且尚未向宿主输出时，每次生成因瞬时断连最多补试 2 次，空回复最多补试 1 次，共用这 2 次机会。已开始输出后，Lab 在断流时可提示宿主重新发起请求。补试可能消耗额度。HTTP 错误和用户取消不补试。
+- **空闲超时**　外部模型与 ChatGPT 订阅的每个请求从发出起，连续 15 分钟未收到响应头或有效进展（推理、文本、拒绝或工具参数输出，或输出用量增长）即中止；任务总时长不限，宿主保活与无实际输出的空心跳不续期。可在启动 Lab 前将环境变量 `AGY_LAB_MODEL_IDLE_MINUTES` 设为 3–15 的整数分钟（例如 `5`）缩短等待，该变量由启动进程继承；空闲超时不自动重发。
 - **请求清单字段**　`generations` 包含工具纠正，`postAttempts` 包含建连失败，`usageReports` 只统计有用量回报的请求。输出总数已含推理。缓存命中率仅用服务端上报了缓存读数的输入计算，`unreportedPromptTokens` 为其余已知输入量，`null` 表示无有效样本。
 - **原生模型缓存**　在「显示云端请求清单」的 `/v1internal:streamGenerateContent` 下，`nativeCacheCalls` 最多保留 200 条采样。`cacheStatus` 为 `zero` 表示服务端明确返回 0，`unreported` 表示未返回缓存字段。`firstChangedContent` 从 1 开始，指上次历史中首条变化或缺失的消息。`checkpointObserved` 仅表示看到压缩请求。采样会跳过超限或缺少会话标识的请求，不能据此推断实际计费。
 - **订阅诊断**　桌面版在 Lab 数据目录的 `subscription-usage/` 按 UTC 日期保存最近 7 天的本地统计，每天最多两个 2 MiB 文件。记录含模型、会话和前缀的短哈希、重试原因及用量，不含账号、凭据、正文或工具参数。多次尝试时，`attemptUsage` 只列出服务端回报过用量的尝试。`recoveredTerminal` 和 `recoveredToolCalls` 标记已恢复的完整回复和工具调用。实际额度以账号页面为准。
@@ -186,7 +187,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools
 
 ### 上下文与用量侧边面板（agy-context-speed）
 
-[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 为同一作者的侧边面板插件（Powertools 模式下无需另装），显示上下文占用、生成速度（按最近 20 次合格流式调用总输出 ÷ 总流式耗时计算，不含首字等待；无合格样本时显示端到端估算）、缓存命中与第三方等价 API 费用估算（本会话见「全部」，周期区仅示本周/本月）。本仓库提供针对上游提交 `d4344b1` 的补丁 `plugins/agy-context-speed.lab.patch`：
+[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 为同一作者的侧边面板插件（Powertools 模式下无需另装），显示上下文占用、生成速度（从最近 40 条普通请求中取至多 20 个合格流式样本，按单次速度（输出 ÷ 流式耗时，不含首字等待）取算术平均；无合格流式样本时回退到窗口内至多 20 次端到端速度的中位数）、缓存命中与第三方等价 API 费用估算（本会话见「全部」，周期区仅示本周/本月）。本仓库提供针对上游提交 `d4344b1` 的补丁 `plugins/agy-context-speed.lab.patch`：
 
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git

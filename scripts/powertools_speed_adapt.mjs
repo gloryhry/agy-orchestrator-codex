@@ -1,4 +1,4 @@
-import { cp } from 'node:fs/promises';
+import { cp, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const STATS_START = '    function SessionStatsDetails({ data }) {';
@@ -105,125 +105,57 @@ function patchContext(src, replaceOnce) {
     '    const key = labSpeedModelKey({ model: g.modelName, modelEnum: g.modelEnum, role: inferredRole }, modelIdentity);', 'context model identity');
 }
 
-function patchDashboard(src, replaceOnce) {
+function dashboardCoreBlock(coreSource) {
+  const body = coreSource.replace(/^export /gm, '');
+  return `const labDashboardSpeed = (() => {
+${body}  return { SPEED_SAMPLE, isBufferedTailFlush, isQualifiedStream, classifySpeedSample, filterSpeedOutliers, splitSpeedBuckets, summarizeSpeedPool };
+})();
+
+`;
+}
+
+function patchDashboard(src, replaceOnce, coreSource) {
   const legacyAverage = 'function summarizeAverageSpeed(';
   const legacy = src.includes(legacyAverage);
   const retryErrors = 'export function requestRetryErrors';
   const anchor = legacy ? between(src, legacyAverage, retryErrors) : retryErrors;
-  src = replaceOnce(src, anchor, `function dashboardSpeedGroupKey(r) {
+  src = replaceOnce(src, anchor, `${dashboardCoreBlock(coreSource)}function dashboardSpeedGroupKey(r) {
   const { id, effort } = modelIdentity(r?.model || '');
-  return JSON.stringify([id || String(r?.model || '').toLowerCase(), effort || '', r?.serviceTier || '']);
+  const role = r?.role === 'planner' ? 'planner'
+    : (r?.role === 'execution' || r?.role === 'executor' ? 'executor' : '');
+  return JSON.stringify([id || String(r?.model || '').toLowerCase(), effort || '', r?.serviceTier || '', role]);
 }
 
-function dashboardMedian(values) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const index = (sorted.length - 1) * 0.5;
-  const lower = Math.floor(index), upper = Math.ceil(index);
-  return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
-}
-
-function dashboardIsTailBurst(item) {
-  return item.fullDuration > 0 && item.streamMs > 0 && item.streamMs < item.fullDuration * 0.5;
-}
-
-function dashboardMadFences(values) {
-  const med = dashboardMedian(values);
-  const mad = dashboardMedian(values.map(value => Math.abs(value - med)));
-  return {
-    tail: Math.max(med + 4.5 * mad, med * 3),
-    stream: Math.max(med + 6 * mad, med * 4),
-  };
-}
-
-function filterDashboardSpeedOutliers(list, { checkBurst = false, recentWindow = 0 } = {}) {
-  const groups = new Map();
-  for (const item of list) {
-    const key = dashboardSpeedGroupKey(item.row);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(item);
-  }
-  const kept = new Set();
-  const passes = (item, fences) => item.tps <= (checkBurst && dashboardIsTailBurst(item) ? fences.tail : fences.stream);
-  for (const group of groups.values()) {
-    if (group.length < 5) {
-      if (!checkBurst) {
-        for (const item of group) kept.add(item);
-        continue;
-      }
-      const nonTail = group.filter(item => !dashboardIsTailBurst(item) && item.streamMs >= 500 && item.output >= 100);
-      if (nonTail.length * 2 >= group.length) {
-        const ref = Math.max(...nonTail.map(item => item.tps));
-        for (const item of group) {
-          if (!(dashboardIsTailBurst(item) && item.tps > ref * 3)) kept.add(item);
-        }
-        continue;
-      }
-      const medium = group.filter(item => item.streamMs >= 500 && item.output >= 100);
-      if (medium.length * 2 >= group.length) {
-        const ref = Math.max(...medium.map(item => item.tps));
-        for (const item of group) {
-          if (!(item.streamMs < 500 && dashboardIsTailBurst(item) && item.tps > ref * 3)) kept.add(item);
-        }
-        continue;
-      }
-      for (const item of group) kept.add(item);
-      continue;
-    }
-    const globalFences = dashboardMadFences(group.map(item => item.tps));
-    const hasRecent = recentWindow >= 5 && group.length > recentWindow;
-    const chronological = hasRecent ? [...group].sort((a, b) => (Number(a.row.timestampMs) || 0) - (Number(b.row.timestampMs) || 0)) : group;
-    const recentStart = hasRecent ? chronological.length - recentWindow : chronological.length;
-    const recentFences = hasRecent ? dashboardMadFences(chronological.slice(recentStart).map(item => item.tps)) : null;
-    for (const [index, item] of chronological.entries()) {
-      if (passes(item, globalFences) || (hasRecent && index >= recentStart && passes(item, recentFences))) {
-        kept.add(item);
-      }
-    }
-  }
-  return list.filter(item => kept.has(item));
+function dashboardSpeedCalls(rows) {
+  const ordered = (Array.isArray(rows) ? rows : []).filter(row => row && typeof row === 'object')
+    .map((row, index) => ({ row, index, timestampMs: Number(row.timestampMs) || 0 }))
+    .sort((a, b) => a.timestampMs - b.timestampMs || a.index - b.index);
+  return ordered.map(({ row, index }) => {
+    const tpsDurationMs = Number(row.tpsDurationMs);
+    const streamingMs = Number(row.streamingMs) > 0 ? Number(row.streamingMs)
+      : (row.tpsMode === 'stream' && tpsDurationMs > 0 ? tpsDurationMs : null);
+    const ttftMs = Number(row.ttftMs);
+    const durationMs = Number(row.durationMs) > 0 ? Number(row.durationMs)
+      : (ttftMs > 0 && streamingMs > 0 ? ttftMs + streamingMs : null);
+    return labDashboardSpeed.classifySpeedSample({ ...row, streamingMs, ttftMs, durationMs }, index);
+  }).filter(Boolean);
 }
 
 function summarizeSpeedBuckets(rows = []) {
-  const streamRows = [], wholeRows = [];
-  for (const r of rows) {
-    if (!r || isAuxiliaryRequest(r)) continue;
-    const output = Number(r.outputTokens);
-    if (!(output > 0) || !Number.isFinite(output)) continue;
-    const fullDuration = requestDuration(r);
-    const qualifiedShortStream = Number.isFinite(r.streamingMs) && r.streamingMs >= 100 && output >= 20;
-    const streamMode = r.tpsMode === 'stream'
-      || (r.tpsMode == null && r.streamingMs > 0 && r.tpsDurationMs === r.streamingMs)
-      || (r.tpsMode === 'whole' && qualifiedShortStream);
-    const bufferedTail = streamMode && isBufferedTailFlush(output, r.streamingMs, fullDuration);
-    const isStream = streamMode && !bufferedTail;
-    const duration = bufferedTail ? fullDuration : (isStream && r.streamingMs > 0 ? r.streamingMs : (r.tpsDurationMs > 0 ? r.tpsDurationMs : fullDuration));
-    if (!(duration > 0) || !Number.isFinite(duration)) continue;
-    const tps = output * MS_PER_SECOND / duration;
-    const bucket = isStream ? streamRows : wholeRows;
-    bucket.push({ row: r, output, duration, tps, streamMs: isStream ? r.streamingMs : 0, fullDuration });
-  }
-  const sum = list => {
-    let output = 0, duration = 0, tpsTotal = 0;
-    for (const row of list) {
-      output += row.output;
-      duration += row.duration;
-      tpsTotal += row.tps;
-    }
-    const tps = list.length ? Number((tpsTotal / list.length).toFixed(1)) : null;
-    return { output, duration, tps, count: list.length };
-  };
-  const cleanStream = filterDashboardSpeedOutliers(streamRows, { checkBurst: true, recentWindow: 20 });
-  const cleanWhole = filterDashboardSpeedOutliers(wholeRows, { checkBurst: false, recentWindow: 20 });
-  const stream = sum(cleanStream), whole = sum(cleanWhole);
-  const active = stream.duration ? stream : whole;
-  const peakSource = cleanStream.length ? cleanStream : cleanWhole;
-  const peakTps = peakSource.length ? Number(Math.max(...peakSource.map(item => item.tps)).toFixed(1)) : null;
+  const calls = dashboardSpeedCalls(rows);
+  const { stream, whole } = labDashboardSpeed.splitSpeedBuckets(calls, {
+    groupBy: item => dashboardSpeedGroupKey(item.request),
+    recentWindow: labDashboardSpeed.SPEED_SAMPLE,
+  });
+  const streamPool = labDashboardSpeed.summarizeSpeedPool(stream, true);
+  const wholePool = labDashboardSpeed.summarizeSpeedPool(whole, false);
+  const active = streamPool.count ? streamPool : wholePool;
+  const peakTps = streamPool.count ? streamPool.peakTps : (wholePool.count ? wholePool.peakTps : null);
   return {
     output: active.output, duration: active.duration, avgTps: active.tps, peakTps,
-    avgTpsMode: stream.duration ? 'stream' : (whole.duration ? 'whole' : null),
-    streamAvgTps: stream.tps, wholeAvgTps: whole.tps,
-    streamCount: stream.count, wholeCount: whole.count,
+    avgTpsMode: streamPool.count ? 'stream' : (wholePool.count ? 'whole' : null),
+    streamAvgTps: streamPool.tps, wholeAvgTps: wholePool.tps,
+    streamCount: streamPool.count, wholeCount: wholePool.count,
   };
 }
 
@@ -253,8 +185,46 @@ ${legacy ? '' : retryErrors}`, 'dashboard filtered mean speed');
       const avgTps = streamAvgTps ?? wholeAvgTps;
 `, 'dashboard variant speed');
   const variantSpeed = between(src, '        ...summarizeTtftBucket(b.ttfts),\n', '\n      };');
-  return replaceOnce(src, variantSpeed, `        ...summarizeTtftBucket(b.ttfts),
+  src = replaceOnce(src, variantSpeed, `        ...summarizeTtftBucket(b.ttfts),
         streamAvgTps, wholeAvgTps, streamCount, wholeCount, avgTps, avgTpsMode, peakTps`, 'dashboard variant speed results');
+  if (src.includes('export function isBufferedTailFlush(') && src.includes('export function resolveRequestSpeed(')) {
+    const oldBuffered = between(src, 'export function isBufferedTailFlush(', 'export function resolveRequestSpeed(');
+    src = replaceOnce(src, oldBuffered, `export function isBufferedTailFlush(outputTokens, streamingMs, durationMs) {
+  return labDashboardSpeed.isBufferedTailFlush(outputTokens, streamingMs, durationMs);
+}
+
+`, 'dashboard buffered tail wrapper');
+    const oldResolve = between(src, 'export function resolveRequestSpeed(', 'function isAuxiliaryRequest');
+    src = replaceOnce(src, oldResolve, `export function resolveRequestSpeed({ outputTokens, ttftMs, streamingMs, durationMs } = {}) {
+  const outTok = Number.isFinite(outputTokens) ? outputTokens : 0;
+  const resolvedDurationMs = durationMs != null
+    ? durationMs
+    : (ttftMs != null && streamingMs != null ? ttftMs + streamingMs : null);
+  const isStreamed = labDashboardSpeed.isQualifiedStream(outTok, streamingMs, resolvedDurationMs);
+  const tpsDurationMs = isStreamed ? streamingMs : resolvedDurationMs;
+  const tps = outTok > 0 && tpsDurationMs != null && tpsDurationMs > 0 ? Number((outTok * 1000 / tpsDurationMs).toFixed(1)) : null;
+  const wholeTps = outTok > 0 && resolvedDurationMs != null && resolvedDurationMs > 0 ? Number((outTok * 1000 / resolvedDurationMs).toFixed(1)) : null;
+  const tpsMode = tps == null ? null : (isStreamed ? 'stream' : 'whole');
+  return { durationMs: resolvedDurationMs, tpsDurationMs, tps, wholeTps, tpsMode, isStreamed };
+}
+
+`, 'dashboard resolve request speed');
+  } else if (src.includes('export function isBufferedTailFlush(')) {
+    const oldBuffered = 'export function isBufferedTailFlush(outputTokens, streamingMs, durationMs) {\n  return Boolean(\n    durationMs > 0 &&\n    streamingMs != null &&\n    streamingMs < 1500 &&\n    (streamingMs / durationMs) < 0.06 &&\n    outputTokens >= 500\n  );\n}';
+    src = replaceOnce(src, oldBuffered, `export function isBufferedTailFlush(outputTokens, streamingMs, durationMs) {
+  return labDashboardSpeed.isBufferedTailFlush(outputTokens, streamingMs, durationMs);
+}`, 'dashboard buffered tail wrapper');
+  }
+  if (src.includes('function requestSpeedSamples(') && src.includes('export function robustPeakTps(')) {
+    const oldSpeedHelpers = between(src, 'function requestSpeedSamples(', 'export function robustPeakTps(');
+    src = replaceOnce(src, oldSpeedHelpers, `export function summarizeRequestSpeed(rows) {
+  const { output, duration, avgTps, peakTps } = summarizeSpeedBuckets(rows);
+  return { output, duration, avgTps, peakTps };
+}
+
+`, 'dashboard request speed wrapper');
+  }
+  return src;
 }
 
 function patchParser(src, replaceOnce) {
@@ -374,21 +344,14 @@ ${icon}`, 'composer speed fallback');
 }
 
 export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
-  const { BUFFERED_TAIL_MIN_TPS } = await import('./lab_speed_core.mjs');
-  await cp(new URL('./lab_speed_core.mjs', import.meta.url), path.join(libDir, 'lab-speed-core.mjs'));
+  const coreUrl = new URL('./lab_speed_core.mjs', import.meta.url);
+  const coreSource = await readFile(coreUrl, 'utf8');
+  await cp(coreUrl, path.join(libDir, 'lab-speed-core.mjs'));
   await cp(new URL('./powertools_speed_ui.js', import.meta.url), path.join(libDir, 'lab-speed-ui.js'));
   const sessionFile = path.join(libDir, 'lab-speed-session.mjs');
   await cp(new URL('./powertools_speed_session.mjs', import.meta.url), sessionFile);
   await patchFile(sessionFile, src => replaceOnce(src, "'./lab_speed_core.mjs'", "'./lab-speed-core.mjs'", 'session adapter core import'));
-  await patchFile(path.join(libDir, 'dashboard.mjs'), src => {
-    src = patchDashboard(src, replaceOnce);
-    return replaceOnce(
-      src,
-      '    (streamingMs / durationMs) < 0.06 &&\n    outputTokens >= 500\n  );',
-      `    (streamingMs / durationMs) < 0.06 &&\n    outputTokens >= 500 &&\n    streamingMs > 0 &&\n    outputTokens * 1000 / streamingMs >= ${BUFFERED_TAIL_MIN_TPS}\n  );`,
-      'dashboard buffered tail minimum speed',
-    );
-  });
+  await patchFile(path.join(libDir, 'dashboard.mjs'), src => patchDashboard(src, replaceOnce, coreSource));
   await patchFile(path.join(libDir, 'analytics.mjs'), src => patchAnalytics(src, replaceOnce));
   await patchFile(path.join(libDir, 'context.mjs'), src => patchContext(src, replaceOnce));
   await patchFile(path.join(libDir, 'session-parser.mjs'), src => patchParser(src, replaceOnce));

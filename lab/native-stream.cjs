@@ -1,9 +1,9 @@
 'use strict';
 
 const { performance } = require('node:perf_hooks');
-const { MODEL_IDLE_MS } = require('./provider-transport.cjs');
 
 const KEEPALIVE_INTERVAL_MS = 60_000;
+const HOST_WRITE_TIMEOUT_MS = 15 * 60_000;
 
 function writeError(response, status, message, geminiRest = false) {
   const body = JSON.stringify({
@@ -24,7 +24,7 @@ function waitForDrain(response, controller) {
   const { signal } = controller;
   const started = performance.now();
   return new Promise(resolve => {
-    const timer = setTimeout(() => fail('HOST_WRITE_TIMEOUT'), MODEL_IDLE_MS);
+    const timer = setTimeout(() => fail('HOST_WRITE_TIMEOUT'), HOST_WRITE_TIMEOUT_MS);
     timer.unref();
     function finish() {
       clearTimeout(timer);

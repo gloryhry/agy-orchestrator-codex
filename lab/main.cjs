@@ -101,19 +101,27 @@ app.once('ready', () => {
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
-  const onResume = () => {
+  const resetNetworkPools = () => {
     resetIdleProxySockets();
     resetIdleSockets();
+  };
+  const onResume = () => {
+    resetNetworkPools();
     renew();
     chatgptQuota.warmUp();
+  };
+  const onUnlock = () => {
+    resetNetworkPools();
   };
   const timer = setInterval(renew, 60000);
   timer.unref();
   powerMonitor.on('resume', onResume);
+  powerMonitor.on('unlock-screen', onUnlock);
   app.once('will-quit', () => {
     clearInterval(timer);
     for (const retry of retryTimers) clearTimeout(retry);
     powerMonitor.off('resume', onResume);
+    powerMonitor.off('unlock-screen', onUnlock);
     unsubscribe();
     unsubscribeSiwcQuota();
     labShell.dispose();

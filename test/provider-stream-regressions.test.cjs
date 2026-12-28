@@ -197,7 +197,8 @@ test('replayed milestones and numbered reasoning deltas cannot keep a stalled re
   const result = assert.rejects(task.finally(() => { settled = true; }), { code: 'MODEL_STREAM_IDLE_TIMEOUT' });
   await nextTurn();
   const events = [
-    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs1' } },
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs1',
+      summary: [{ type: 'summary_text', text: 'real summary' }] } },
     { type: 'response.reasoning_text.delta', sequence_number: 5, delta: 'private' },
     { type: 'response.output_text.done', item_id: 'msg1', content_index: 0, text: 'pending' },
   ];

@@ -894,3 +894,56 @@ test('resetIdleSockets destroys idle keep-alive sockets for direct and tunneled 
   assert.equal(await (await tunneledFetch(`${proxyOrigin.url}/third`)).text(), 'proxied:/third');
   assert.equal(proxyConnections, 2, 'resetIdleSockets should drop idle tunneled proxy socket');
 });
+
+test('idle tunnel sockets expire after 30 seconds without cutting off reused in-flight requests', TIME_LIMIT, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const slowArrived = Promise.withResolvers();
+  const slowRelease = Promise.withResolvers();
+  let proxyConnections = 0;
+  const origin = await listening(t, http.createServer(async (request, response) => {
+    if (request.url === '/slow') {
+      slowArrived.resolve();
+      await slowRelease.promise;
+    }
+    response.end(`ok:${request.url}`);
+  }));
+  const proxyServer = http.createServer((request, response) => {
+    if (!request.url.startsWith('http://')) {
+      response.writeHead(400).end();
+      return;
+    }
+    const target = new URL(request.url);
+    const upstream = http.request(origin.url, {
+      method: request.method, path: target.pathname + target.search, headers: request.rawHeaders, agent: false,
+    }, incoming => {
+      response.writeHead(incoming.statusCode, incoming.statusMessage, incoming.rawHeaders);
+      incoming.on('error', () => response.destroy()).pipe(response);
+    });
+    upstream.on('error', () => response.destroy());
+    request.pipe(upstream);
+  });
+  proxyServer.on('connection', () => { proxyConnections++; });
+  const proxyUrl = await listening(t, proxyServer);
+  const { pool, resolver, allowLoopback } = useRoutes(t, () => ({ type: 'http', url: proxyUrl.url }));
+  const request = path => proxyFetch(`${origin.url}${path}`, {}, { pool, resolver, allowLoopback });
+  t.after(slowRelease.resolve);
+
+  assert.equal(await (await request('/first')).text(), 'ok:/first');
+  assert.equal(proxyConnections, 1);
+  t.mock.timers.tick(29_999);
+  assert.equal(await (await request('/reused')).text(), 'ok:/reused');
+  assert.equal(proxyConnections, 1, 'idle tunnel is reused before its expiry');
+
+  t.mock.timers.tick(29_999);
+  const slow = request('/slow');
+  await slowArrived.promise;
+  t.mock.timers.tick(30_000);
+  slowRelease.resolve();
+  assert.equal(await (await slow).text(), 'ok:/slow');
+  assert.equal(proxyConnections, 1, 'reusing a tunnel cancels its idle expiry');
+
+  t.mock.timers.tick(30_000);
+  await nextTurn();
+  assert.equal(await (await request('/fresh')).text(), 'ok:/fresh');
+  assert.equal(proxyConnections, 2, 'an expired idle tunnel is replaced on the next request');
+});
