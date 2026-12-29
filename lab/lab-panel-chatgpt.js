@@ -60,9 +60,12 @@
       bridgeNote);
     const card = el('div', { className: 'agy-lab-card' }, bodyHost, bridgeBar);
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
+    const switchGuard = ui.createSwitchGuard?.(txt, {
+      onConfirm: target => { if (target) void doSwitch(target); },
+    });
     const modelsSlot = includeModels && !onFetchModels && ui.mountModelsPanel
       ? el('div', { style: { display: 'contents' } }) : null;
-    root.append(sectionHead, card);
+    root.append(sectionHead, switchGuard?.element, card);
     if (modelsSlot) root.append(modelsSlot);
     root.append(statusEl);
     container.replaceChildren(root);
@@ -215,6 +218,32 @@
       });
     }
 
+    async function doSwitch(acctId) {
+      const targetAcct = accounts.find(a => a.id === acctId);
+      await runBusy(txt('正在切换账号…', 'Switching account…'), async () => {
+        setAccounts(await api.siwcActivate(acctId));
+        statusEl.textContent = txt(`已切换到 ${accountLabel(targetAcct || { id: acctId })}，后续请求使用该账号。`, `Switched to ${accountLabel(targetAcct || { id: acctId })}.`);
+        render();
+        await refreshQuota(false);
+        accountChanged();
+      });
+    }
+
+    async function handleSwitch(acct) {
+      if (typeof api.compactAdvisory === 'function') {
+        try {
+          const advisory = await api.compactAdvisory();
+          const guard = advisory?.switchGuard?.chatgpt;
+          if (guard && guard.maxPromptTokens > 0) {
+            switchGuard?.prompt(guard, acct.id);
+            return;
+          }
+        } catch { /* Proceed if advisory lookup fails. */ }
+      }
+      switchGuard?.clear();
+      await doSwitch(acct.id);
+    }
+
     function accountActionButtons(acct, info, isReady) {
       const items = [];
       if (isReady && api.siwcQuotaAuthorize) {
@@ -235,13 +264,7 @@
         }
       }
       if (!acct.active) {
-        items.push(btn(txt('切换', 'Switch'), () => void runBusy(txt('正在切换账号…', 'Switching account…'), async () => {
-          setAccounts(await api.siwcActivate(acct.id));
-          statusEl.textContent = txt(`已切换到 ${accountLabel(acct)}，后续请求使用该账号。`, `Switched to ${accountLabel(acct)}.`);
-          render();
-          await refreshQuota(false);
-          accountChanged();
-        }), 'ghost'));
+        items.push(btn(txt('切换', 'Switch'), () => { void handleSwitch(acct); }, 'ghost'));
       }
       if (acct.status !== 'unreadable') {
         items.push(btn(acct.status === 'connected' ? txt('重新授权', 'Reauthorize') : txt('重新登录', 'Sign in again'),
@@ -351,6 +374,9 @@
       }
       void refreshQuota(false);
     });
+    const offAdvisory = api.onCompactAdvisoryChange?.(next => {
+      if (!next?.switchGuard?.chatgpt) switchGuard?.clear();
+    });
     void Promise.all([refreshAccountsOnly(), refreshQuota(false)]);
 
     return {
@@ -359,8 +385,10 @@
         destroyed = true;
         siwcModels?.destroy();
         quotaState.clear();
+        switchGuard?.clear();
         window.removeEventListener('focus', onFocus);
         if (typeof offQuota === 'function') offQuota();
+        if (typeof offAdvisory === 'function') offAdvisory();
       },
     };
   }

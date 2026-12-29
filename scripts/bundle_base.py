@@ -191,6 +191,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'google-backup-import', 'google-remove', 'storage-warning',
         'siwc-accounts', 'siwc-add', 'siwc-signin', 'siwc-activate', 'siwc-remove',
         'siwc-cancel-signin', 'siwc-quota', 'siwc-quota-authorize', 'siwc-quota-disconnect', 'siwc-set-codex-bridge', 'siwc-open-usage',
+        'compact-advisory', 'dismiss-compact-advisory',
         'list', 'discover', 'save-discovered', 'test', 'remove', 'gemini-external-models',
         'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-cache-profile', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'set-placement', 'auto-review-get', 'auto-review-set', 'auto-review-test',
@@ -198,11 +199,15 @@ LAB_PRELOAD_SNIPPET = f"""
         'history-mode', 'set-history-mode',
         'subagent-models', 'set-subagent-models',
         'orchestrator-review', 'set-orchestrator-review',
+        'model-idle', 'set-model-idle',
         'proxy-state', 'set-proxy', 'refresh-proxy',
         'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
         'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
     ]);
-    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed', 'orchestrator-review-changed', 'open-panel']);
+    const EVENTS = new Set([
+        'google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed',
+        'orchestrator-review-changed', 'model-idle-changed', 'open-panel', 'compact-advisory-changed',
+    ]);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{
         invoke(command, ...args) {{
             if (!isLoopbackHttps() || !COMMANDS.has(command)) {{
@@ -502,7 +507,8 @@ def patch_language_server(app_root, *, wsl_nat=False):
             "        const env = { ...process.env, ...loginShellEnv };",
             f"""        const env = labLaunchEnv ?? {{ ...process.env, ...loginShellEnv }};
         env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = '{AUTH_SUCCESS_APP}';
-        const labReviewInterval = require('./lab/orchestrator-review.cjs').applyReviewIntervalEnv(env, require('electron').app.getPath('userData'));""",
+        const labReviewInterval = require('./lab/orchestrator-review.cjs').applyReviewIntervalEnv(env, require('electron').app.getPath('userData'));
+        require('./lab/clone-env.cjs').clearCloneCredentialEnv(env);""",
             "language-server environment",
         )
         source = replace_once(
@@ -864,6 +870,7 @@ def write_build_info(
         "wsl": bool(wsl),
         "googleImport": bool(google_import),
         "orchestratorReview": (platform_name, arch, antigravity_version) in REVIEW_CADENCE_LAYOUTS,
+        "cloneCredHome": False,
     }
     if not ssh:
         info["sshArches"] = []

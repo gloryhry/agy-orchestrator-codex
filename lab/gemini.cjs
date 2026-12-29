@@ -9,6 +9,7 @@ const { needsGeminiThoughtSignature, usesGeminiThinkingBudget } = require('./rea
 const { readGemini, geminiSignatureFrom } = require('./gemini-output.cjs');
 const { PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 const { orderedJsonValue } = require('./canonical-json.cjs');
+const { fitThinkingBudget } = require('./output-tokens.cjs');
 
 const GEMINI_THINKING_BUDGETS = Object.freeze({
   minimal: 1024, low: 4096, medium: 10240, high: 24576, xhigh: 32768, max: 32768,
@@ -42,7 +43,13 @@ function supportsGeminiMinimal(model) {
   return /^gemini-(?:.*flash|(?:4-)?helium(?:-|$))/i.test(normalizedModelName(model));
 }
 
-function thinkingConfigFor(model, effort) {
+function geminiMinThinkingBudget(model) {
+  if (/pro/i.test(normalizedModelName(model))) return 128;
+  if (/flash-lite/i.test(normalizedModelName(model))) return 512;
+  return 1;
+}
+
+function thinkingConfigFor(model, effort, outputLimit) {
   if (effort === 'none') {
     if (usesGeminiThinkingBudget(model) && !/pro/i.test(model)) {
       return { thinkingBudget: 0 };
@@ -52,10 +59,9 @@ function thinkingConfigFor(model, effort) {
   if (effort === undefined) return undefined;
   if (usesGeminiThinkingBudget(model)) {
     const cap = isGeminiFlash(model) ? 24576 : 32768;
-    return {
-      thinkingBudget: Math.min(GEMINI_THINKING_BUDGETS[effort] ?? GEMINI_THINKING_BUDGETS.low, cap),
-      includeThoughts: true,
-    };
+    const target = Math.min(GEMINI_THINKING_BUDGETS[effort] ?? GEMINI_THINKING_BUDGETS.low, cap);
+    const thinkingBudget = fitThinkingBudget(outputLimit, target, { minimum: geminiMinThinkingBudget(model) });
+    return { ...(thinkingBudget !== undefined && { thinkingBudget }), includeThoughts: true };
   }
   const base = normalizedModelName(model);
   let level;
@@ -253,7 +259,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
   if (config.topP != null) generationConfig.topP = config.topP;
   if (config.maxOutputTokens != null) generationConfig.maxOutputTokens = config.maxOutputTokens;
   if (config.stopSequences?.length) generationConfig.stopSequences = config.stopSequences;
-  const thinkingConfig = thinkingConfigFor(connection.model, reasoningEffort);
+  const thinkingConfig = thinkingConfigFor(connection.model, reasoningEffort, config.maxOutputTokens);
   if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
   if (Object.keys(generationConfig).length) payload.generationConfig = generationConfig;
   return payload;
@@ -261,7 +267,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
 
 async function generateGemini({
   connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase,
-  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay,
+  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
 }) {
   const url = `${geminiBaseUrl(connection?.baseUrl)}/models/${geminiModelPath(connection.model)}:streamGenerateContent?alt=sse`;
   const payload = requestFor(connection, request, reasoningEffort, cache);
@@ -275,9 +281,9 @@ async function generateGemini({
     method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
+    onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
   }, (response, emitChunk, providerIdle) => readGemini(response, emitChunk, {
-    onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
+    onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle, wire,
   }));
 }
 

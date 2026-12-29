@@ -654,6 +654,60 @@ test('a checkpoint sends every currently callable tool with its current schema',
   assert.deepEqual(resumed.request.tools[0].functionDeclarations, [original]);
 });
 
+test('planning-mode AUTO checkpoint keeps the warm tool list without flipping availability notices', () => {
+  const stability = new PromptStability();
+  const readTool = tool('read_file');
+  const writeTool = tool('write_file');
+  const editTool = tool('edit_file');
+  const exitPlan = tool('exit_plan_mode');
+  const allTools = [readTool, writeTool, editTool, exitPlan];
+  const contents = [
+    { role: 'user', parts: [{ text: 'Start planning.' }] },
+    { role: 'model', parts: [{ text: 'Plan step 1.' }] },
+    { role: 'user', parts: [{ text: 'Continue.' }] },
+  ];
+  const makeRequest = (mode, allowed) => agyRequest(BASE,
+    ['read_file', 'write_file', 'edit_file', 'exit_plan_mode'], {
+      sessionId: 's-plan',
+      contents,
+      toolConfig: { functionCallingConfig: { mode, allowedFunctionNames: allowed } },
+    });
+  const allowed = ['read_file', 'exit_plan_mode'];
+  const turn1 = stability.apply('c1', makeRequest('AUTO', allowed), { describeUnavailable: true, requestType: 'agent' });
+  const fullWireTools = requestFor({ model: 'gpt-test' }, turn1.request, 'low', turn1).tools;
+  assert.deepEqual(fullWireTools.map(item => item.name), allTools.map(item => item.name));
+  assert.deepEqual(turn1.historyUpdates, []);
+  assert.match(turn1.request.systemInstruction.parts.at(-1).text, /do not call them: write_file, edit_file/);
+  assert.deepEqual([...turn1.offered], allowed);
+
+  const checkpoint = stability.apply('c1', makeRequest('AUTO', allowed), {
+    describeUnavailable: true, requestType: 'checkpoint', preserveWarmTools: true,
+  });
+  assert.deepEqual(checkpoint.request.tools[0].functionDeclarations, allTools);
+  assert.deepEqual(checkpoint.allowedTools, allowed);
+  assert.deepEqual([...checkpoint.offered], allowed);
+  const checkpointWire = requestFor({ model: 'gpt-test' }, checkpoint.request, 'low', checkpoint);
+  assert.deepEqual(checkpointWire.tools, fullWireTools);
+  assert.deepEqual(checkpoint.historyUpdates, turn1.historyUpdates);
+  assert.equal(checkpoint.diagnostics.stabilityResetReason, undefined);
+  assert.equal(checkpoint.diagnostics.matchedPrefixCount, contents.length);
+
+  const omittedMode = stability.apply('c1', makeRequest(undefined, allowed), {
+    describeUnavailable: true, requestType: 'checkpoint', preserveWarmTools: true,
+  });
+  assert.deepEqual(omittedMode.request.tools[0].functionDeclarations, allTools);
+  assert.deepEqual(omittedMode.historyUpdates, turn1.historyUpdates);
+
+  // Without preserveWarmTools, host-provided allowedFunctionNames still narrow checkpoint tools.
+  const hostNarrowed = stability.apply('c1', makeRequest('AUTO', allowed), {
+    describeUnavailable: true, requestType: 'checkpoint', preserveWarmTools: false,
+  });
+  assert.deepEqual(hostNarrowed.request.tools[0].functionDeclarations.map(item => item.name), allowed);
+
+  const anyCheckpoint = stability.apply('c1', makeRequest('ANY', allowed), { describeUnavailable: true, requestType: 'checkpoint' });
+  assert.deepEqual(anyCheckpoint.request.tools[0].functionDeclarations.map(item => item.name), allowed);
+});
+
 test('checkpoint NONE ignores allowed function names on the Responses wire', () => {
   const stability = new PromptStability();
   stability.apply('c1', agyRequest(BASE, ['read_file']));

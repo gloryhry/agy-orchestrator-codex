@@ -144,21 +144,72 @@ function countPhaseTool(counts, name, allowed) {
   counts[key] = (counts[key] ?? 0) + 1;
 }
 
+const MAX_REPLAY_CHARS = 512 * 1024;
+const MAX_REPLAY_PARTS = 4096;
+
+function createReplayBuffer() {
+  const parts = [];
+  const rejected = [];
+  const responses = [];
+  let chars = 0;
+  let overflow = false;
+
+  function reserve(group) {
+    for (const part of group) {
+      chars += 64 + JSON.stringify(part).length;
+      if (chars > MAX_REPLAY_CHARS) return false;
+    }
+    return true;
+  }
+
+  function push(next, answers = []) {
+    if (overflow) return false;
+    // Reserve the entire batch before cloning any calls. Include signatures,
+    // serialized arguments and the local tool errors in the same budget.
+    const count = parts.length + responses.length + next.length + answers.length;
+    if (count > MAX_REPLAY_PARTS || !reserve(next) || !reserve(answers)) {
+      overflow = true;
+      parts.length = rejected.length = responses.length = 0;
+      return false;
+    }
+    for (const part of structuredClone(next)) {
+      parts.push(part);
+      if (part.functionCall) rejected.push(part);
+    }
+    responses.push(...answers);
+    return true;
+  }
+
+  return { parts, rejected, responses, push };
+}
+
+function safeCallIds(calls) {
+  const ids = calls.map(({ functionCall }) => functionCall.id);
+  return ids.every(id => typeof id === 'string' && id.length > 0) && new Set(ids).size === ids.length;
+}
+
 // Screens one reply stream. `screen` returns the chunk to forward, or undefined to hold it.
-function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, planning } = {}) {
+function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, planning, validator } = {}) {
   // Some native requests omit the tool table. Preserve that legacy behavior
   // for ordinary tools, but a phase transition always needs an explicit offer.
   const permits = name => allowed ? allowed.has(name) : name !== 'enter_plan_mode' && name !== 'exit_plan_mode';
-  const said = [];
-  const rejected = [];
+  const replay = createReplayBuffer();
+  const { rejected } = replay;
+  let held = false;
+  let forwardedTool = false;
   let dropped = 0;
   let blocked = false;
+  let validationFailures = 0;
+  let unofferedRejected = 0;
+
   return {
     rejected,
     get dropped() { return dropped; },
     get blocked() { return blocked; },
+    get validationFailures() { return validationFailures; },
+    get unofferedRejected() { return unofferedRejected; },
     screen(chunk) {
-      if (blocked) return;
+      if (blocked || held) return;
       const candidate = chunk.candidates?.[0];
       if (!candidate) return chunk;
       const parts = candidate.content?.parts || [];
@@ -168,34 +219,49 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
         if (phaseTools) countPhaseTool(phaseTools, functionCall.name, accepted);
         return !accepted;
       });
-      if (!mayCorrect && !unoffered.length) return chunk;
-      const kept = parts.filter(part => !unoffered.includes(part));
-      if (!unoffered.length || kept.some(part => part.functionCall)) {
-        if (mayCorrect) said.push(...structuredClone(kept.filter(part => !part.functionCall)));
-        if (!unoffered.length) return chunk;
-        dropped += unoffered.length;
-        return { ...chunk, candidates: [{ ...candidate, content: { ...candidate.content, parts: filterOfferedParts(parts, permits) } }] };
+      if (unoffered.length) {
+        const kept = parts.filter(part => !unoffered.includes(part));
+        if (kept.some(part => part.functionCall)) {
+          if (mayCorrect) replay.push(kept.filter(part => !part.functionCall));
+          forwardedTool = true;
+          dropped += unoffered.length;
+          return { ...chunk, candidates: [{ ...candidate, content: { ...candidate.content, parts: filterOfferedParts(parts, permits) } }] };
+        }
+        if (mayCorrect && replay.push(parts, unoffered.map(part => unavailableResult(part, planning)))) {
+          unofferedRejected += unoffered.length;
+        } else {
+          dropped += unoffered.length;
+          blocked = true;
+        }
+        return undefined;
       }
-      // Chat usage can arrive after the tool finish. Let the provider reader
-      // collect it without forwarding any more chunks or allowing a retry.
-      if (!mayCorrect) {
-        dropped += unoffered.length;
-        blocked = true;
-        return;
+      const calls = parts.filter(part => part.functionCall);
+      if (validator && calls.length && candidate.finishReason === 'STOP') {
+        const outcomes = calls.map(({ functionCall }) => validator.validate(functionCall.name, functionCall.args));
+        const invalid = outcomes.filter(outcome => outcome.status === 'invalid');
+        validationFailures += invalid.length;
+        if (invalid.length === calls.length && !forwardedTool && safeCallIds(calls)) {
+          const answers = calls.map(({ functionCall: { id, name } }, index) => ({
+            functionResponse: { id, name, response: { error: outcomes[index].message } },
+          }));
+          if (replay.push(parts, answers)) {
+            held = true;
+            return undefined;
+          }
+        }
       }
-      // Only unoffered calls: the reply goes on after Lab's answer, so its finish is held.
-      said.push(...structuredClone(kept));
-      rejected.push(...structuredClone(unoffered));
-      return undefined;
+      if (!calls.length && (mayCorrect || (validator && !candidate.finishReason))) replay.push(parts);
+      if (calls.length) forwardedTool = true;
+      return chunk;
     },
-    // The request that continues the reply after the unoffered calls were answered.
+    // The request that continues the reply after unoffered or invalid calls were answered.
     continued(request) {
       return {
         ...request,
         contents: [
           ...(request.contents || []),
-          { role: 'model', parts: [...said, ...rejected] },
-          { role: 'user', parts: rejected.map(part => unavailableResult(part, planning)) },
+          { role: 'model', parts: replay.parts },
+          { role: 'user', parts: replay.responses },
         ],
       };
     },

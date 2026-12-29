@@ -4,22 +4,17 @@ const { isTunnelSetupFailure } = require('./proxy-tunnel.cjs');
 
 const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
+const {
+  STARTUP_MODEL_IDLE_MINUTES,
+  getModelIdleSnapshot,
+} = require('./model-idle.cjs');
 
 const CONNECT_RETRIES = 5;
 const STREAM_RETRIES = 2;
 const EMPTY_OUTPUT_RETRIES = 1;
 const RETRY_DELAY_MS = 1000;
-const DEFAULT_MODEL_IDLE_MINUTES = 15;
-function resolveModelIdleMinutes(raw) {
-  if (raw === undefined) return DEFAULT_MODEL_IDLE_MINUTES;
-  if (raw.length > 0 && !/[^0-9]/.test(raw)) {
-    const minutes = Number(raw);
-    if (Number.isSafeInteger(minutes) && minutes >= 3 && minutes <= 15) return minutes;
-  }
-  console.warn(`[agy-lab] Ignoring invalid AGY_LAB_MODEL_IDLE_MINUTES; expected an integer from 3 to 15. Using ${DEFAULT_MODEL_IDLE_MINUTES} minutes.`);
-  return DEFAULT_MODEL_IDLE_MINUTES;
-}
-const MODEL_IDLE_MINUTES = resolveModelIdleMinutes(process.env.AGY_LAB_MODEL_IDLE_MINUTES);
+const SLOW_HEADER_RESET_MS = 90_000;
+const MODEL_IDLE_MINUTES = STARTUP_MODEL_IDLE_MINUTES;
 const MODEL_IDLE_MS = MODEL_IDLE_MINUTES * 60_000;
 const TRANSIENT_STREAM_CODES = new Set([
   'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE',
@@ -85,32 +80,45 @@ function reportTransportFailure(report, { stage, started, error, retry, httpStat
   });
 }
 
-function transportError(error, { avoidReplay, beforeSending, postSend, attempt }) {
+function transportError(error, { avoidReplay, beforeSending, postSend, attempt, repeatedSlowReset }) {
   if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string') return error;
   const cause = networkCause(error);
-  const message = cause ? `${error.message} (${cause})` : error.message;
-  if (!beforeSending && postSend) return new Error(`${message}。断连后已自动补试 ${postSend} 次，仍未收到响应。`, { cause: error });
-  if (avoidReplay && !beforeSending) return new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
-  if (attempt === 1) return new Error(message, { cause: error });
-  return new Error(`${message}，已自动重试 ${attempt - 1} 次`, { cause: error });
+  const base = cause ? `${error.message} (${cause})` : error.message;
+  let message;
+  if (!beforeSending && postSend) message = `${base}。断连后已自动补试 ${postSend} 次，仍未收到响应。`;
+  else if (avoidReplay && !beforeSending) message = `${base}。服务端可能已收到请求，本次未自动重发。`;
+  else if (attempt === 1) message = base;
+  else message = `${base}，已自动重试 ${attempt - 1} 次`;
+  if (repeatedSlowReset) {
+    message += '多次等待响应头时连接被重置，可能超过上游或代理的首包等待限制。可降低思考强度后重试，或检查代理。';
+  }
+  return new Error(message, { cause: error });
 }
 
 // Start at each POST, not at HTTP 200. Changing the system clock must not
 // shorten a quiet generation or let a stalled one run indefinitely.
-function createIdleDeadline(timeoutMs = MODEL_IDLE_MS) {
+function createIdleDeadline(timeoutMs = getModelIdleSnapshot().timeoutMs) {
+  const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : getModelIdleSnapshot().timeoutMs;
   let since = performance.now();
   return {
+    timeoutMs: limitMs,
     progress() { since = performance.now(); },
-    remaining(limit = timeoutMs) { return Math.ceil(limit - (performance.now() - since)); },
+    remaining(limit = limitMs) { return Math.ceil(limit - (performance.now() - since)); },
   };
 }
 
-async function awaitHeaders(send, url, init, timeoutMs = MODEL_IDLE_MS) {
+function idleTimeoutMinutes(timeoutMs) {
+  return Number.isFinite(timeoutMs) && timeoutMs >= 60_000 && timeoutMs % 60_000 === 0
+    ? Math.round(timeoutMs / 60_000) : null;
+}
+
+async function awaitHeaders(send, url, init, timeoutMs = getModelIdleSnapshot().timeoutMs) {
   const deadline = new AbortController();
   const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
   const timer = setTimeout(() => {
-    const message = timeoutMs === MODEL_IDLE_MS
-      ? `等待模型服务响应超时，${MODEL_IDLE_MINUTES} 分钟内未收到响应头。`
+    const minutes = idleTimeoutMinutes(timeoutMs);
+    const message = minutes !== null
+      ? `等待模型服务响应超时，${minutes} 分钟内未收到响应头。`
       : '等待模型服务响应头超时。';
     deadline.abort(Object.assign(new Error(message), {
       code: 'MODEL_HEADERS_TIMEOUT',
@@ -152,12 +160,21 @@ async function postStream(url, init, {
       const beforeSending = Boolean(error?.cause && failedBeforeSending(error.cause));
       // A host blocked even on an empty heartbeat cannot safely receive a
       // replay. Preserve retries for failures known to precede any upload.
-      const retry = !beforeSending && canRetryStream?.() === false ? undefined
+      let retry = !beforeSending && canRetryStream?.() === false ? undefined
         : retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt, connectRetries });
+      const slowHeaderReset = avoidReplay && !beforeSending && error?.cause?.code === 'ECONNRESET'
+        && performance.now() - started >= SLOW_HEADER_RESET_MS;
+      if (slowHeaderReset) {
+        budget.slowHeaderResets = (budget.slowHeaderResets ?? 0) + 1;
+        if (budget.slowHeaderResets >= 2) retry = undefined;
+      }
+      const repeatedSlowReset = (budget.slowHeaderResets ?? 0) >= 2;
       reportTransportFailure(onTransportFailure, {
         stage: beforeSending ? 'connect' : 'awaiting_headers', started, error, retry,
       });
-      if (!retry) throw transportError(error, { avoidReplay, beforeSending, postSend: budget.postSend, attempt });
+      if (!retry) {
+        throw transportError(error, { avoidReplay, beforeSending, postSend: budget.postSend, attempt, repeatedSlowReset });
+      }
       let retryCount;
       if (beforeSending) retryCount = ++connectRetries;
       else retryCount = bounded ? ++budget.postSend : attempt;
@@ -169,5 +186,5 @@ async function postStream(url, init, {
 
 module.exports = {
   postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
-  createIdleDeadline, MODEL_IDLE_MINUTES, MODEL_IDLE_MS,
+  createIdleDeadline, idleTimeoutMinutes, MODEL_IDLE_MINUTES, MODEL_IDLE_MS, SLOW_HEADER_RESET_MS,
 };

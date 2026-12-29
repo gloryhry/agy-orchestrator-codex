@@ -1,7 +1,7 @@
 'use strict';
 
 const { MAX_BODY } = require('./http-body.cjs');
-const { createIdleDeadline, MODEL_IDLE_MINUTES } = require('./provider-transport.cjs');
+const { createIdleDeadline, idleTimeoutMinutes } = require('./provider-transport.cjs');
 
 const SSE_FIELDS = ['data', 'event', 'id', 'retry'];
 
@@ -93,13 +93,17 @@ function terminalAtDisconnect(framer, validator, recoverTerminalFrame, error) {
   if (frame && recoverTerminalFrame(frame, error)) return { ...frame, recoveredTerminal: true };
 }
 
-async function readWithIdleTimeout(reader, timeoutMs, signal, trailer) {
+async function readWithIdleTimeout(reader, timeoutMs, signal, trailer, configuredTimeoutMs) {
   signal?.throwIfAborted();
-  const timeoutError = () => Object.assign(new Error(trailer
-    ? '等待模型用量信息超时。'
-    : `模型服务已连续 ${MODEL_IDLE_MINUTES} 分钟未返回有效数据，已停止等待。`), {
-    code: 'MODEL_STREAM_IDLE_TIMEOUT',
-  });
+  const timeoutError = () => {
+    const minutes = idleTimeoutMinutes(configuredTimeoutMs);
+    const message = trailer
+      ? '等待模型用量信息超时。'
+      : minutes !== null
+        ? `模型服务已连续 ${minutes} 分钟未返回有效数据，已停止等待。`
+        : '模型服务未返回有效数据，已停止等待。';
+    return Object.assign(new Error(message), { code: 'MODEL_STREAM_IDLE_TIMEOUT' });
+  };
   if (timeoutMs <= 0) throw timeoutError();
   let timer;
   let abort;
@@ -135,7 +139,9 @@ async function* readFrames(body, {
       try {
         // Only optional usage metadata may still be missing after a confirmed Chat finish.
         const trailer = awaitingTrailer?.();
-        read = await readWithIdleTimeout(reader, idle.remaining(trailer ? 10_000 : undefined), signal, trailer);
+        read = await readWithIdleTimeout(
+          reader, idle.remaining(trailer ? 10_000 : undefined), signal, trailer, idle.timeoutMs,
+        );
       } catch (error) {
         signal?.throwIfAborted();
         const terminal = framer && terminalAtDisconnect(framer, validator, recoverTerminalFrame, error);

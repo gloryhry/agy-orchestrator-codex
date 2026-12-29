@@ -4,6 +4,7 @@
 // separate from the current run's detailed tool catalogue and request inventory.
 const fs = require('node:fs');
 const path = require('node:path');
+const { FINISH_CATEGORIES, RECOVERY_REASONS } = require('./generation-finish.cjs');
 
 const DAY_MS = 86_400_000;
 const FILE_BYTES = 2 * 1024 * 1024;
@@ -12,11 +13,16 @@ const TOKEN_FIELDS = ['promptTokens', 'cachedTokens', 'outputTokens', 'reasoning
 const COUNTS = [
   'generations', 'postAttempts', 'usageReports', 'unofferedCalls', 'recoveredToolCalls', 'hostKeepalives', 'durationMs',
   'contentsCount', 'matchedPrefixCount', 'systemUpdateBytes', 'unreportedPromptTokens', ...TOKEN_FIELDS,
+  'hostOutputLimit', 'providerOutputLimit', 'effectiveOutputLimit', 'thinkingBudget',
+  'toolValidationFailures', 'toolCorrectionAttempts',
 ];
 const FLAGS = ['cancelled', 'failed', 'sessionSingleTool', 'recoveredTerminal', 'hostRetryHint'];
+const STATE_FLAGS = ['visibleOutput', 'reasoningOutput', 'recoveryApplied'];
+const ENUMS = { finishCategory: FINISH_CATEGORIES, recoveryReason: RECOVERY_REASONS };
 const RESETS = new Set(['checkpoint_partial', 'checkpoint_reset', 'rewind_failed', 'large_system_change']);
 const STAGES = new Set(['connect', 'awaiting_headers', 'http_response', 'response_stream', 'host_write']);
 const RETRIES = new Set(['connect', 'before_response', 'read_reset', 'stream_reset', 'empty_output', 'invalid_tool_args']);
+const FAILURE_CODES = new Set(['ECONNRESET']);
 
 function counts(row, keys) {
   return Object.fromEntries(keys.filter(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
@@ -26,6 +32,10 @@ function counts(row, keys) {
 function record(call) {
   const row = { at: call.at, ...counts(call, COUNTS) };
   for (const flag of FLAGS) if (call[flag] === true) row[flag] = true;
+  for (const flag of STATE_FLAGS) if (typeof call[flag] === 'boolean') row[flag] = call[flag];
+  for (const [key, allowed] of Object.entries(ENUMS)) {
+    if (allowed.has(call[key])) row[key] = call[key];
+  }
   if (/^[0-9a-f]{8}$/.test(call.session)) row.session = call.session;
   for (const key of ['system', 'tools']) {
     if (/^[0-9a-f]{16}$/.test(call[key])) row[key] = call[key];
@@ -42,9 +52,10 @@ function record(call) {
   }
   if (call.transportFailures) {
     row.failures = call.transportFailures.map(item => ({
-      ...counts(item, ['attempt', 'httpStatus']),
+      ...counts(item, ['attempt', 'httpStatus', 'elapsedMs']),
       ...(STAGES.has(item.stage) && { stage: item.stage }),
       ...(RETRIES.has(item.retry) && { retry: item.retry }),
+      ...(FAILURE_CODES.has(item.code) && { code: item.code }),
     }));
   }
   return row;

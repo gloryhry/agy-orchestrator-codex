@@ -1386,3 +1386,66 @@ test('desktop pairs each Google request with its own SSE across external turns w
   assert.equal(trace[1].matchedContents, 1);
   assert.equal(trace[2].firstChangedContent, 1);
 });
+
+test('onNativeGeneration reports native prompt usage without polluting nativeCacheCalls', async context => {
+  const message = value => 'data: ' + JSON.stringify({ response: value }) + '\r\n\r\n';
+  const sse = message({ usageMetadata: { promptTokenCount: 230000, cachedContentTokenCount: 0 } })
+    + message({ candidates: [{ finishReason: 'STOP' }] }) + 'data: [DONE]\r\n\r\n';
+  const events = [];
+  const { proxy } = await fixture(context, (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(sse);
+  }, { matches: () => false }, {
+    observeNativeCache: true,
+    onNativeGeneration: event => events.push(event),
+  });
+  const body = JSON.stringify({
+    model: 'gemini-4-neon-high', requestType: 'agent', project: 'p1',
+    request: {
+      labels: { cascade_id: 'conv-google', trajectory_id: 't1' }, sessionId: 's1',
+      contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+    },
+  });
+  const response = await fetch(proxy.url + '/v1internal:streamGenerateContent?alt=sse', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer google-tok' }, body,
+  });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(events, [{
+    conversationId: 'conv-google', model: 'gemini-4-neon-high', requestType: 'agent',
+    promptTokens: 230000, completed: true,
+  }]);
+  const row = proxy.inventory.snapshot().find(r => r.path === '/v1internal:streamGenerateContent');
+  assert.equal(row.nativeCacheCalls.length, 1);
+  assert.equal(row.nativeCacheCalls[0].promptTokens, 230000);
+  assert.ok(row.nativeCacheCalls.every(Boolean));
+});
+
+test('onNativeGeneration callback does not record undefined nativeCacheCalls when native cache observation is off', async context => {
+  const message = value => 'data: ' + JSON.stringify({ response: value }) + '\r\n\r\n';
+  const sse = message({ usageMetadata: { promptTokenCount: 215000, cachedContentTokenCount: 0 } })
+    + message({ candidates: [{ finishReason: 'STOP' }] }) + 'data: [DONE]\r\n\r\n';
+  const events = [];
+  const { proxy } = await fixture(context, (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(sse);
+  }, { matches: () => false }, { onNativeGeneration: event => events.push(event) });
+  const body = JSON.stringify({
+    model: 'gemini-4-neon-high', requestType: 'checkpoint', project: 'p1',
+    request: {
+      labels: { cascade_id: 'conv-google-2' }, sessionId: 's1',
+      contents: [{ role: 'user', parts: [{ text: 'compact' }] }],
+    },
+  });
+  const response = await fetch(proxy.url + '/v1internal:streamGenerateContent?alt=sse', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer google-tok' }, body,
+  });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(events, [{
+    conversationId: 'conv-google-2', model: 'gemini-4-neon-high', requestType: 'checkpoint',
+    promptTokens: 215000, completed: true,
+  }]);
+  const row = proxy.inventory.snapshot().find(r => r.path === '/v1internal:streamGenerateContent');
+  assert.equal(row.nativeCacheCalls, undefined);
+});

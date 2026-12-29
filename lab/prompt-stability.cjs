@@ -199,7 +199,7 @@ class PromptStability {
 
   applyRequest(connectionId, request, {
     describeUnavailable = false, keepToolsWhenEmpty = true, sessionOnly = false, sessionId = request.sessionId, requestType,
-    ignorePlainThoughts = sessionOnly, normalizeToolJson = true, isolateTools = Boolean(sessionId),
+    ignorePlainThoughts = sessionOnly, normalizeToolJson = true, isolateTools = Boolean(sessionId), preserveWarmTools = false,
   } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
@@ -242,8 +242,9 @@ class PromptStability {
       if (!prepared) return fallback();
       ({ session, hashes, tools } = prepared);
       if (!offered.length) toolConfig = withoutToolNameFilter(toolConfig, 'NONE');
-      // A gateway without allowed_tools must not be forced to choose a stale tool.
-      if (describeUnavailable && mode !== 'NONE' && (mode === 'ANY' || requested.size)) {
+      // A gateway without allowed_tools must not be forced to choose a stale tool,
+      // except when Lab's own read-only planning gate narrowed an unrestricted AUTO step.
+      if (describeUnavailable && mode !== 'NONE' && (mode === 'ANY' || (requested.size && !preserveWarmTools))) {
         tools = tools.filter(tool => allowed.has(tool.name));
       }
     } else {

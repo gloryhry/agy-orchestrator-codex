@@ -29,6 +29,9 @@
         siwcSetCodexBridge: enabled => call('siwc-set-codex-bridge', enabled),
         siwcOpenUsage: () => call('siwc-open-usage'),
         onSiwcQuotaChange: fn => bridge.on('siwc-quota-changed', fn),
+        compactAdvisory: () => call('compact-advisory'),
+        dismissCompactAdvisory: id => call('dismiss-compact-advisory', id),
+        onCompactAdvisoryChange: fn => bridge.on('compact-advisory-changed', fn),
         list: () => call('list'),
         discover: input => call('discover', input),
         saveDiscovered: input => call('save-discovered', input),
@@ -57,6 +60,9 @@
         orchestratorReview: () => call('orchestrator-review'),
         setOrchestratorReview: value => call('set-orchestrator-review', value),
         onOrchestratorReviewChange: fn => bridge.on('orchestrator-review-changed', fn),
+        modelIdle: () => call('model-idle'),
+        setModelIdle: value => call('set-model-idle', value),
+        onModelIdleChange: fn => bridge.on('model-idle-changed', fn),
         proxyState: () => call('proxy-state'),
         setProxy: input => call('set-proxy', input),
         refreshProxy: () => call('refresh-proxy'),
@@ -251,10 +257,55 @@
     };
   }
 
+  function createSwitchGuard(txt, { onConfirm } = {}) {
+    let pendingTarget = null;
+    const message = el('div', { className: 'agy-lab-grow agy-lab-switch-guard-text' });
+    const cancelBtn = btn(txt('取消', 'Cancel'), () => clear(), 'ghost');
+    const confirmBtn = btn(txt('仍然切换', 'Switch anyway'), () => {
+      const target = pendingTarget;
+      clear();
+      onConfirm?.(target);
+    }, 'warning');
+    const element = el('div', {
+      className: 'agy-lab-ui agy-lab-switch-guard',
+      role: 'alert',
+      hidden: true,
+      dataset: { testid: 'agy-lab-switch-guard' },
+    },
+    el('span', { className: 'agy-lab-compact-hint-dot', 'aria-hidden': 'true' }),
+    message,
+    el('div', { className: 'agy-lab-toolbar' }, cancelBtn, confirmBtn));
+
+    function clear() {
+      pendingTarget = null;
+      element.hidden = true;
+    }
+
+    function prompt(guard, target = null) {
+      if (!guard || !Number.isFinite(guard.maxPromptTokens)) return clear();
+      pendingTarget = target;
+      const ctx = formatCompact(guard.maxPromptTokens);
+      const count = Number.isFinite(guard.count) ? guard.count : 1;
+      const head = count > 1
+        ? txt(`有 ${count} 个会话上下文偏高（最高 ${ctx}），直接切号后新账号需冷启动重算。建议先 `, `${count} conversations have high context (up to ${ctx}). Switching now loses prompt cache; consider running `)
+        : txt(`当前会话上下文已达 ${ctx}，直接切号后新账号需冷启动重算。建议先 `, `Active conversation context is at ${ctx}. Switching now loses prompt cache; consider running `);
+      const tail = txt(' 再切换。', ' first.');
+      message.replaceChildren(
+        document.createTextNode(head),
+        el('code', null, '/compact'),
+        document.createTextNode(tail),
+      );
+      element.hidden = false;
+    }
+
+    return { element, prompt, clear, isOpen: () => !element.hidden };
+  }
+
   Object.assign(ui, {
     createLabApi,
     createGoogleImportPreview,
     createQuotaSnapshotState,
+    createSwitchGuard,
     el,
     svgIcon,
     btn,

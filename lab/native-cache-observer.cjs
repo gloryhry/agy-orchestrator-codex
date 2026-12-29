@@ -136,4 +136,4 @@ function createNativeCacheObserver() {
   };
 }
 
-module.exports = { createNativeCacheObserver };
+module.exports = { createNativeCacheObserver, readUsage };

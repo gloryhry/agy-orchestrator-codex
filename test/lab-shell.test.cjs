@@ -51,6 +51,7 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     'lab-panel-env.js',
     'lab-panel-subagents.js',
     'lab-panel-popover.js',
+    'lab-panel-compact-hint.js',
     'lab-standalone-host.js',
   ]) {
     const src = fs.readFileSync(path.join(LAB_DIR, name), 'utf8');
@@ -68,11 +69,13 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   assert.match(standaloneBundle, /agy-lab-panel-style/);
   assert.match(standaloneBundle, /agy-lab-nav-trigger/);
   assert.match(standaloneBundle, /agy-lab-ui-ready/);
+  assert.doesNotMatch(standaloneBundle, /lab-panel-clones\.js|lab-panel-bot\.js/);
 
   const powertoolsBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: true });
   assert.doesNotThrow(() => new vm.Script(powertoolsBundle, { filename: 'lab-powertools-bundle.js' }));
   assert.match(powertoolsBundle, /agy-lab-panel-style/);
   assert.doesNotMatch(powertoolsBundle, /agy-lab-nav-trigger/, 'Powertools bundle must not mount standalone sidebar trigger');
+  assert.doesNotMatch(powertoolsBundle, /lab-panel-clones\.js|lab-panel-bot\.js/);
 
   // Execute the shared UI bundle inside a minimal browser-like sandbox and confirm every mounter registers.
   const styleNode = { id: '', textContent: '' };
@@ -161,7 +164,7 @@ test('standalone legacy Models route opens Accounts & Models with a separate API
     },
   });
   run('lab-standalone-host.js');
-  for (const tab of ['models', 'accounts']) {
+  for (const tab of ['models', 'accounts', 'clones', 'bot']) {
     openPanel({ tab });
     const tabs = descendants(document.body).filter(node => node.attrs.role === 'tab');
     assert.deepEqual(tabs.map(node => node.textContent), ['Accounts & Models', 'Environment & Tools']);
@@ -1839,4 +1842,242 @@ test('env panel mounts Orchestrator scheduled review controls with recommended 4
 
   handle.destroy();
   assert.equal(unsubscribed, true);
+});
+
+test('lab-panel-compact-hint mounts above the composer for matching conversation panes and supports dismissal', async () => {
+  const coreSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-core.js'), 'utf8');
+  const hintSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-compact-hint.js'), 'utf8');
+  const PANES_SELECTOR = '[data-testid="conversation-view"][data-cascade-id], [data-testid="side-question-tab-conversation"][data-cascade-id]';
+
+  class PaneNode {
+    constructor(tag, attrs = {}) {
+      this.tagName = tag;
+      this.attrs = { ...attrs };
+      this.dataset = {};
+      this.style = {};
+      this.children = [];
+      this.parentElement = null;
+      this.className = '';
+      this._text = '';
+      this.listeners = new Map();
+    }
+    addEventListener(type, fn) { this.listeners.set(type, fn); }
+    removeEventListener(type) { this.listeners.delete(type); }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k]; }
+    append(...items) {
+      for (const item of items) {
+        if (item == null) continue;
+        if (typeof item === 'string') { this._text += item; continue; }
+        item.parentElement = this;
+        this.children.push(item);
+      }
+    }
+    appendChild(item) { this.append(item); return item; }
+    insertBefore(item, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      item.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, item);
+      else this.children.push(item);
+      return item;
+    }
+    replaceChildren(...items) { this.children = []; this._text = ''; this.append(...items); }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      this.parentElement = null;
+    }
+    get lastElementChild() { return this.children[this.children.length - 1] || null; }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+    }
+    get textContent() {
+      return (this._text || '') + this.children.map(c => (typeof c === 'string' ? c : (c.textContent || ''))).join('');
+    }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (typeof child === 'string' || !child.attrs) continue;
+        if (sel === '[data-agy-lab-compact-hint]' && child.attrs['data-agy-lab-compact-hint']) return child;
+        if (sel === '[data-testid="agent-input-box"]' && child.attrs['data-testid'] === 'agent-input-box') return child;
+        if (sel === '[aria-label="Message input"], [data-agy-original-aria-label="Message input"]'
+            && (child.attrs['aria-label'] === 'Message input' || child.attrs['data-agy-original-aria-label'] === 'Message input')) return child;
+        const found = child.querySelector(sel);
+        if (found) return found;
+      }
+      return null;
+    }
+  }
+
+  const conv1 = new PaneNode('div', { 'data-testid': 'conversation-view', 'data-cascade-id': 'conv-1' });
+  const conv1Body = new PaneNode('div');
+  const conv1Composer = new PaneNode('div');
+  const conv1Input = new PaneNode('div', { 'data-testid': 'agent-input-box' });
+  conv1Composer.append(conv1Input);
+  conv1Body.append(conv1Composer);
+  conv1.append(conv1Body);
+
+  const conv2 = new PaneNode('div', { 'data-testid': 'conversation-view', 'data-cascade-id': 'conv-2' });
+  const conv2Body = new PaneNode('div');
+  const conv2Composer = new PaneNode('div');
+  conv2Composer.append(new PaneNode('div', { 'data-testid': 'agent-input-box' }));
+  conv2Body.append(conv2Composer);
+  conv2.append(conv2Body);
+
+  const panes = [conv1, conv2];
+  const baseItem = {
+    conversationId: 'conv-1', channel: 'chatgpt', promptTokens: 220_000,
+    remainingFraction: 0.15, remainingPercent: 15, window: '5h',
+    limitReached: false, dismissed: false, updatedAt: 100,
+  };
+  const initialSnapshot = { conversations: { 'conv-1': baseItem }, switchGuard: { chatgpt: null, google: null } };
+  let advisoryChangeCb = null;
+  let mutationCb = null;
+  const dismissCalls = [];
+  const sandbox = {
+    window: null, top: null, globalThis: null,
+    location: { protocol: 'https:', hostname: '127.0.0.1' },
+    navigator: { language: 'zh-CN' },
+    MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
+    Promise, Set, JSON, Number, String, Array, Object, Math, Date,
+    document: {
+      documentElement: { lang: 'zh-CN' },
+      createElement: tag => new PaneNode(tag),
+      createElementNS: (_ns, tag) => new PaneNode(tag),
+      createTextNode: text => { const node = new PaneNode('#text'); node._text = String(text); return node; },
+      querySelectorAll: sel => (sel === PANES_SELECTOR ? panes : []),
+    },
+    __agyLabBridge: {
+      invoke: async (cmd, ...args) => {
+        if (cmd === 'compact-advisory') return initialSnapshot;
+        if (cmd === 'dismiss-compact-advisory') { dismissCalls.push(...args); return null; }
+        throw new Error('unexpected command ' + cmd);
+      },
+      on: (ev, fn) => { if (ev === 'compact-advisory-changed') advisoryChangeCb = fn; return () => {}; },
+    },
+  };
+  sandbox.window = sandbox.top = sandbox.globalThis = sandbox;
+  vm.runInNewContext(coreSrc, sandbox);
+  vm.runInNewContext(hintSrc, sandbox);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const hint = conv1.querySelector('[data-agy-lab-compact-hint]');
+  assert.ok(hint, 'hint mounts in the matching conversation pane');
+  assert.equal(hint.parentElement, conv1Composer);
+  assert.equal(conv1Composer.children[0], hint, 'hint sits immediately above composer input');
+  assert.equal(conv1Composer.children[1], conv1Input);
+  assert.equal(hint.dataset.tone, 'warning');
+  assert.equal(hint.textContent,
+    '5h 额度剩余 15% · 上下文 220K，建议及时 /compact 以减少切号后产生大量的额外消耗');
+  assert.equal(conv2.querySelector('[data-agy-lab-compact-hint]'), null, 'other conversations stay untouched');
+
+  // Unrelated mutations do not duplicate the hint.
+  mutationCb();
+  assert.equal(conv1Composer.children.filter(c => c.attrs?.['data-agy-lab-compact-hint']).length, 1);
+
+  // <=10% switches to critical tone and updates the percentage in place.
+  advisoryChangeCb({
+    conversations: { 'conv-1': { ...baseItem, remainingFraction: 0.08, remainingPercent: 8 } },
+    switchGuard: { chatgpt: null, google: null },
+  });
+  const updated = conv1.querySelector('[data-agy-lab-compact-hint]');
+  assert.equal(updated, hint);
+  assert.equal(updated.dataset.tone, 'critical');
+  assert.match(updated.textContent, /5h 额度剩余 8%/);
+
+  // Dismiss button removes the hint optimistically and notifies the main process.
+  const closeBtn = findNode(updated, node => node.tagName === 'button');
+  assert.ok(closeBtn && !closeBtn.textContent.trim(), 'dismiss button is icon-only');
+  closeBtn.listeners.get('click')({ stopPropagation() {} });
+  assert.equal(conv1.querySelector('[data-agy-lab-compact-hint]'), null);
+  assert.deepEqual(dismissCalls, ['conv-1']);
+
+  // Resending the stale non-dismissed snapshot before main replies must not remount.
+  advisoryChangeCb(initialSnapshot);
+  assert.equal(conv1.querySelector('[data-agy-lab-compact-hint]'), null);
+
+  // Completed compaction clears the conversation and hint.
+  advisoryChangeCb({ conversations: {}, switchGuard: { chatgpt: null, google: null } });
+  assert.equal(conv1.querySelector('[data-agy-lab-compact-hint]'), null);
+});
+
+test('Google account switch warns before switching when active conversation context is large', async t => {
+  const { sandbox, run, document } = rendererFixture();
+  run('lab-panel-google.js');
+  const switched = [];
+  let guard = { switchGuard: { google: { count: 1, maxPromptTokens: 220000 } } };
+  const accountsFor = active => ['a@example.test', 'b@example.test'].map(email => ({
+    email, current: email === active,
+  }));
+  const api = {
+    googleAccounts: async () => ({ supported: true, importAvailable: false, accounts: accountsFor('a@example.test') }),
+    googleSwitch: async email => {
+      switched.push(email);
+      return { supported: true, importAvailable: false, accounts: accountsFor(email) };
+    },
+    compactAdvisory: async () => guard,
+  };
+  const panel = sandbox.__agyLabUi.mountGoogleAccounts(document.body, { api, lang: 'zh-CN' });
+  t.after(() => panel.destroy());
+  await new Promise(setImmediate);
+
+  const guardEl = findNode(document.body, node => node.dataset.testid === 'agy-lab-switch-guard');
+  assert.ok(guardEl && guardEl.hidden === true);
+  findButton(document.body, '切换').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.deepEqual(switched, []);
+  assert.equal(guardEl.hidden, false);
+  assert.match(guardEl.textContent, /当前会话上下文已达 220K/);
+  assert.match(guardEl.textContent, /\/compact/);
+
+  findButton(guardEl, '取消').listeners.get('click')();
+  assert.equal(guardEl.hidden, true);
+  assert.deepEqual(switched, []);
+
+  findButton(document.body, '切换').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.equal(guardEl.hidden, false);
+  findButton(guardEl, '仍然切换').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.deepEqual(switched, ['b@example.test']);
+  assert.equal(guardEl.hidden, true);
+
+  guard = { switchGuard: { google: null } };
+  findButton(document.body, '切换').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.deepEqual(switched, ['b@example.test', 'a@example.test']);
+});
+
+test('ChatGPT account switch warns before switching when active conversation context is large', async t => {
+  const { sandbox, run, document } = rendererFixture();
+  run('lab-panel-chatgpt.js');
+  const activated = [];
+  const guard = { switchGuard: { chatgpt: { count: 1, maxPromptTokens: 240000 } } };
+  const accountsFor = active => ['acct-a', 'acct-b'].map(id => ({
+    id, active: id === active, sharing: true, status: 'connected', account: { email: `${id}@example.test` },
+  }));
+  const api = {
+    siwcAccounts: async () => accountsFor('acct-a'),
+    siwcQuota: async () => ({ accounts: [] }),
+    siwcActivate: async id => { activated.push(id); return accountsFor(id); },
+    compactAdvisory: async () => guard,
+  };
+  const panel = sandbox.__agyLabUi.mountChatgptAccounts(document.body, { api, lang: 'zh-CN', includeModels: false });
+  t.after(() => panel.destroy());
+  await new Promise(setImmediate);
+
+  const guardEl = findNode(document.body, node => node.dataset.testid === 'agy-lab-switch-guard');
+  assert.ok(guardEl && guardEl.hidden === true);
+  const rowB = findNode(document.body, node => node.dataset.testid === 'agy-lab-chatgpt-row-acct-b');
+  findButton(rowB, '切换').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.deepEqual(activated, []);
+  assert.equal(guardEl.hidden, false);
+  assert.match(guardEl.textContent, /当前会话上下文已达 240K/);
+  assert.match(guardEl.textContent, /\/compact/);
+  findButton(guardEl, '仍然切换').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.deepEqual(activated, ['acct-b']);
+  assert.equal(guardEl.hidden, true);
 });

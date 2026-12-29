@@ -46,7 +46,8 @@ async function start(t, settings, geminiRest = false, paused = false) {
     source.enqueue(Buffer.from('data: ' + data + '\n\n'));
     await nextTurn();
   }
-  return { blocks, post, response, result, send, get cancelled() { return cancelled; } };
+  const close = () => { try { source.close(); } catch { /* already closed */ } };
+  return { blocks, post, response, result, send, close, get cancelled() { return cancelled; } };
 }
 
 for (const heartbeat of [false, true]) {
@@ -273,3 +274,156 @@ for (const [label, settings, updates] of [
     assert.equal(call.usage.cachedContentTokenCount, 1200, 'usage accounting still records the cache update');
   });
 }
+
+test('subscription pre-header resets emit actual retry counts and clear once headers arrive', async t => {
+  let posts = 0;
+  mockUpstream(t, async () => {
+    posts++;
+    if (posts <= 2) {
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET', syscall: 'read', message: 'read ECONNRESET' } });
+    }
+    return new Response([
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'OK' })}`,
+      `data: ${JSON.stringify({ type: 'response.completed', response: {
+        status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
+      } })}`,
+    ].join('\n\n') + '\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const connection = { id: '0f1e2d3c-4b5a-4968-8776-655443322110', apiKey: 'test-key', ...subscription };
+  const { id: model } = variantsFor(connection)[0];
+  const updates = [];
+  let ended = false;
+  const activity = {
+    begin({ conversationId }) {
+      assert.equal(conversationId, 'conv-retry');
+      return { update(update) { updates.push(update); }, end() { ended = true; } };
+    },
+  };
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection, signatures: new SignatureStore(),
+    activity,
+    generate: options => generate({ ...options, streamRetryDelay: 0 }),
+  });
+  const response = new PassThrough();
+  response.writeHead = status => { response.statusCode = status; response.headersSent = true; };
+  const blocks = [];
+  response.on('data', bytes => blocks.push(bytes.toString()));
+  const call = await route.handle({ model, cascadeId: 'conv-retry', request: {
+    contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+  } }, response, { geminiRest: true });
+  assert.equal(posts, 3);
+  assert.equal(call.failed, undefined);
+  assert.equal(ended, true);
+  assert.deepEqual(updates, [
+    { phase: 'retrying', retryCount: 1 },
+    { phase: 'retrying', retryCount: 2 },
+    { phase: 'waiting-model' },
+    { phase: 'streaming' },
+  ]);
+  assert.match(blocks.join(''), /OK/);
+});
+
+test('subscription EOF after output_item.done over the replay deadline stops without a host 503', async t => {
+  const run = await start(t, subscription, true);
+  t.mock.timers.tick(5_000);
+  await run.send({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'partial' });
+  await run.send({ type: 'response.output_item.done', output_index: 0,
+    item: { type: 'message', content: [{ type: 'output_text', text: 'partial' }] } });
+  t.mock.timers.tick(898_000);
+  run.close();
+  await nextTurn();
+  const call = await run.result;
+  assert.equal(run.post.mock.callCount(), 1);
+  assert.equal(call.failed, true);
+  assert.equal(call.cancelled, undefined);
+  assert.equal(call.hostRetryHint, undefined);
+  const block = run.blocks.at(-1);
+  const { error } = JSON.parse(block.slice(6));
+  assert.equal(error.code, 400);
+  assert.equal(error.status, 'FAILED_PRECONDITION');
+  assert.match(error.message, /The model stream ended before a finish event/);
+  assert.match(error.message, /last_event=response\.output_item\.done/);
+  assert.match(error.message, /end=EOF/);
+  assert.match(error.message, /本次等待较长，已停止自动重试/);
+});
+
+test('subscription EOF with no output after the replay deadline does not resend locally', async t => {
+  const run = await start(t, subscription, true);
+  t.mock.timers.tick(5 * MINUTE + 1_000);
+  await run.send({ type: 'response.output_item.added', output_index: 0,
+    item: { type: 'reasoning', id: 'rs_1', summary: [], content: [] } });
+  run.close();
+  await nextTurn();
+  const call = await run.result;
+  assert.equal(run.post.mock.callCount(), 1);
+  assert.equal(call.failed, true);
+  assert.equal(call.cancelled, undefined);
+  assert.equal(call.hostRetryHint, undefined);
+  const block = run.blocks.at(-1);
+  const { error } = JSON.parse(block.slice(6));
+  assert.equal(error.code, 400);
+  assert.equal(error.status, 'FAILED_PRECONDITION');
+  assert.match(error.message, /end=EOF/);
+  assert.match(error.message, /本次等待较长，已停止自动重试/);
+});
+
+test('subscription partial stream EOF before the replay deadline still suggests host retry', async t => {
+  const run = await start(t, subscription, true);
+  await run.send({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'partial' });
+  t.mock.timers.tick(5_000);
+  run.close();
+  await nextTurn();
+  const call = await run.result;
+  assert.equal(run.post.mock.callCount(), 1);
+  assert.equal(call.failed, true);
+  assert.equal(call.cancelled, undefined);
+  assert.equal(call.hostRetryHint, true);
+  const block = run.blocks.at(-1);
+  const { error } = JSON.parse(block.slice(6));
+  assert.equal(error.code, 503);
+  assert.equal(error.status, 'UNAVAILABLE');
+});
+
+test('subscription replay deadline is five minutes and inherited by immediate host retries', async t => {
+  let now = 100_000;
+  t.mock.method(performance, 'now', () => now);
+  const connection = { id: '0f1e2d3c-4b5a-4968-8776-655443322110', apiKey: 'test-key', ...subscription };
+  const { id: model } = variantsFor(connection)[0];
+  const advances = new Map([['boundary', 300_000]]);
+  let inheritedCalls = 0;
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection, signatures: new SignatureStore(),
+    async generate({ request, onChunk }) {
+      const prompt = request.contents[0].parts[0].text;
+      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'partial' }] } }] });
+      if (prompt === 'inherited') now += ++inheritedCalls === 1 ? 120_000 : 180_001;
+      else now += advances.get(prompt) || 0;
+      throw Object.assign(new Error('Provider stream interrupted'), { code: 'ECONNRESET', transientStreamFailure: true });
+    },
+  });
+  async function request(prompt) {
+    const response = new PassThrough();
+    response.writeHead = status => { response.statusCode = status; response.headersSent = true; };
+    const blocks = [];
+    response.on('data', bytes => blocks.push(bytes.toString()));
+    const pending = route.handle({ model, request: { sessionId: 'same-session',
+      contents: [{ role: 'user', parts: [{ text: prompt }] }] } }, response, { geminiRest: true });
+    const call = await pending;
+    return { call, blocks };
+  }
+  const boundary = await request('boundary');
+  assert.equal(boundary.call.hostRetryHint, undefined);
+  const boundaryError = JSON.parse(boundary.blocks.at(-1).slice(6)).error;
+  assert.equal(boundaryError.code, 400);
+  assert.match(boundaryError.message, /本次等待较长，已停止自动重试/);
+
+  now = 200_000;
+  const first = await request('inherited');
+  assert.equal(first.call.hostRetryHint, true);
+  now = 320_001;
+  const second = await request('inherited');
+  assert.equal(second.call.hostRetryHint, undefined);
+  const secondError = JSON.parse(second.blocks.at(-1).slice(6)).error;
+  assert.equal(secondError.code, 400);
+  assert.match(secondError.message, /本次等待较长，已停止自动重试/);
+});

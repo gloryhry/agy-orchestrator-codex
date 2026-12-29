@@ -15,7 +15,7 @@
 - **便携安装**：加 `--output <空目录>` 生成便携版，运行其中的 `agy-lab`（Windows：`agy-lab.cmd`）。可移至同平台且装有 Node.js 22+ 的机器，也可在其他平台用 Windows 或 Linux 的 x64、ARM64 官方原件交叉构建便携版。Apple Silicon Mac 可用官方 `agy_cli_mac_x64.tar.gz` 解压出的 `antigravity` 构建 Intel 便携版。Intel Mac 交叉构建需 `1.5.32`、`1.6.3` 或 `1.6.4`；Linux x64 musl 交叉构建需 `1.5.32`（`1.6.3` 起不再提供 musl）。原地更新会保留安装架构。
 - **更新**：`agy-lab update --check` 检查新版本，`agy-lab update` 安装更新。
 
-配置、会话与工具状态默认保存在 `~/.agy-lab-cli/`，可通过环境变量 `AGY_LAB_CLI_HOME` 自定义。模型与订阅连接使用 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`，不读取桌面 Lab 的代理设置。外部模型空闲等待默认 15 分钟，可在启动前用 `AGY_LAB_MODEL_IDLE_MINUTES`（3–15 的整数分钟，例如 `5`）缩短；空闲超时不自动重发。
+配置、会话与工具状态默认保存在 `~/.agy-lab-cli/`，可通过环境变量 `AGY_LAB_CLI_HOME` 自定义。模型与订阅连接使用 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`，不读取桌面 Lab 的代理设置。外部模型空闲等待默认 15 分钟，可在启动前用 `AGY_LAB_MODEL_IDLE_MINUTES`（3–15 的整数分钟，例如 `5`）缩短；ChatGPT 订阅的重放期限也受该空闲设置限制；空闲超时不自动重发。CLI 只读取环境变量与默认值，不读取桌面 Lab 的空闲设置。
 
 ---
 

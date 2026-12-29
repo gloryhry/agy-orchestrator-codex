@@ -82,6 +82,27 @@ test('tool progress is allowlisted, deltas preserve phase timing, and activity s
   call.end();
 });
 
+test('retry phase counts are bounded and refresh timing and fingerprints', () => {
+  let current = 20000;
+  const tracker = createExternalActivityTracker({ now: () => current });
+  const call = tracker.begin({ conversationId: 'conv-a' });
+  call.update({ phase: 'retrying', retryCount: 1 });
+  assert.equal(tracker.forConversation('conv-a').retryCount, 1);
+  const firstStamp = tracker.fingerprintFor('conv-a');
+  current += 1000;
+  call.update({ phase: 'retrying', retryCount: 2 });
+  const second = tracker.forConversation('conv-a');
+  assert.equal(second.phase, 'retrying');
+  assert.equal(second.retryCount, 2);
+  assert.equal(second.phaseStartedAtMs, current);
+  assert.notEqual(tracker.fingerprintFor('conv-a'), firstStamp);
+  call.update({ phase: 'retrying', retryCount: 'bad' });
+  assert.equal(tracker.forConversation('conv-a').retryCount, 2);
+  call.update({ phase: 'waiting-model', retryCount: 2 });
+  assert.equal('retryCount' in tracker.forConversation('conv-a'), false);
+  call.end();
+});
+
 async function observeStream(t, generateCall, wireApi, events, expectedPath) {
   const tracker = createExternalActivityTracker();
   const activity = tracker.begin({ conversationId: 'conv-a', allowedToolNames: declaredToolNames({ tools: declarations }) });

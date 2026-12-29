@@ -124,7 +124,7 @@ function toolParts(calls, reasoning) {
 async function generate(options) {
   const {
     connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onUsageDiagnostic, onPhase, reasoningEffort, cache,
-    canRetryStream, streamRetries, streamRetryDelay,
+    canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
   } = options;
   if (usesAnthropic(connection)) {
     return generateAnthropic(options);
@@ -150,10 +150,10 @@ async function generate(options) {
   }, {
     apiKey: connection.apiKey,
     onPost: onPost ? () => onPost(wireDescriptor) : undefined,
-    onTransportFailure, onResponseHeaders, onChunk, canRetryStream, streamRetries, streamRetryDelay,
+    onTransportFailure, onResponseHeaders, onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
   },
   (response, emitChunk, providerIdle) => readCompletions(response, emitChunk, {
-    onUsage, onUsageDiagnostic, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
+    onUsage, onUsageDiagnostic, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle, wire,
   }));
 }
 
@@ -167,7 +167,7 @@ function completeTrailer({ data }) {
   }
 }
 
-async function readCompletions(response, onChunk, { onUsage, onUsageDiagnostic, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
+async function readCompletions(response, onChunk, { onUsage, onUsageDiagnostic, apiKey, onPhase, fallbackModel, signal, providerIdle, wire }) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage, { onDiagnostic: onUsageDiagnostic });
   let reasoningText = '';
@@ -243,7 +243,13 @@ async function readCompletions(response, onChunk, { onUsage, onUsageDiagnostic, 
           throw new Error('The model reported tool calls without returning any');
         }
         const finishReason = finishReasonFor(choice.finish_reason);
-        const parts = finishReason === 'STOP' ? toolParts(calls, reasoningText) : [];
+        let parts = [];
+        if (finishReason === 'STOP') {
+          parts = toolParts(calls, reasoningText);
+          wire?.terminal?.(choice.finish_reason, { toolStarted: parts.length > 0 });
+        } else {
+          wire?.terminal?.(choice.finish_reason, { toolStarted: calls.size > 0 });
+        }
         emptyStop = finishReason === 'STOP' && !hasText && !parts.length;
         if (!emptyStop) await emit(responseChunk(parts, finishReason));
         finished = true;
@@ -266,4 +272,4 @@ async function readCompletions(response, onChunk, { onUsage, onUsageDiagnostic, 
   };
 }
 
-module.exports = { generate, normalizeBaseUrl, requestFor };
+module.exports = { generate, normalizeBaseUrl, requestFor, readCompletions };

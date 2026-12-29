@@ -117,7 +117,7 @@ async function emitTextParts(textParts, emit, state) {
   await emit(responseChunk(textParts));
 }
 
-async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
+async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle, wire }) {
   const observeUsage = usageTracker(onUsage);
   const outputCounts = {};
   const meta = responseMetadataTracker(fallbackModel);
@@ -127,6 +127,7 @@ async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbac
   let hasFinish = false;
   let finished = false;
   let emptyStop = false;
+  let hasReasoning = false;
   let usage;
   let promptBlockReason;
   let problem;
@@ -163,12 +164,18 @@ async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbac
       : undefined;
     if (candidate) {
       if (hasFinish || wasFinished) throw new Error('The model returned multiple finish events');
+      for (const part of candidate.content?.parts || []) {
+        if (part?.thought && ((typeof part.text === 'string' && part.text.trim()) || part.thoughtSignature)) {
+          hasReasoning = true;
+        }
+      }
       const { textParts, callParts } = extractChunkParts(candidate, onPhase, providerIdle);
       if (textParts.length) await emitTextParts(textParts, emit, state);
       if (callParts.length) pendingCalls.push(...callParts);
       const finishReason = finishReasonFor(candidate.finishReason);
       if (finishReason) {
         providerIdle?.progress();
+        wire?.terminal?.(candidate.finishReason, { toolStarted: pendingCalls.length > 0, reasoning: hasReasoning });
         hasFinish = true;
         const parts = finishReason === 'STOP' ? pendingCalls : [];
         pendingCalls = [];
@@ -227,6 +234,7 @@ async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbac
     }
     signal?.throwIfAborted();
     if (!finished && promptBlockReason) {
+      wire?.terminal?.('content_filter', { reasoning: hasReasoning });
       await emit(responseChunk([], 'SAFETY'));
       finished = true;
     }

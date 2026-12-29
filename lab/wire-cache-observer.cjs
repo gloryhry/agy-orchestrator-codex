@@ -3,6 +3,7 @@
 const { createHmac, randomBytes } = require('node:crypto');
 
 const { cacheReadFields } = require('./provider-usage.cjs');
+const { createAttemptFinish } = require('./generation-finish.cjs');
 
 const SESSION_HEADERS = ['session-id', 'x-session-id', 'x-session-affinity', 'x-opencode-session', 'x-grok-conv-id'];
 const MAX_SESSIONS = 64;
@@ -57,6 +58,9 @@ function createWireCacheObserver() {
     const limit = payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens ??
       payload.generationConfig?.maxOutputTokens;
     if (Number.isSafeInteger(limit) && limit > 0) record.maxOutputTokens = limit;
+    const thinkingBudget = payload.thinking?.type === 'enabled' ? payload.thinking.budget_tokens
+      : payload.generationConfig?.thinkingConfig?.thinkingBudget;
+    if (Number.isSafeInteger(thinkingBudget) && thinkingBudget >= 0) record.thinkingBudget = thinkingBudget;
     if (scope && remember) {
       sessions.delete(scope);
       sessions.set(scope, { id, count: items.length, hashes, prefix });
@@ -66,7 +70,13 @@ function createWireCacheObserver() {
   }
 
   return function observe(result, scope, recordsKey = "wire") {
-    let pending, attempt;
+    let pending, attempt, finish;
+    const settle = () => {
+      if (!attempt || !finish) return;
+      const outcome = finish.finish();
+      Object.assign(attempt, outcome);
+      finish = undefined;
+    };
     return {
       prepare(payload, headers, body) {
         // Compare checkpoints and corrective generations without replacing the main history.
@@ -76,8 +86,17 @@ function createWireCacheObserver() {
       },
       post() {
         if (!pending) return;
+        settle();
         attempt = { ...pending, attempt: result.postAttempts, generation: result.generations };
         if ((result[recordsKey]?.length ?? 0) < 16) (result[recordsKey] ??= []).push(attempt);
+        finish = createAttemptFinish();
+      },
+      finish: settle,
+      usage(counts) {
+        finish?.observeUsage(counts);
+      },
+      terminal(reason, evidence) {
+        finish?.terminal(reason, evidence);
       },
       headers(headers) {
         if (!attempt || !headers?.get) return;
@@ -99,6 +118,7 @@ function createWireCacheObserver() {
       },
       chunk(chunk) {
         if (!attempt) return;
+        finish?.observeChunk(chunk);
         if (chunk.candidates?.some(candidate => candidate.finishReason === 'MAX_TOKENS')) {
           attempt.outputLimitReached = true;
         }

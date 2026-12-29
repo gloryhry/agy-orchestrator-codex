@@ -26,4 +26,29 @@ function outputTokensFor(connection, contextTokens = connection.contextTokens ??
   return Math.min(limit, Math.floor(contextTokens / 2));
 }
 
-module.exports = { DEFAULT_CONTEXT_TOKENS, outputTokensFor };
+function parseOutputTokens(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+  }
+}
+
+// Keep an invalid explicit value intact instead of turning it into an implicit full budget.
+function outputTokensWithin(value, ceiling) {
+  if (value == null) return ceiling;
+  const parsed = parseOutputTokens(value);
+  return parsed === undefined ? value : Math.min(parsed, ceiling);
+}
+
+// Reserve room for the visible answer; omit a fixed thinking budget when the
+// provider's minimum cannot fit instead of sending an invalid combination.
+function fitThinkingBudget(limit, target, { minimum = 1024, reserve = 1024 } = {}) {
+  if (limit == null) return target;
+  if (!Number.isSafeInteger(limit) || limit <= minimum) return undefined;
+  return Math.min(target, Math.max(minimum, limit - reserve));
+}
+
+module.exports = {
+  DEFAULT_CONTEXT_TOKENS, outputTokensFor, parseOutputTokens, outputTokensWithin, fitThinkingBudget,
+};

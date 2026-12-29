@@ -4,6 +4,12 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
 const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog, powerMonitor } = require('electron');
+const cloneEnv = require('./clone-env.cjs');
+const cloneCtx = cloneEnv.CLONES_ENABLED
+  ? cloneEnv.parseCloneContext(process.argv, process.env, app.getPath('userData'))
+  : { isClone: false, masterDir: app.getPath('userData') };
+const modelIdle = require('./model-idle.cjs');
+if (!cloneCtx.isClone) modelIdle.initModelIdle(app.getPath('userData'));
 const { createDesktopAction } = require('./linux-desktop.cjs');
 const { secureStorageAvailable } = require('./credential-storage.cjs');
 const menuActions = require('./menu-actions.cjs');
@@ -20,10 +26,13 @@ const labShell = require('./lab-shell.cjs').createLabShell({
   BrowserWindow,
   powertoolsEnabled,
   onHubReady: contents => {
+    if (cloneCtx.isClone) return;
     // Do not touch the keyring until the Hub has loaded and Lab UI listeners are attached.
     setImmediate(() => {
       if (!labShell.isEligibleHubSender({ sender: contents })) return;
       try { contents.send('agy-lab:siwc-quota-changed', chatgptQuota.warmUp()); } catch { /* window closing */ }
+      try { contents.send('agy-lab:compact-advisory-changed', compactAdvisory.getSnapshot()); } catch { /* window closing */ }
+      compactAdvisory.refresh();
     });
   },
 });
@@ -33,22 +42,25 @@ require('./shared-config.cjs').linkSharedConfig(
 const history = require('./history-sync.cjs');
 const mcpSync = require('./mcp-sync.cjs');
 // Registered before the host's whenReady handler starts the language server.
-app.once('ready', () => {
-  const userData = app.getPath('userData');
-  const originalGeminiDir = path.join(require('node:os').homedir(), '.gemini');
-  try {
-    if (!history.startHistory({ userData, originalAppDir: path.join(originalGeminiDir, 'antigravity'), dialog })) return;
-    mcpSync.startMcpSync({ userData, originalGeminiDir, dialog });
-  } finally {
-    if (!history.activeMode() || !mcpSync.activeMode()) app.exit(0);
-  }
-});
+if (!cloneCtx.isClone) {
+  app.once('ready', () => {
+    const userData = app.getPath('userData');
+    const originalGeminiDir = path.join(require('node:os').homedir(), '.gemini');
+    try {
+      if (!history.startHistory({ userData, originalAppDir: path.join(originalGeminiDir, 'antigravity'), dialog })) return;
+      mcpSync.startMcpSync({ userData, originalGeminiDir, dialog });
+    } finally {
+      if (!history.activeMode() || !mcpSync.activeMode()) app.exit(0);
+    }
+  });
+}
 // Optional build features are initialized here before the language server starts.
 const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath, skippedModelLevels, autoReviewController, compactController, closeProxyOnQuit, resetIdleSockets } = require('./cloud-desktop.cjs');
+const cloudDesktop = require('./cloud-desktop.cjs');
+const { inventoryPath, skippedModelLevels, autoReviewController, compactController, closeProxyOnQuit, resetIdleSockets } = cloudDesktop;
 const { probeAutoReview } = require('./auto-review-probe.cjs');
 const { defaultCompactConfig } = require('./compact-config.cjs');
 const { probeCompactModel } = require('./compact-probe.cjs');
@@ -63,6 +75,7 @@ const showErrorExport = require('./error-export.cjs').installErrorExport();
 const settingsFile = path.join(__dirname, 'connections.html');
 let settingsWindow;
 let proxyRecovery = false;
+let quittingForClones = false;
 let pendingTest;
 let pendingSignIn;
 const siwc = require('./siwc.cjs');
@@ -71,6 +84,7 @@ const { CHATGPT_USAGE_URL } = require('./chatgpt-quota.cjs');
 const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
 const google = require('./google-accounts.cjs');
 const googleQuota = require('./google-quota-desktop.cjs');
+const compactAdvisory = require('./compact-advisory-desktop.cjs');
 require('./google-native-refresh.cjs').clearPreviousRenewal(app.getPath('userData'));
 const googleBackup = require('./google-backup.cjs');
 const googleOAuth = require('./google-oauth.cjs');
@@ -81,7 +95,50 @@ function broadcastUiEvent(channel, payload) {
   settingsWindow?.webContents.send(channel, payload);
   labShell.broadcast(channel, payload);
 }
+
+function focusMasterForLogin() {
+  const wins = BrowserWindow.getAllWindows();
+  const win = wins[0];
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  void openConnections('accounts');
+}
+
+const cloneRuntime = cloneEnv.CLONES_ENABLED && cloneCtx.isClone
+  ? require('./clone-runtime.cjs').initCloneRuntime(cloneCtx, { app })
+  : null;
+const errorBackends = require('./error-backends.cjs');
+const cloneManager = cloneEnv.CLONES_ENABLED && !cloneCtx.isClone
+  ? require('./clone-manager.cjs').createCloneManager({
+      masterDir: app.getPath('userData'),
+      google,
+      cloudDesktop,
+      electronApp: app,
+      errorBackends,
+      officialEndpoint: () => require('../lsDefaults').LS_CLOUD_CODE_ENDPOINT,
+      onOpenMasterLogin: () => focusMasterForLogin(),
+    })
+  : null;
+if (cloneManager) {
+  google.setLeaseChecker(email => cloneManager.isAccountLeased(email));
+  void cloneManager.start().catch(error => console.warn('[agy-lab] 无法启动分身控制通道：', error?.message || error));
+}
+
 app.once('ready', () => {
+  if (cloneCtx.isClone) {
+    app.once('will-quit', () => {
+      void cloneStack?.dispose?.();
+      cloneRuntime?.dispose();
+      labShell.dispose();
+    });
+    return;
+  }
+  const unsubscribeCloneEvents = cloneManager
+    ? cloneManager.onChange(() => broadcastUiEvent('agy-lab:clones-changed'))
+    : () => {};
   const retryTimers = new Set();
   const unsubscribe = google.onRenewalChange(retryAt => {
     // The regular minute sweep can miss a short retry window. Recheck eligibility at the deadline.
@@ -95,9 +152,12 @@ app.once('ready', () => {
     }
     broadcastUiEvent('agy-lab:google-renewal-changed');
     googleQuota.notifyChanged();
+    if (cloneManager) broadcastUiEvent('agy-lab:clones-changed');
   });
   const unsubscribeSiwcQuota = chatgptQuota.subscribe(event =>
     broadcastUiEvent('agy-lab:siwc-quota-changed', event?.snapshot ?? null));
+  const unsubscribeCompactAdvisory = compactAdvisory.subscribe(snapshot =>
+    broadcastUiEvent('agy-lab:compact-advisory-changed', snapshot));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
@@ -117,13 +177,24 @@ app.once('ready', () => {
   timer.unref();
   powerMonitor.on('resume', onResume);
   powerMonitor.on('unlock-screen', onUnlock);
-  app.once('will-quit', () => {
+  app.once('will-quit', event => {
+    if (cloneManager?.hasRunningClones() && !quittingForClones) {
+      event.preventDefault();
+      quittingForClones = true;
+      void cloneManager.dispose().finally(() => app.quit());
+      return;
+    }
     clearInterval(timer);
     for (const retry of retryTimers) clearTimeout(retry);
     powerMonitor.off('resume', onResume);
     powerMonitor.off('unlock-screen', onUnlock);
     unsubscribe();
     unsubscribeSiwcQuota();
+    unsubscribeCompactAdvisory();
+    unsubscribeCloneEvents();
+    compactAdvisory.dispose();
+    void cloneStack?.dispose?.();
+    void cloneManager?.dispose?.();
     labShell.dispose();
   });
   renew();
@@ -161,8 +232,10 @@ function accountId(id) {
   return id;
 }
 register('gemini-external-models', planners => require('./cloud-desktop.cjs').geminiModels(planners));
-register('siwc-accounts', accounts.list);
+const cloneOnlyError = () => { throw new Error('请在主体窗口管理此设置。'); };
+register('siwc-accounts', () => cloneCtx.isClone ? [] : accounts.list());
 register('siwc-add', async () => {
+  if (cloneCtx.isClone) cloneOnlyError();
   discovery.abort('siwc');
   try {
     const list = await runSiwcSignIn(options => accounts.add(options));
@@ -171,6 +244,7 @@ register('siwc-add', async () => {
   } finally { discovery.abort('siwc'); }
 });
 register('siwc-signin', async (id, reconsent) => {
+  if (cloneCtx.isClone) cloneOnlyError();
   accountId(id);
   discovery.abort('siwc');
   try {
@@ -180,14 +254,17 @@ register('siwc-signin', async (id, reconsent) => {
   } finally { discovery.abort('siwc'); }
 });
 register('siwc-activate', id => {
+  if (cloneCtx.isClone) cloneOnlyError();
   discovery.abort('siwc');
   try {
     const list = accounts.setActive(accountId(id));
     chatgptQuota.notifyChanged();
+    compactAdvisory.onAccountSwitched('chatgpt');
     return list;
   } finally { discovery.abort('siwc'); }
 });
 register('siwc-remove', async id => {
+  if (cloneCtx.isClone) cloneOnlyError();
   const target = accountId(id);
   discovery.abort('siwc');
   try {
@@ -200,28 +277,55 @@ register('siwc-remove', async id => {
     return result;
   } finally { discovery.abort('siwc'); }
 });
-register('siwc-cancel-signin', () => pendingSignIn?.abort());
-register('siwc-quota', force => chatgptQuota.getSnapshot({ force: force === true }));
-register('siwc-quota-authorize', id => runSiwcSignIn(options => chatgptQuota.authorizeQuota(accountId(id), options)));
-register('siwc-quota-disconnect', id => chatgptQuota.disconnectQuota(accountId(id)));
-register('siwc-set-codex-bridge', enabled => chatgptQuota.setCodexBridgeEnabled(Boolean(enabled)));
+register('siwc-cancel-signin', () => cloneCtx.isClone ? undefined : pendingSignIn?.abort());
+register('siwc-quota', force => cloneCtx.isClone ? null : chatgptQuota.getSnapshot({ force: force === true }));
+register('siwc-quota-authorize', id => {
+  if (cloneCtx.isClone) cloneOnlyError();
+  return runSiwcSignIn(options => chatgptQuota.authorizeQuota(accountId(id), options));
+});
+register('siwc-quota-disconnect', id => {
+  if (cloneCtx.isClone) cloneOnlyError();
+  return chatgptQuota.disconnectQuota(accountId(id));
+});
+register('siwc-set-codex-bridge', enabled => {
+  if (cloneCtx.isClone) cloneOnlyError();
+  return chatgptQuota.setCodexBridgeEnabled(Boolean(enabled));
+});
 register('siwc-open-usage', () => shell.openExternal(CHATGPT_USAGE_URL));
 function googleEmail(email) {
   if (typeof email !== 'string') throw new Error('该 Google 账号已移除。');
   return email;
 }
-register('google-accounts', async () => ({ ...await google.list(), importAvailable: googleOAuth.isConfigured() }));
+register('google-accounts', async () => {
+  if (cloneCtx.isClone) return cloneRuntime.listAccounts();
+  return { ...await google.list(), importAvailable: googleOAuth.isConfigured() };
+});
 register('google-switch', async email => {
-  const result = await google.switchTo(googleEmail(email));
+  const target = googleEmail(email);
+  if (cloneCtx.isClone) return cloneRuntime.requestSwitch(target);
+  const result = await google.switchTo(target);
+  compactAdvisory.onAccountSwitched('google');
   googleQuota.notifyChanged();
   return result;
 });
-register('google-add', google.prepareAdd);
+register('compact-advisory', () => cloneCtx.isClone
+  ? { thresholds: { contextTokens: 200_000, quotaFraction: 0.2 }, conversations: {}, switchGuard: { chatgpt: null, google: null } }
+  : compactAdvisory.getSnapshot());
+register('dismiss-compact-advisory', conversationId => cloneCtx.isClone ? null : compactAdvisory.dismiss(conversationId));
+register('google-add', async () => {
+  if (cloneCtx.isClone) {
+    await cloneRuntime.openMasterLogin();
+    return cloneRuntime.listAccounts();
+  }
+  return google.prepareAdd();
+});
 register('google-backup-preview', text => {
+  if (cloneCtx.isClone) cloneOnlyError();
   if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
   return googleBackup.preview(text, { selectionIds: true });
 });
 register('google-backup-import', async (text, indexes) => {
+  if (cloneCtx.isClone) cloneOnlyError();
   if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
   if (pendingRestore) throw new Error('正在导入 Google 账号。');
   if (!Array.isArray(indexes) || !indexes.length || !indexes.every(Number.isInteger)) {
@@ -245,6 +349,7 @@ register('google-backup-import', async (text, indexes) => {
   } finally { pendingRestore = undefined; }
 });
 register('google-remove', async email => {
+  if (cloneCtx.isClone) cloneOnlyError();
   const target = googleEmail(email);
   const result = await google.remove(target);
   googleQuota.removeAccount(target);
@@ -340,6 +445,13 @@ register('set-subagent-models', input => {
   return { policy, availableModels: require('./cloud-desktop.cjs').availableSubagentModels() };
 });
 register('orchestrator-review', () => orchestratorReview.reviewState(app.getPath('userData')));
+register('model-idle', () => ({ ...modelIdle.getModelIdleState(), ...(cloneCtx.isClone ? { clone: true } : {}) }));
+register('set-model-idle', value => {
+  if (cloneCtx.isClone) throw new Error('分身模式下请在主体应用设置外部模型空闲超时。');
+  const state = modelIdle.saveModelIdle(value);
+  broadcastUiEvent('agy-lab:model-idle-changed', state);
+  return state;
+});
 register('set-orchestrator-review', async value => {
   const result = await orchestratorReview.saveReviewInterval(value, {
     userDataDir: app.getPath('userData'),
@@ -387,7 +499,24 @@ register('open-lab-config-dir', async () => {
 });
 register('show-cloud-inventory', () => showCloudInventory());
 register('export-errors', () => showErrorExport());
-register('check-for-updates', () => require('./updater-desktop.cjs').handleMenuClick());
+register('check-for-updates', () => {
+  if (cloneCtx.isClone) throw new Error('请在主体窗口检查更新。');
+  return require('./updater-desktop.cjs').handleMenuClick();
+});
+const cloneStack = cloneEnv.CLONES_ENABLED
+  ? require('./clone-ipc.cjs').createCloneStack({
+      cloneCtx,
+      register,
+      broadcastUiEvent,
+      cloneManager,
+      cloneRuntime,
+      googleQuota,
+      chatgptQuota,
+      connections,
+      electronApp: app,
+      onMasterLogin: () => focusMasterForLogin(),
+    })
+  : null;
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();
@@ -473,7 +602,7 @@ function labMenuItems() {
 }
 
 function addModelMenu(menu) {
-  if (menu.getMenuItemById('agy-lab-connections')) return;
+  if (cloneCtx.isClone || menu.getMenuItemById('agy-lab-connections')) return;
   const submenu = menu.items[0]?.submenu;
   if (!submenu) return;
   labMenuItems().forEach((item, index) => {
@@ -482,9 +611,12 @@ function addModelMenu(menu) {
 }
 
 function addTrayMenu(insertTrayMenuItem) {
+  if (cloneCtx.isClone) return;
   insertTrayMenuItem(3, { type: 'separator' });
   labMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
 }
 
-const linuxDesktopAction = createDesktopAction(menuHandlers);
+const linuxDesktopAction = cloneCtx.isClone
+  ? { ready() {}, handle() { return false; } }
+  : createDesktopAction(menuHandlers);
 module.exports = { addModelMenu, addTrayMenu, linuxDesktopAction, openProxyRecovery };

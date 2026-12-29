@@ -108,7 +108,7 @@ function createBlockState(index, contentBlock) {
   }
 }
 
-async function readAnthropic(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
+async function readAnthropic(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle, wire }) {
   const observeUsage = usageTracker(onUsage);
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
@@ -148,7 +148,18 @@ async function readAnthropic(response, onChunk, { onUsage, apiKey, onPhase, fall
     if (finishReason === 'STOP' && stopReason === 'tool_use' && !calls.length) {
       throw new Error('The model reported tool use without returning any');
     }
-    const parts = finishReason === 'STOP' ? finalizeCalls(calls) : [];
+    const reasoning = pendingPrefix.length > 0 || [...blocks.values()].some(block =>
+      (block.type === 'thinking' && (block.thinking.trim() || block.signature)) ||
+      (block.type === 'redacted_thinking' && block.data));
+    let parts = [];
+    if (finishReason === 'STOP') {
+      parts = finalizeCalls(calls);
+      wire?.terminal?.(stopReason, { toolStarted: parts.length > 0, reasoning });
+    } else {
+      wire?.terminal?.(stopReason, {
+        toolStarted: calls.length > 0 || [...blocks.values()].some(block => block.type === 'tool_use'), reasoning,
+      });
+    }
     if (finishReason === 'STOP' && !hasText && !parts.length) throw emptyModelOutputError();
     await emit(responseChunk(parts, finishReason));
     finished = true;

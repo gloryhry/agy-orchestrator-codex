@@ -217,7 +217,7 @@ test('unproven split call history does not suppress foreign-result bridging afte
     partial.contents.length + 1);
 });
 
-test('ordinary slots in explicit native execution phase apply the catalogue budget only for agent requests', async t => {
+test('ordinary agent slots apply the catalogue budget regardless of phase markers or tool permissions', async t => {
   const posts = [];
   mockUpstream(t, (_, options) => {
     posts.push(JSON.parse(options.body));
@@ -244,10 +244,10 @@ test('ordinary slots in explicit native execution phase apply the catalogue budg
     [{ systemInstruction: execution, tools }, 'agent', 128000, 65536],
     [{ systemInstruction: execution, tools }, 'agent', 1024, 1024],
     [{ systemInstruction: execution, tools }, 'checkpoint', 128000, 128000],
-    [{ systemInstruction: execution, tools: [{ functionDeclarations: [{ name: 'edit_file' }] }] }, 'agent', 128000, 128000],
-    [{ systemInstruction: execution, tools: [{ functionDeclarations: tools[0].functionDeclarations }], toolConfig: restricted }, 'agent', 128000, 128000],
-    [{ systemInstruction: { parts: [{ text: 'ordinary work' }] }, tools }, 'agent', 128000, 128000],
-    [{ systemInstruction: { parts: [{ text: 'ordinary work' }] }, tools, contents: [{ role: 'user', parts: [{ text: protocolOpening + execution.parts[1].text }] }] }, 'agent', 128000, 128000],
+    [{ systemInstruction: execution, tools: [{ functionDeclarations: [{ name: 'edit_file' }] }] }, 'agent', 128000, 65536],
+    [{ systemInstruction: execution, tools: [{ functionDeclarations: tools[0].functionDeclarations }], toolConfig: restricted }, 'agent', 128000, 65536],
+    [{ systemInstruction: { parts: [{ text: 'ordinary work' }] }, tools }, 'agent', 128000, 65536],
+    [{ systemInstruction: { parts: [{ text: 'ordinary work' }] }, tools, contents: [{ role: 'user', parts: [{ text: protocolOpening + execution.parts[1].text }] }] }, 'agent', 128000, 65536],
   ];
   for (const [fields, requestType, limit, expected] of cases) {
     const request = { contents: [user], ...fields, ...(limit !== undefined && { generationConfig: { maxOutputTokens: limit } }) };

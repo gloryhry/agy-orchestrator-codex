@@ -19,6 +19,7 @@
 
   let open = false;
   let activeTab = 'accounts';
+  let isCloneWindow = false;
   let pageEl = null;
   let activeMount = null;
   let layoutObserver = null;
@@ -148,6 +149,8 @@
 
   function normalizeTab(tab) {
     if (tab === 'env' || tab === 'settings') return 'env';
+    if (tab === 'clones' && !isCloneWindow && typeof api.cloneState === 'function') return 'clones';
+    if (tab === 'bot' && !isCloneWindow && typeof api.botState === 'function') return 'bot';
     return 'accounts';
   }
 
@@ -158,6 +161,10 @@
     const txt = makeText(lang);
     const tabs = [
       ['accounts', txt('账号与模型', 'Accounts & Models')],
+      ...(!isCloneWindow && typeof api.cloneState === 'function'
+        ? [['clones', txt('分身', 'Clones')]] : []),
+      ...(!isCloneWindow && typeof api.botState === 'function'
+        ? [['bot', txt('主控 Bot', 'Master Bot')]] : []),
       ['env', txt('环境与工具', 'Environment & Tools')],
     ];
     const bodyEl = el('div', { className: 'agy-lab-body' });
@@ -204,6 +211,16 @@
       const accountsMount = ui.mountAccountsPanel(accountsSlot, { api, lang });
       const modelsMount = ui.mountModelsPanel(modelsSlot, { api, lang, scope: 'api' });
       activeMount = { destroy() { accountsMount.destroy(); modelsMount.destroy(); } };
+    } else if (activeTab === 'clones') {
+      const clonesSlot = el('div', null);
+      bodyEl.append(el('div', { className: 'agy-lab-stack' }, clonesSlot));
+      const clonesMount = ui.mountClonesPanel?.(clonesSlot, { api, lang });
+      activeMount = { destroy() { clonesMount?.destroy?.(); } };
+    } else if (activeTab === 'bot') {
+      const botSlot = el('div', null);
+      bodyEl.append(el('div', { className: 'agy-lab-stack' }, botSlot));
+      const botMount = ui.mountBotPanel?.(botSlot, { api, lang });
+      activeMount = { destroy() { botMount?.destroy?.(); } };
     } else {
       const subagentsSlot = el('div', null);
       const envSlot = el('div', null);
@@ -294,6 +311,16 @@
   api.onOpenPanel?.(payload => {
     openPage(payload?.tab || 'accounts');
   });
+
+  void Promise.resolve(api.cloneSelf?.()).then(info => {
+    if (!info?.isClone) return;
+    isCloneWindow = true;
+    ui.mountCloneBadge?.({ api });
+    if (open && (activeTab === 'clones' || activeTab === 'bot')) {
+      activeTab = 'accounts';
+      renderPage();
+    }
+  }).catch(() => {});
 
   globalThis.__agyLabStandalone = { openPage, closePage, isOpen: () => open };
 })();

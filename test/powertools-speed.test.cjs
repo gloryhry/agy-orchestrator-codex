@@ -495,15 +495,20 @@ function assertExternalProgress(readProgress, dataDir) {
   const read = (signal, state = execution) => readProgress(dataDir, conversationId, [latest], steps, 100000, null, state, undefined, signal);
   const waiting = read(null);
   assert.equal(waiting.phaseDetail, 'waiting-model');
-  for (const [signal, phase, detail] of [
-    [{ phase: 'thinking' }, 'thinking', 'thinking'],
-    [{ phase: 'tool-args', toolName: 'read_file' }, 'preparing', 'read_file'],
-    [{ phase: 'tool-args', toolName: '' }, 'preparing', ''],
-    [{ phase: 'streaming' }, 'streaming', ''],
+  for (const [signal, phase, detail, silent] of [
+    [{ phase: 'thinking' }, 'thinking', 'thinking', [99000, 1000]],
+    [{ phase: 'tool-args', toolName: 'read_file' }, 'preparing', 'read_file', [99000, 1000]],
+    [{ phase: 'tool-args', toolName: '' }, 'preparing', '', [99000, 1000]],
+    [{ phase: 'streaming' }, 'streaming', '', [99000, 1000]],
+    [{ phase: 'retrying', retryCount: 2 }, 'retrying', '', [null, null]],
   ]) {
     const state = read({ ...activity, ...signal });
     assert.deepEqual([state.phase, state.phaseDetail, state.phaseElapsedMs, state.silentSinceMs, state.silentMs],
-      [phase, detail, 2000, 99000, 1000]);
+      [phase, detail, 2000, ...silent]);
+    if (signal.phase === 'retrying') {
+      assert.equal(state.retryCount, 2);
+      assert.match(state.retrySummary.zh, /连接被重置/);
+    }
   }
   for (const [override, phase] of [
     [{ live: { waiting: true } }, 'waiting'],
@@ -512,7 +517,7 @@ function assertExternalProgress(readProgress, dataDir) {
     [{ status: 1, activeSubagents: [{ title: 'fixture subagent' }] }, 'subagent'],
     [{ status: 1, notFullyIdle: true }, 'background'],
   ]) {
-    const state = read({ ...activity, phase: 'tool-args', toolName: 'read_file' }, { ...execution, ...override });
+    const state = read({ ...activity, phase: 'retrying', retryCount: 2 }, { ...execution, ...override });
     assert.equal(state.phase, phase);
     assert.equal(state.silentSinceMs, null);
   }

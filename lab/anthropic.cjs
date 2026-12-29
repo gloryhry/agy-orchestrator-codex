@@ -7,7 +7,7 @@ const {
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory, parseDataImageUrl, isPlainObject,
 } = require('./provider-wire.cjs');
 const { orderedJsonValue } = require('./canonical-json.cjs');
-const { outputTokensFor } = require('./output-tokens.cjs');
+const { outputTokensFor, outputTokensWithin, fitThinkingBudget } = require('./output-tokens.cjs');
 const { isClaudeAdaptiveModel } = require('./reasoning.cjs');
 const { readAnthropic, anthropicSignatureFrom } = require('./anthropic-output.cjs');
 
@@ -173,7 +173,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
   const limit = outputTokensFor(connection);
   const payload = {
     model: connection.model,
-    max_tokens: Math.min(config.maxOutputTokens ?? limit, limit),
+    max_tokens: outputTokensWithin(config.maxOutputTokens, limit),
     messages,
     stream: true,
   };
@@ -204,12 +204,9 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
       if (effort === 'xhigh' && isClaude46(connection.model)) effort = 'high';
       payload.output_config = { effort };
     } else {
-      const budget = BUDGET_TOKENS[reasoningEffort] ?? BUDGET_TOKENS.low;
-      if (payload.max_tokens > 1024) {
-        payload.thinking = {
-          type: 'enabled',
-          budget_tokens: Math.max(1024, Math.min(budget, payload.max_tokens - 1024)),
-        };
+      const budget = fitThinkingBudget(payload.max_tokens, BUDGET_TOKENS[reasoningEffort] ?? BUDGET_TOKENS.low);
+      if (budget !== undefined) {
+        payload.thinking = { type: 'enabled', budget_tokens: budget };
       }
     }
   }
@@ -226,7 +223,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
 
 async function generateAnthropic({
   connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase,
-  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay,
+  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
 }) {
   const url = `${anthropicBaseUrl(connection?.baseUrl)}/messages`;
   const payload = requestFor(connection, request, reasoningEffort, cache);
@@ -241,9 +238,9 @@ async function generateAnthropic({
     method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
+    onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
   }, (response, emitChunk, providerIdle) => readAnthropic(response, emitChunk, {
-    onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
+    onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle, wire,
   }));
 }
 

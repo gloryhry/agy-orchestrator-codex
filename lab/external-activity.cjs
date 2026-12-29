@@ -1,7 +1,7 @@
 'use strict';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-const VALID_PHASES = new Set(['waiting-model', 'thinking', 'tool-args', 'streaming']);
+const VALID_PHASES = new Set(['waiting-model', 'thinking', 'tool-args', 'streaming', 'retrying']);
 const NO_ACTIVITY = Object.freeze({ update() {}, end() {} });
 const validId = value => typeof value === 'string' && SAFE_ID.test(value);
 
@@ -39,16 +39,23 @@ function createExternalActivityTracker({ now = Date.now } = {}) {
     };
     active.set(id, entry);
     return {
-      update({ phase, toolName } = {}) {
+      update({ phase, toolName, retryCount } = {}) {
         entry.lastActivityAtMs = now();
         if (!VALID_PHASES.has(phase)) return;
         const safeTool = typeof toolName === 'string' && allowedToolNames?.has(toolName) ? toolName : '';
+        const safeRetryCount = phase === 'retrying' && Number.isSafeInteger(retryCount) && retryCount > 0 && retryCount <= 10
+          ? retryCount : 0;
         if (phase !== entry.phase) {
           entry.phase = phase;
           entry.phaseStartedAtMs = entry.lastActivityAtMs;
           entry.toolName = phase === 'tool-args' ? safeTool : '';
+          if (safeRetryCount) entry.retryCount = safeRetryCount;
+          else delete entry.retryCount;
         } else if (phase === 'tool-args' && safeTool) {
           entry.toolName = safeTool;
+        } else if (phase === 'retrying' && safeRetryCount && entry.retryCount !== safeRetryCount) {
+          entry.retryCount = safeRetryCount;
+          entry.phaseStartedAtMs = entry.lastActivityAtMs;
         }
       },
       end() { active.delete(id); },
@@ -69,7 +76,7 @@ function createExternalActivityTracker({ now = Date.now } = {}) {
     const entry = forConversation(conversationId);
     if (!entry) return '';
     // Phase changes are immediate; repeated deltas need not invalidate the session cache.
-    return JSON.stringify([entry.phase, entry.toolName, entry.phaseStartedAtMs, Math.floor(entry.lastActivityAtMs / 5000)]);
+    return JSON.stringify([entry.phase, entry.toolName, entry.phaseStartedAtMs, Math.floor(entry.lastActivityAtMs / 5000), entry.retryCount ?? 0]);
   }
 
   return { begin, forConversation, fingerprintFor };
