@@ -212,9 +212,33 @@ function recoverDoneText(done, streamedBlank) {
   }));
 }
 
-async function emitCompleted(response, onChunk, { openai, allowPlainReasoning = false }, { streamed, streamedBlank, done, hasText, usage }) {
+function responseTerminalReason(response) {
+  if (response.status === 'completed') return 'stop';
+  if (response.status !== 'incomplete') return undefined;
+  const reason = response.incomplete_details?.reason;
+  if (reason === 'max_output_tokens') return 'max_output_tokens';
+  if (reason === 'content_filter') return 'content_filter';
+  if (reason === 'model_context_window_exceeded' || reason === 'context_length_exceeded') return 'context_exhausted';
+  return 'unknown_incomplete';
+}
+
+function responseEvidence(output, streamEvidence, hasText) {
+  const evidence = { visibleOutput: Boolean(hasText || streamEvidence.visible), reasoning: streamEvidence.reasoning, toolStarted: streamEvidence.toolStarted };
+  for (const item of Array.isArray(output) ? output : []) {
+    if (item?.type === 'function_call') evidence.toolStarted = true;
+    if (item?.type === 'reasoning' && (Boolean(item.encrypted_content) || hasPlainReasoning(item))) evidence.reasoning = true;
+    if (item?.type === 'message' && Array.isArray(item.content) && item.content.some(part =>
+      (part?.type === 'output_text' && typeof part.text === 'string' && part.text.trim()) ||
+      (part?.type === 'refusal' && typeof part.refusal === 'string' && part.refusal.trim()))) evidence.visibleOutput = true;
+  }
+  return evidence;
+}
+
+async function emitCompleted(response, onChunk, options, { streamed, streamedBlank, done, hasText, usage, evidence }) {
+  const { openai, allowPlainReasoning = false } = options;
   let parts = [];
   let reason;
+  const terminal = responseTerminalReason(response);
   if (response.status === 'completed') {
     parts = toolParts(response.output || [], openai, { allowPlainReasoning });
     reason = 'STOP';
@@ -223,6 +247,7 @@ async function emitCompleted(response, onChunk, { openai, allowPlainReasoning = 
   } else if (response.status === 'incomplete' && response.incomplete_details?.reason === 'content_filter') {
     reason = 'SAFETY';
   } else {
+    if (terminal) options.wire?.terminal?.(terminal, responseEvidence(response.output, evidence, hasText));
     const status = ['queued', 'in_progress', 'incomplete', 'cancelled'].includes(response.status) ? response.status : 'unknown';
     throw new Error(`The model response did not complete: ${status}`);
   }
@@ -230,8 +255,16 @@ async function emitCompleted(response, onChunk, { openai, allowPlainReasoning = 
   // A done frame is recovery data for an otherwise empty successful result, not an additional reply.
   if (reason === 'STOP' && !parts.length && !hasText && !text.some(isVisibleText)) {
     const recovered = recoverDoneText(done, streamedBlank);
-    if (!recovered.length) throw emptyModelOutputError();
+    if (!recovered.length) {
+      options.wire?.terminal?.('stop', { visibleOutput: false, reasoning: evidence.reasoning, toolStarted: false });
+      throw emptyModelOutputError();
+    }
     text = [...text.filter(part => part.thought), ...recovered];
+  }
+  if (terminal) {
+    const merged = responseEvidence(response.output, evidence, hasText || text.some(isVisibleText));
+    if (terminal === 'stop') merged.toolStarted = parts.length > 0;
+    options.wire?.terminal?.(terminal, merged);
   }
   if (text.length) await onChunk(responseChunk(text));
   await onChunk(responseChunk(parts, reason));
@@ -414,7 +447,9 @@ async function readResponses(response, onChunk, options) {
         const recovered = type === 'response.completed' && tools?.recover(snapshot, event);
         const terminal = recovered ? { ...snapshot, output: recovered } : snapshot;
         completedOutput = terminal.output;
-        const outcome = await emitCompleted(terminal, emit, options, { streamed, streamedBlank, done, hasText, usage });
+        const outcome = await emitCompleted(terminal, emit, options, {
+          streamed, streamedBlank, done, hasText, usage, evidence: outputDiagnostics.evidence(),
+        });
         if (recovered) outcome.recoveredToolCalls = recovered.filter(item => item.type === 'function_call').length;
         if (frame.recoveredTerminal) outcome.recoveredTerminal = true;
         return outcome;

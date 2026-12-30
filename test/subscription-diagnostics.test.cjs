@@ -48,6 +48,7 @@ test('desktop retains subscription counters across restarts without copying user
         { attempt: 2, stage: 'response_stream', retry: 'empty_output', code: 'private-code' },
         { attempt: 3, stage: 'response_stream', retry: 'invalid_tool_args', code: 'private-tool-code', message: 'private-tool-message' },
         { attempt: 4, stage: 'response_stream', retry: 'private-retry', code: 'private-retry-code' },
+        { attempt: 5, stage: 'awaiting_headers', retry: 'read_reset', code: 'ECONNRESET', elapsedMs: 107_000, message: 'private-reset-message', address: 'private-address' },
       ],
       attemptUsage: [{ attempt: 2, promptTokens: 3, text: 'private-text' }, { attempt: 3, promptTokens: count - 3 }],
     });
@@ -62,7 +63,10 @@ test('desktop retains subscription counters across restarts without copying user
   assert.equal(rows[0].hostKeepalives, 5);
   assert.equal(rows[0].durationMs, 305_000);
   assert.equal(rows[0].systemUpdateBytes, rows[0].promptTokens);
-  assert.deepEqual(rows[0].failures.map(f => f.retry), ['connect', 'empty_output', 'invalid_tool_args', undefined]);
+  assert.deepEqual(rows[0].failures.map(f => f.retry), ['connect', 'empty_output', 'invalid_tool_args', undefined, 'read_reset']);
+  assert.deepEqual(rows[0].failures.at(-1), {
+    attempt: 5, stage: 'awaiting_headers', retry: 'read_reset', code: 'ECONNRESET', elapsedMs: 107_000,
+  });
   assert.deepEqual(rows[0].attemptUsage.map(u => u.attempt), [2, 3]);
 });
 

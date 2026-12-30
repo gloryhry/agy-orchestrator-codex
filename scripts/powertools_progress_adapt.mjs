@@ -44,10 +44,18 @@ function patchProgress(src, replaceOnce) {
     }`, `    // Native execution/approval/retry state remains authoritative.
     if (phase === 'thinking' && (!phaseDetail || phaseDetail === 'waiting-model')) {
       const externalPhase = labActivity?.phase;
-      if (externalPhase === 'tool-args' || externalPhase === 'thinking' || externalPhase === 'streaming') {
-        phase = externalPhase === 'tool-args' ? 'preparing' : externalPhase;
-        phaseDetail = phase === 'preparing' ? friendlyToolLabel(labActivity.toolName) : (phase === 'thinking' ? 'thinking' : '');
-        if (Number.isFinite(labActivity.phaseStartedAtMs)) phaseElapsedMs = Math.max(0, now - labActivity.phaseStartedAtMs);
+      if (externalPhase === 'tool-args' || externalPhase === 'thinking' || externalPhase === 'streaming' || externalPhase === 'retrying') {
+        if (externalPhase === 'retrying') {
+          phase = 'retrying';
+          phaseDetail = '';
+          retryCount = Number.isSafeInteger(labActivity.retryCount) && labActivity.retryCount > 0 && labActivity.retryCount <= 10 ? labActivity.retryCount : 0;
+          retrySummary = { zh: '等待响应时连接被重置', en: 'Connection reset while waiting for a response' };
+          if (Number.isFinite(labActivity.phaseStartedAtMs)) phaseElapsedMs = Math.max(0, now - labActivity.phaseStartedAtMs);
+        } else {
+          phase = externalPhase === 'tool-args' ? 'preparing' : externalPhase;
+          phaseDetail = phase === 'preparing' ? friendlyToolLabel(labActivity.toolName) : (phase === 'thinking' ? 'thinking' : '');
+          if (Number.isFinite(labActivity.phaseStartedAtMs)) phaseElapsedMs = Math.max(0, now - labActivity.phaseStartedAtMs);
+        }
       }
     }
     if (phase === 'streaming' || phase === 'thinking' || phase === 'preparing') {

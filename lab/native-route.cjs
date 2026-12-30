@@ -9,24 +9,25 @@ const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { createWireCacheObserver } = require('./wire-cache-observer.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
-const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
+const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, providerOutputTokensOf } = require('./reasoning.cjs');
 const { screenReply, turnPhase, restrictPlanningTools } = require('./unoffered-tools.cjs');
+const { createToolValidator } = require('./tool-arguments.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
-const { cacheSample, classifyUsageCounts } = require('./provider-usage.cjs');
 const { isAutoReviewRequest } = require('./auto-review.cjs');
+const { generateWithOfferedTools } = require('./native-generation.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 const { isCompactRequest, isCountableConversationRequest } = require('./compact-config.cjs');
 const { conversationKeyOf } = require('./compact-tracker.cjs');
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const { createDeepSeekToolHistory } = require('./deepseek-tool-history.cjs');
 const { adaptHistoryAttachments } = require('./history-attachments.cjs');
+const { getModelIdleSnapshot } = require('./model-idle.cjs');
+const { createHostStreamRetryLedger } = require('./host-retry.cjs');
+const { outputTokensWithin, parseOutputTokens } = require('./output-tokens.cjs');
 
-const MAX_HOST_STREAM_RETRIES = 2;
-const HOST_RETRY_WINDOW_MS = 120_000;
-const MAX_TRACKED_RETRY_KEYS = 256;
-const MAX_ATTEMPT_DIAGNOSTICS = 16;
+const SUBSCRIPTION_REPLAY_LIMIT_MS = 5 * 60_000;
 
 // Public slots can outlive an account or endpoint change. Scope private state to
 // the resolved provider while keeping subscription state stable across token refreshes.
@@ -37,138 +38,6 @@ function connectionScope(connection) {
   const identity = [connection.id, normalizeBaseUrl(connection.baseUrl), connection.model, connection.apiKey || ''];
   if (usesAnthropic(connection) || usesGemini(connection)) identity.push(connection.wireApi);
   return `api:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
-}
-
-function addReportedUsage(result, usage, attemptUsageStatus) {
-  if (!usage) return;
-  result.usageReports++;
-  if (result.subscription) {
-    (result.attemptUsage ??= []).push({
-      attempt: result.postAttempts, generation: result.generations,
-      promptTokens: usage.promptTokenCount, cachedTokens: usage.cachedContentTokenCount,
-      outputTokens: usage.outputTokenCount, reasoningTokens: usage.thoughtsTokenCount,
-    });
-  }
-  const totals = result.usage ??= {};
-  for (const [field, value] of Object.entries(usage)) {
-    if (Number.isFinite(value)) totals[field] = (totals[field] ?? 0) + value;
-  }
-  if (attemptUsageStatus === 'invalid_or_inconsistent') return;
-  const sample = cacheSample(usage);
-  if (sample) {
-    result.cacheUsage.promptTokens += sample.promptTokens;
-    result.cacheUsage.cachedTokens += sample.cachedTokens;
-  }
-}
-
-async function generateWithOfferedTools(generate, options, createReply, stream, result, history) {
-  // Each correction replays the conversation and can consume subscription quota.
-  const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
-  let request = history?.request ?? options.request;
-  let sawInvalidUsage = false;
-  for (;;) {
-    // A screened-out tool call can finish without forwarding any payload.
-    // Don't start a billable correction behind a blocked heartbeat.
-    if (stream.draining) await stream.draining;
-    options.signal.throwIfAborted();
-    let reply = createReply();
-    let usage, cacheWriteTokens, attemptUsageStatus, currentAttempt, status;
-    const flushAttemptUsage = () => {
-      addReportedUsage(result, usage, attemptUsageStatus);
-      if (Number.isFinite(cacheWriteTokens)) {
-        result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
-      }
-      if (currentAttempt) {
-        currentAttempt.usageStatus = attemptUsageStatus ?? classifyUsageCounts(usage);
-        if (usage?.promptTokenCount !== undefined) currentAttempt.promptTokens = usage.promptTokenCount;
-        if (usage?.cachedContentTokenCount !== undefined) currentAttempt.cachedTokens = usage.cachedContentTokenCount;
-      }
-      if (attemptUsageStatus === 'invalid_or_inconsistent') sawInvalidUsage = true;
-      result.usageStatus = sawInvalidUsage ? 'invalid_or_inconsistent' : classifyUsageCounts(result.usage);
-      usage = undefined;
-      cacheWriteTokens = undefined;
-      attemptUsageStatus = undefined;
-      currentAttempt = undefined;
-    };
-    result.generations++;
-    try {
-      const outcome = await generate({
-        ...options, request,
-        canRetryStream: () => !reply.blocked && stream.canRetryStream(),
-        // Counts every initiated POST attempt (including pre-send connect failures; see attempts[].failedBeforeSending).
-        onPost: wire => {
-          status = undefined;
-          flushAttemptUsage();
-          result.postAttempts++;
-          if (wire) {
-            result.wire = wire;
-            const entry = {
-              attempt: result.postAttempts,
-              bodyIdentityHash: wire.bodyIdentityHash,
-              cacheKeySent: wire.cacheKeySent,
-              sessionHeaderSent: wire.sessionHeaderSent,
-              usageStatus: 'no_usage',
-            };
-            currentAttempt = entry;
-            if ((result.attempts?.length ?? 0) < MAX_ATTEMPT_DIAGNOSTICS) {
-              (result.attempts ??= []).push(entry);
-            } else {
-              result.attemptsTruncated = true;
-            }
-          }
-          options.wire?.post();
-          // A failed attempt may have held an unoffered tool call without forwarding it.
-          if (reply.rejected.length || reply.dropped) reply = createReply();
-        },
-        onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
-          if (stage === 'http_response') status = httpStatus;
-          (result.transportFailures ??= []).push({
-            attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
-          });
-          if (currentAttempt) {
-            currentAttempt.transportStage = stage;
-            if (stage === 'connect') currentAttempt.failedBeforeSending = true;
-            if (httpStatus !== undefined) currentAttempt.httpStatus = httpStatus;
-          }
-        },
-        onUsage: (report, written) => {
-          usage = report;
-          cacheWriteTokens = written;
-        },
-        onUsageDiagnostic: status => {
-          attemptUsageStatus = status;
-          if (status === 'invalid_or_inconsistent') sawInvalidUsage = true;
-        },
-        onChunk: async chunk => {
-          options.wire.chunk(chunk);
-          const screened = reply.screen(chunk);
-          if (!screened) return;
-          await stream.forward(screened);
-          history?.remember(screened);
-        },
-      });
-      if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
-      if (outcome?.singleToolCall) result.sessionSingleTool = true;
-      if (outcome?.recoveredTerminal) result.recoveredTerminal = true;
-      if (outcome?.recoveredToolCalls) {
-        result.recoveredToolCalls = (result.recoveredToolCalls ?? 0) + outcome.recoveredToolCalls;
-      }
-    } catch (error) {
-      const recovery = history?.recover(request, error, status ?? error?.httpStatus);
-      if (!recovery || !stream.canRetryStream() || stream.headersSent || options.signal.aborted) throw error;
-      request = recovery;
-      continue;
-    } finally {
-      // Stream usage is cumulative within a POST; count its last report once.
-      flushAttemptUsage();
-      const unoffered = reply.rejected.length + reply.dropped;
-      if (unoffered) result.unofferedCalls = (result.unofferedCalls || 0) + unoffered;
-    }
-    if (reply.blocked) throw new Error('模型只返回了本轮未提供的工具，已停止执行。');
-    if (!reply.rejected.length) return;
-    if (result.generations >= maxGenerations) throw new Error('模型多次调用本轮未提供的工具，已停止自动续写。');
-    request = reply.continued(request);
-  }
 }
 
 function callableToolNames(request) {
@@ -184,7 +53,7 @@ function callableToolNames(request) {
 // Sends a stable per-session tool list and system prompt, stating changes after the history.
 // Official OpenAI Responses limits callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-async function cacheFor(connection, request, effort, stability, scope, requestType) {
+async function cacheFor(connection, request, effort, stability, scope, requestType, { preserveWarmTools = false } = {}) {
   const { connectionId, stabilityId, sessionId } = scope;
   // Providers may route on either the header or prompt cache key. Keep both conversation-scoped.
   const session = sessionId ? `agy-lab-${digest(connectionId, connection.model, sessionId)}` : undefined;
@@ -198,7 +67,7 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
   // Tool-less turns have their own lane. Only checkpoints can reuse the warm tools with mode NONE.
   const stable = await stability.apply(stabilityId, request, {
     sessionId, requestType, describeUnavailable: !serverLimitsTools, sessionOnly: subscription,
-    keepToolsWhenEmpty: serverLimitsTools, ignorePlainThoughts, normalizeToolJson: true, isolateTools: Boolean(sessionId),
+    keepToolsWhenEmpty: serverLimitsTools, ignorePlainThoughts, normalizeToolJson: true, isolateTools: Boolean(sessionId), preserveWarmTools,
   });
   if (stable.request === request && !stable.allowedTools && !stable.historyUpdates?.length) {
     return plain;
@@ -218,59 +87,12 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
 
 function createNativeRoute({
   listConnections, getConnection, generate, slotTable, signatures, stability,
-  onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
+  onCatalogueSkipped, activity, onSiwcGeneration, onContextUsage, includeOrchestratorExec = false,
   autoReview, compact, compactTracker,
 }) {
   const observeWire = createWireCacheObserver();
-  const hostStreamRetries = new Map();
+  const hostStreamRetries = createHostStreamRetryLedger();
   const deepSeekHistory = createDeepSeekToolHistory();
-
-  function pruneHostStreamRetries(now) {
-    for (const [key, record] of hostStreamRetries) {
-      if (!record.active && record.expiresAt <= now) hostStreamRetries.delete(key);
-    }
-  }
-
-  function attachHostStreamRetry(fingerprint) {
-    if (!hostStreamRetries.size) return undefined;
-    pruneHostStreamRetries(performance.now());
-    const record = hostStreamRetries.get(fingerprint);
-    if (!record) return undefined;
-    record.active++;
-    return { fingerprint, record };
-  }
-
-  function releaseHostStreamRetry(attached) {
-    if (!attached) return;
-    const { fingerprint, record } = attached;
-    record.active = Math.max(0, record.active - 1);
-    if (!record.active && record.expiresAt <= performance.now() && hostStreamRetries.get(fingerprint) === record) {
-      hostStreamRetries.delete(fingerprint);
-    }
-  }
-
-  function clearHostStreamRetry(fingerprint) {
-    const record = hostStreamRetries.get(fingerprint);
-    if (!record) return;
-    record.count = 0;
-    record.expiresAt = 0;
-    if (!record.active) hostStreamRetries.delete(fingerprint);
-  }
-
-  function allowHostStreamRetry(fingerprint) {
-    const now = performance.now();
-    pruneHostStreamRetries(now);
-    const record = hostStreamRetries.get(fingerprint);
-    if (record) {
-      record.expiresAt = now + HOST_RETRY_WINDOW_MS;
-      if (record.count >= MAX_HOST_STREAM_RETRIES) return false;
-      record.count++;
-      return true;
-    }
-    if (hostStreamRetries.size >= MAX_TRACKED_RETRY_KEYS) return false;
-    hostStreamRetries.set(fingerprint, { count: 1, expiresAt: now + HOST_RETRY_WINDOW_MS, active: 0 });
-    return true;
-  }
 
   function matches(model, envelope) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
@@ -284,6 +106,7 @@ function createNativeRoute({
     geminiRest = false, cacheSessionId, cliReferences = geminiRest, skipCompactOverride = false,
   } = {}) {
     if (response.destroyed || response.writableEnded || response.socket?.destroyed) return;
+    const idleTimeoutMs = getModelIdleSnapshot().timeoutMs;
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
@@ -369,13 +192,17 @@ function createNativeRoute({
     }
     if (controller.signal.aborted) return;
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
-    // A native handoff may omit generationConfig or carry the planner's
-    // larger limit. Never increase an explicit per-step budget.
-    if (!isReview && !isCompact && (variant.orchestratorExec || phase) && connection.authType !== 'siwc' &&
+    const hostOutputLimit = parseOutputTokens(hostRequest.generationConfig?.maxOutputTokens);
+    const reportedOutputLimit = providerOutputTokensOf(connection.providerOutputTokens);
+    if (!isReview && !isCompact && connection.authType !== 'siwc' &&
         (!envelope.requestType || envelope.requestType === 'agent')) {
+      const ceiling = Math.min(variant.outputTokens, reportedOutputLimit ?? variant.outputTokens);
       const config = original.generationConfig ??= {};
-      config.maxOutputTokens = Math.min(config.maxOutputTokens ?? variant.outputTokens, variant.outputTokens);
+      config.maxOutputTokens = outputTokensWithin(config.maxOutputTokens, ceiling);
     }
+    const hostHasAllowedNames = Boolean(hostRequest.toolConfig?.functionCallingConfig?.allowedFunctionNames?.length);
+    const toolValidator = (!isReview && !isCompact && (!envelope.requestType || envelope.requestType === 'agent'))
+      ? createToolValidator(original, callableToolNames(original)) : undefined;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const cacheScope = variant.orchestratorExec && includeOrchestratorExec ? `executor:${connectionId}` : connectionId;
     const stabilityId = cliReferences ? `cli:${cacheScope}` : cacheScope;
@@ -399,7 +226,7 @@ function createNativeRoute({
         };
       } else {
         prepared = await cacheFor(connection, original, variant.effort, stability,
-          { connectionId: cacheScope, stabilityId, sessionId }, requestType);
+          { connectionId: cacheScope, stabilityId, sessionId }, requestType, { preserveWarmTools: planning && !hostHasAllowedNames });
       }
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -421,6 +248,8 @@ function createNativeRoute({
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
       providerModel: connection.model,
+      ...(hostOutputLimit !== undefined && { hostOutputLimit }),
+      ...(reportedOutputLimit !== undefined && { providerOutputLimit: reportedOutputLimit }),
       reasoningEffort: variant.effort,
       requestType: envelope.requestType,
       // User messages that carry text, which maps each call to the user turn it serves.
@@ -437,11 +266,18 @@ function createNativeRoute({
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
     const startedAt = performance.now();
-    const conversationId = activity && extractConversationId(envelope);
+    const localReplayDeadlineAt = connection.authType === 'siwc'
+      ? startedAt + Math.min(SUBSCRIPTION_REPLAY_LIMIT_MS, idleTimeoutMs)
+      : undefined;
+    let subscriptionReplayDeadlineAt = localReplayDeadlineAt;
+    const canStartRetry = () => subscriptionReplayDeadlineAt === undefined || performance.now() < subscriptionReplayDeadlineAt;
+    const conversationId = (activity || onContextUsage) && extractConversationId(envelope);
     const allowed = offered ?? (planning ? callableToolNames(original) : hostTools);
     const phaseTools = {};
-    const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools, planning });
-    let liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
+    const createReply = () => screenReply(allowed, {
+      mayCorrect: Boolean(offered), phaseTools, planning, validator: toolValidator,
+    });
+    let liveActivity = conversationId && activity ? activity.begin({ conversationId, allowedToolNames: allowed }) : undefined;
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     const wire = observeWire(result, sessionId ? digest(stabilityId, sessionId, connection.model) : undefined, "wirePrefix");
     let cachedFingerprint;
@@ -450,16 +286,19 @@ function createNativeRoute({
     let responseHeaders;
     let limitHit = false;
     try {
-      attachedRetry = hostStreamRetries.size ? attachHostStreamRetry(getRetryFingerprint()) : undefined;
+      attachedRetry = hostStreamRetries.size ? hostStreamRetries.attach(getRetryFingerprint()) : undefined;
+      if (connection.authType === 'siwc' && attachedRetry?.record?.replayDeadlineAt !== undefined) {
+        subscriptionReplayDeadlineAt = Math.min(subscriptionReplayDeadlineAt, attachedRetry.record.replayDeadlineAt);
+      }
       await generateWithOfferedTools(generate, {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
-        signal: controller.signal, cache, wire, onPhase: liveActivity?.update,
+        idleTimeoutMs, signal: controller.signal, cache, wire, onPhase: liveActivity?.update,
         onResponseHeaders: headers => {
           responseHeaders = headers;
           wire.headers(headers);
         },
       }, createReply, stream, result, deepSeekHistory(connection, request, variant.effort,
-        [stabilityId, cacheScope, sessionId || original.sessionId || extractConversationId(envelope), variant.effort]));
+        [stabilityId, cacheScope, sessionId || original.sessionId || extractConversationId(envelope), variant.effort]), canStartRetry);
       if (stream.draining) await stream.draining;
       controller.signal.throwIfAborted();
       const produced = stream.sentChunk;
@@ -478,7 +317,7 @@ function createNativeRoute({
         }
       }
       response.end();
-      if (hostStreamRetries.size) clearHostStreamRetry(getRetryFingerprint());
+      if (hostStreamRetries.size) hostStreamRetries.clear(getRetryFingerprint());
     } catch (error) {
       if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
       if (stream.draining) await stream.draining;
@@ -511,13 +350,28 @@ function createNativeRoute({
         return fallback;
       }
       result.failed = true;
-      const message = `${isReview ? 'Auto 审查模型' : '外部模型'} ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
-      const retryable = !isReview && stream.canSuggestHostRetry() && error?.transientStreamFailure === true
-        && allowHostStreamRetry(getRetryFingerprint());
+      const transientFailure = error?.transientStreamFailure === true;
+      const replayBlocked = connection.authType === 'siwc' && transientFailure
+        && subscriptionReplayDeadlineAt !== undefined && performance.now() >= subscriptionReplayDeadlineAt;
+      let message = `${isReview ? 'Auto 审查模型' : '外部模型'} ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
+      if (replayBlocked) message += '本次等待较长，已停止自动重试，可手动重试。';
+      const retryable = !isReview && stream.canSuggestHostRetry() && transientFailure && !replayBlocked
+        && hostStreamRetries.allow(getRetryFingerprint(), subscriptionReplayDeadlineAt);
       if (retryable) result.hostRetryHint = true;
       writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
-      releaseHostStreamRetry(attachedRetry);
+      hostStreamRetries.release(attachedRetry, { terminal: (result.failed || result.cancelled) && !result.hostRetryHint });
+      const lastAttempt = result.wirePrefix?.at(-1);
+      if (lastAttempt) {
+        for (const key of ['maxOutputTokens', 'thinkingBudget', 'finishCategory', 'visibleOutput',
+          'reasoningOutput', 'recoveryApplied', 'recoveryReason']) {
+          if (lastAttempt[key] !== undefined) result[key] = lastAttempt[key];
+        }
+        if (lastAttempt.maxOutputTokens !== undefined) result.effectiveOutputLimit = lastAttempt.maxOutputTokens;
+      } else if (connection.authType !== 'siwc' && (!envelope.requestType || envelope.requestType === 'agent')) {
+        const effective = parseOutputTokens(original.generationConfig?.maxOutputTokens);
+        if (effective !== undefined) result.effectiveOutputLimit = effective;
+      }
       const keepalives = stream.close();
       if (Object.keys(phaseTools).length) result.phaseTools = phaseTools;
       if (keepalives) result.hostKeepalives = keepalives;
@@ -539,6 +393,22 @@ function createNativeRoute({
             limitHit,
           });
         } catch { /* Quota recording must never disrupt model traffic. */ }
+      }
+      if (onContextUsage && conversationId && !result.cancelled && !isReview && !compactOverride) {
+        try {
+          const isSiwc = connection.authType === 'siwc';
+          if (isSiwc || !variant.orchestratorExec) {
+            onContextUsage({
+              conversationId,
+              channel: isSiwc ? 'chatgpt' : 'other',
+              accountId: isSiwc ? (connection.siwcAccountId || null) : null,
+              model: connection.model,
+              requestType: envelope.requestType,
+              promptTokens: Number.isSafeInteger(result.usage?.promptTokenCount) ? result.usage.promptTokenCount : undefined,
+              completed: !result.failed,
+            });
+          }
+        } catch { /* Advisory must never disrupt model traffic. */ }
       }
     }
     return result;

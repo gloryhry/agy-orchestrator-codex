@@ -68,7 +68,7 @@ test('builds Gemini contents, tools, toolConfig, and thinking config for 2.5 and
   assert.deepEqual(Object.keys(payload25.tools[0].functionDeclarations[0].parameters.properties), ['a', 'z']);
   assert.deepEqual(payload25.generationConfig, {
     temperature: 0.3, topP: 0.8, maxOutputTokens: 2048, stopSequences: ['STOP'],
-    thinkingConfig: { thinkingBudget: 24576, includeThoughts: true },
+    thinkingConfig: { thinkingBudget: 1024, includeThoughts: true },
   });
   assert.equal('thinkingLevel' in payload25.generationConfig.thinkingConfig, false);
 
@@ -133,6 +133,25 @@ test('builds Gemini contents, tools, toolConfig, and thinking config for 2.5 and
   assert.equal(g3Pro.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
   const g31Pro = requestFor({ ...connection25, model: 'gemini-3.1-pro' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'medium');
   assert.equal(g31Pro.generationConfig.thinkingConfig.thinkingLevel, 'MEDIUM');
+});
+
+test('coordinates Gemini 2.5 fixed thinking budgets with the effective output limit', () => {
+  const contents = [{ role: 'user', parts: [{ text: 'hi' }] }];
+  const request = maxOutputTokens => ({ contents, generationConfig: { maxOutputTokens } });
+  const pro = { model: 'gemini-2.5-pro', baseUrl: 'https://generativelanguage.googleapis.com', wireApi: 'gemini' };
+  assert.equal(requestFor(pro, request(8192), 'high').generationConfig.thinkingConfig.thinkingBudget, 7168);
+  assert.equal(requestFor(pro, request(2048), 'high').generationConfig.thinkingConfig.thinkingBudget, 1024);
+  assert.equal(requestFor(pro, request(undefined), 'high').generationConfig.thinkingConfig.thinkingBudget, 24576);
+  assert.deepEqual(requestFor(pro, request(1024), 'high').generationConfig.thinkingConfig,
+    { thinkingBudget: 128, includeThoughts: true });
+  assert.deepEqual(requestFor(pro, request(128), 'high').generationConfig.thinkingConfig, { includeThoughts: true });
+  assert.deepEqual(requestFor({ ...pro, model: 'gemini-2.5-flash-lite' }, request(1024), 'high').generationConfig.thinkingConfig,
+    { thinkingBudget: 512, includeThoughts: true });
+  assert.equal(requestFor({ ...pro, model: 'gemini-2.5-flash-lite' }, request(2048), 'high').generationConfig.thinkingConfig.thinkingBudget, 1024);
+  assert.deepEqual(requestFor({ ...pro, model: 'gemini-2.5-flash' }, request(2048), 'none').generationConfig.thinkingConfig,
+    { thinkingBudget: 0 });
+  const level = requestFor({ ...pro, model: 'gemini-3.1-flash' }, request(1024), 'high').generationConfig.thinkingConfig;
+  assert.deepEqual(level, { thinkingLevel: 'HIGH', includeThoughts: true });
 });
 
 test('maps toolConfig modes legally without sending allowedFunctionNames on non-ANY modes', () => {

@@ -22,7 +22,7 @@ function withoutWriterId(slot, value) {
 }
 const sameEmail = (left, right) => left?.toLowerCase() === right?.toLowerCase();
 function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refresh, logFailure,
-  verifyAccess = verifyRenewedGoogleProfile, verifyBeforeSwitch = false }) {
+  verifyAccess = verifyRenewedGoogleProfile, verifyBeforeSwitch = false, isAccountLeased = () => null }) {
   let mutating = false;
   let queue = Promise.resolve();
   let resumeAfterMutation = false;
@@ -87,15 +87,23 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     const { data, current, identityMissing } = await sync({ allowMissingIdentity: true });
     return { supported: true, ...(identityMissing && { identityMissing }), accounts: data.accounts.map(row => {
       const credential = credentialOf(slot, row.value);
-      if (sameEmail(row.email, current)) return { email: row.email, current: true };
+      const leased = isAccountLeased(row.email);
+      const leasedField = leased ? { leasedBy: { cloneId: leased.cloneId, label: leased.label } } : {};
+      if (sameEmail(row.email, current)) return { email: row.email, current: true, ...leasedField };
       const refreshing = matchesRenewal(row, renewals.get(row.email.toLowerCase()));
       const failure = failureFor(row);
-      return { email: row.email, current: false,
+      return { email: row.email, current: false, ...leasedField,
         ...((failure?.rejected || needsSavedRenewal(row, credential, REFRESH_MARGIN)) && { needsRefresh: true }),
         ...(refreshing && { refreshing: true }),
         ...(!refreshing && failure?.message && { refreshError: failure.message }),
       };
     }) };
+  }
+  function assertNotLeased(email, allowedCloneId = null) {
+    const leased = isAccountLeased(email);
+    if (leased && leased.cloneId !== allowedCloneId) {
+      throw new Error(`该 Google 账号正被「${leased.label || leased.cloneId}」使用，请先在该窗口停止或切换账号。`);
+    }
   }
   function list() {
     return serialize(listNow);
@@ -294,10 +302,14 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     if (renewals.size < LIMIT) return undefined;
     return Promise.race([...renewals.values()].map(job => job.result.then(() => {}, () => {})));
   }
-  async function prepareSwitch(email, renewed, previous, { forceRenewValue, verifiedValue, verifiedExpiresAt, preferNative }) {
+  async function prepareSwitch(email, renewed, previous, { forceRenewValue, verifiedValue, verifiedExpiresAt, preferNative }, { forClone = false, allowedCloneId = null } = {}) {
+    assertNotLeased(email, allowedCloneId);
     const { data, current } = await sync();
     const target = findTarget(data, email);
-    if (sameEmail(current, email)) return { result: await listNow() };
+    if (sameEmail(current, email)) {
+      if (forClone) throw new Error('该 Google 账号正由主体使用，请先在主体切换其他账号。');
+      return { result: await listNow() };
+    }
     const credential = credentialOf(slot, target.value);
     const active = renewals.get(target.email.toLowerCase());
     const token = target.pendingRefreshToken || credential.refreshToken;
@@ -321,7 +333,14 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     if (verifyBeforeSwitch && target.value !== renewed && !verified && !Number.isFinite(target.nativeVerifiedAt)) {
       return { verify: { email: target.email, value: target.value, credential, source: renewalSource(target) } };
     }
-    return { result: await switchAccount(target.value, verified ? verifiedExpiresAt : undefined) };
+    const expiresAt = verified ? verifiedExpiresAt : undefined;
+    if (forClone) {
+      if (expiresAt !== undefined && expiresAt <= Date.now()) {
+        throw new Error('已保存的 Google 登录已过期，请重试续期。');
+      }
+      return { result: { email: target.email, value: withoutWriterId(slot, target.value) } };
+    }
+    return { result: await switchAccount(target.value, expiresAt) };
   }
   async function verifySwitchCandidate({ email, value, credential, source }) {
     try {
@@ -339,6 +358,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
   }
   async function switchTo(email) {
     return withMutation(async () => {
+      assertNotLeased(email);
       await serialize(requireAvailableSlot);
       let renewed;
       let previous;
@@ -360,6 +380,60 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       }
     });
   }
+  async function checkoutForClone(email, { allowedCloneId = null } = {}) {
+    return withMutation(async () => {
+      assertNotLeased(email, allowedCloneId);
+      await serialize(requireAvailableSlot);
+      let renewed;
+      let previous;
+      let verification = {};
+      while (true) {
+        const plan = await serialize(() => prepareSwitch(
+          email, renewed, previous, verification, { forClone: true, allowedCloneId },
+        ));
+        if (plan.result) return plan.result;
+        if (plan.available) {
+          await plan.available;
+        } else if (plan.verify) {
+          verification = await verifySwitchCandidate(plan.verify);
+        } else if (plan.previous) {
+          previous = plan.previous;
+          try { await previous.result; } catch { /* Recheck the replacement before using it. */ }
+        } else {
+          try {
+            renewed = await plan.job.result;
+          } catch (error) {
+            const candidate = await serialize(() => unchangedAccess(plan.job));
+            if (!candidate) throw error;
+            const verified = await verifyAccess(candidate.profile, plan.job.email, { signal: AbortSignal.timeout(5000) });
+            const expiresAt = Math.min(Date.parse(candidate.expiry), Date.parse(verified.token.expiry));
+            if (!(expiresAt > Date.now())) throw error;
+            return { email: plan.job.email, value: withoutWriterId(slot, plan.job.value) };
+          }
+        }
+      }
+    });
+  }
+  async function ingestCloneCredential(email, value, { reauthRequired = false } = {}) {
+    return serialize(() => {
+      const data = readStore();
+      const row = data.accounts.find(item => sameEmail(item.email, email));
+      if (!row) throw new Error('该 Google 账号已不在账号池中。');
+      if (reauthRequired) {
+        row.reauthRequired = 'reauth';
+        writeStore(data);
+        renewalEvents.emit('change');
+        return { updated: true, reauthRequired: true };
+      }
+      const clean = withoutWriterId(slot, value);
+      const cred = credentialOf(slot, clean);
+      if (!sameEmail(cred.email, email)) throw new Error('分身回传的账号与已保存的账号不一致。');
+      if (!cred.hasAccess) throw new Error('分身回传的登录缺少访问令牌。');
+      saveCredential(data, clean);
+      renewalEvents.emit('change');
+      return { updated: true, email: cred.email };
+    });
+  }
   async function startBackgroundBatch(attempted, capacity) {
     if (mutating) {
       resumeAfterMutation = true;
@@ -368,6 +442,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     if (!hasAccounts()) return [];
     const due = [];
     for (const row of readStore().accounts) {
+      if (isAccountLeased(row.email)) continue;
       const key = row.email.toLowerCase();
       const failure = failureFor(row);
       if (renewals.has(key) || failure?.retryAt > Date.now()) continue;
@@ -464,6 +539,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
   }
   async function remove(email) {
     return mutation(async () => {
+      assertNotLeased(email);
       const { data, slotEmail } = await sync();
       if (!data.accounts.some(row => sameEmail(row.email, email))) throw new Error('该 Google 账号已移除。');
       if (sameEmail(slotEmail, email)) await restartWith(async () => {
@@ -480,10 +556,11 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
       return listNow();
     });
   }
-  return { list, switchTo, prepareAdd, restore, importBackup, remove, renewSavedAccounts, onRenewalChange };
+  return { list, switchTo, prepareAdd, restore, importBackup, remove, renewSavedAccounts, onRenewalChange, checkoutForClone, ingestCloneCredential };
 }
 
 let singleton;
+let leaseChecker = () => null;
 function defaults() {
   if (!singleton) {
     const slot = labSlot();
@@ -491,18 +568,21 @@ function defaults() {
       const unsupported = async () => { throw new Error('此平台暂不支持切换 Google 账号。'); };
       singleton = { list: async () => ({ supported: false, accounts: [] }),
         switchTo: unsupported, prepareAdd: unsupported, restore: unsupported, importBackup: unsupported, remove: unsupported,
+        checkoutForClone: unsupported, ingestCloneCredential: unsupported,
         renewSavedAccounts: async () => {}, onRenewalChange: () => () => {} };
     } else {
       const { app, safeStorage } = require('electron');
       singleton = createGoogleAccounts({ storageFile: path.join(app.getPath('userData'), 'google-accounts.json'), slot,
         encryption: credentialStorage(safeStorage), restartWith: restarter.restartWith,
-        logFailure: createRenewalLogger(app.getPath('userData')), refresh: refreshStoredAccount, verifyBeforeSwitch: true });
+        logFailure: createRenewalLogger(app.getPath('userData')), refresh: refreshStoredAccount, verifyBeforeSwitch: true, isAccountLeased: email => leaseChecker(email) });
     }
   }
   return singleton;
 }
-module.exports = { createGoogleAccounts, onRenewalChange: listener => defaults().onRenewalChange(listener),
-  ...Object.fromEntries(['list', 'switchTo', 'prepareAdd', 'restore', 'importBackup', 'remove', 'renewSavedAccounts'].map(key => [key, (...args) => {
+module.exports = { createGoogleAccounts,
+  setLeaseChecker: fn => { leaseChecker = typeof fn === 'function' ? fn : () => null; },
+  onRenewalChange: listener => defaults().onRenewalChange(listener),
+  ...Object.fromEntries(['list', 'switchTo', 'prepareAdd', 'restore', 'importBackup', 'remove', 'renewSavedAccounts', 'checkoutForClone', 'ingestCloneCredential'].map(key => [key, (...args) => {
     if (process.platform === 'win32' && require('./wsl.cjs').isActive()) {
       if (key === 'list') return Promise.resolve({ supported: false, accounts: [] });
       if (key === 'renewSavedAccounts') return Promise.resolve();

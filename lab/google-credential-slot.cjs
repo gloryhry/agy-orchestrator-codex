@@ -308,4 +308,21 @@ function labSlot() {
     unifiedFlagPath: path.join(directory, 'agy-lab-001-unified-session'),
   });
 }
-module.exports = { credentialOf, readLogin, createKeychainSlot, createWindowsCredentialSlot, createCompositeCredentialSlot, labSlot };
+function createCloneCredentialSlot(credHomeDir) {
+  const directory = path.join(credHomeDir, '.agy-lab');
+  const encode = payload => 'go-keyring-base64:' + Buffer.from(payload, 'utf8').toString('base64');
+  const decode = value => {
+    if (typeof value !== 'string' || !format.test(value)) throw new Error(INVALID_LOGIN);
+    return Buffer.from(value.slice('go-keyring-base64:'.length), 'base64').toString('utf8');
+  };
+  return createCompositeCredentialSlot({
+    keyring: { payloadOf: decode, valueFromPayload: encode },
+    filePath: path.join(directory, 'jetski-standalone-oauth-token'),
+    keyringMarkerPath: path.join(directory, 'cache', 'agy-lab-001-keyring-unavailable'),
+    unifiedFilePath: path.join(directory, 'jetski-standalone-oauth-token-unified'),
+    unifiedFlagPath: path.join(directory, 'agy-lab-001-unified-session'),
+    env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+  });
+}
+
+module.exports = { credentialOf, readLogin, createKeychainSlot, createWindowsCredentialSlot, createCompositeCredentialSlot, labSlot, createCloneCredentialSlot };

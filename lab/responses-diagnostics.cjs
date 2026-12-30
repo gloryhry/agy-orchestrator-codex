@@ -41,44 +41,95 @@ function tokenCount(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 'unknown';
 }
 
+function validReasoningItem(item) {
+  if (item?.type !== 'reasoning') return false;
+  if (typeof item.encrypted_content === 'string' && hasText(item.encrypted_content)) return true;
+  if (typeof item.reasoning_text === 'string' && hasText(item.reasoning_text)) return true;
+  for (const field of ['content', 'summary', 'reasoning_text']) {
+    if (!Array.isArray(item[field])) continue;
+    if (item[field].some(part => typeof part === 'string' ? hasText(part) :
+      hasText(part?.text) || hasText(part?.thinking))) return true;
+  }
+  return false;
+}
+
 function responseOutputDiagnostics() {
   const events = {
     visible_deltas: 0, blank_deltas: 0, visible_done_events: 0, tool_done_events: 0, reasoning_events: 0,
   };
+  const evidence = { visible: false, reasoning: false, toolStarted: false };
   function observe(type, event) {
     // Stream counts describe events, not unique output: a part may occur in several done events.
     switch (type) {
       case 'response.output_text.delta':
       case 'response.refusal.delta':
         if (typeof event.delta === 'string') {
-          if (hasText(event.delta)) events.visible_deltas++;
-          else events.blank_deltas++;
+          if (hasText(event.delta)) {
+            events.visible_deltas++;
+            evidence.visible = true;
+          } else events.blank_deltas++;
         }
         break;
       case 'response.output_text.done':
-        if (hasText(event.text)) events.visible_done_events++;
+        if (hasText(event.text)) {
+          events.visible_done_events++;
+          evidence.visible = true;
+        }
         break;
       case 'response.refusal.done':
-        if (hasText(event.refusal)) events.visible_done_events++;
+        if (hasText(event.refusal)) {
+          events.visible_done_events++;
+          evidence.visible = true;
+        }
+        break;
+      case 'response.content_part.added':
+        if (visibleKind(event.part)) evidence.visible = true;
         break;
       case 'response.content_part.done':
-        if (visibleKind(event.part)) events.visible_done_events++;
+        if (visibleKind(event.part)) {
+          events.visible_done_events++;
+          evidence.visible = true;
+        }
         break;
       case 'response.output_item.done':
-        if (event.item?.type === 'function_call') events.tool_done_events++;
-        else if (event.item?.type === 'reasoning') events.reasoning_events++;
-        else if (messageParts(event.item).some(visibleKind)) events.visible_done_events++;
+        if (event.item?.type === 'function_call') {
+          events.tool_done_events++;
+          evidence.toolStarted = true;
+        } else if (event.item?.type === 'reasoning') {
+          events.reasoning_events++;
+          if (validReasoningItem(event.item)) evidence.reasoning = true;
+        } else if (messageParts(event.item).some(visibleKind)) {
+          events.visible_done_events++;
+          evidence.visible = true;
+        }
         break;
       case 'response.output_item.added':
-        if (event.item?.type === 'reasoning') events.reasoning_events++;
+        if (event.item?.type === 'reasoning') {
+          events.reasoning_events++;
+          if (validReasoningItem(event.item)) evidence.reasoning = true;
+        } else if (event.item?.type === 'function_call') evidence.toolStarted = true;
+        else if (messageParts(event.item).some(visibleKind)) evidence.visible = true;
         break;
       case 'response.reasoning_summary_part.added':
       case 'response.reasoning_summary_part.done':
+        events.reasoning_events++;
+        if (event.part?.type === 'summary_text' && hasText(event.part.text)) evidence.reasoning = true;
+        break;
       case 'response.reasoning_summary_text.delta':
-      case 'response.reasoning_summary_text.done':
       case 'response.reasoning_text.delta':
+        events.reasoning_events++;
+        if (hasText(event.delta)) evidence.reasoning = true;
+        break;
+      case 'response.reasoning_summary_text.done':
       case 'response.reasoning_text.done':
         events.reasoning_events++;
+        if (hasText(event.text)) evidence.reasoning = true;
+        break;
+      case 'response.function_call_arguments.delta':
+        if (typeof event.delta === 'string' && event.delta.length) evidence.toolStarted = true;
+        break;
+      case 'response.function_call_arguments.done':
+        if (typeof event.arguments === 'string' && event.arguments.length) evidence.toolStarted = true;
         break;
     }
   }
@@ -90,7 +141,10 @@ function responseOutputDiagnostics() {
     };
     return Object.entries(fields).map(([label, value]) => `${label}=${value}`).join(';');
   }
-  return { observe, describe };
+  function snapshotEvidence() {
+    return { ...evidence };
+  }
+  return { observe, describe, evidence: snapshotEvidence };
 }
 
 module.exports = { responseOutputDiagnostics };

@@ -442,6 +442,7 @@ async function shouldRestart(code, signal) {
                 json.dumps({"orchestratorReview": True}), encoding="utf-8"
             )
             shutil.copy2(ROOT / "lab" / "orchestrator-review.cjs", runtime / "lab" / "orchestrator-review.cjs")
+            shutil.copy2(ROOT / "lab" / "clone-env.cjs", runtime / "lab" / "clone-env.cjs")
             shutil.copy2(ROOT / "lab" / "ls-restart.cjs", runtime / "lab" / "ls-restart.cjs")
             (runtime / "lab" / "cloud-desktop.cjs").write_text(
                 "exports.cloudEndpoint = async () => 'http://127.0.0.1:8000';"

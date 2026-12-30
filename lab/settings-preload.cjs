@@ -21,6 +21,13 @@ contextBridge.exposeInMainWorld('modelConnections', {
   siwcSetCodexBridge: enabled => ipcRenderer.invoke('agy-lab:siwc-set-codex-bridge', enabled),
   siwcOpenUsage: () => ipcRenderer.invoke('agy-lab:siwc-open-usage'),
   onSiwcQuotaChange: listener => { ipcRenderer.on('agy-lab:siwc-quota-changed', (_event, snapshot) => listener(snapshot)); },
+  compactAdvisory: () => ipcRenderer.invoke('agy-lab:compact-advisory'),
+  dismissCompactAdvisory: conversationId => ipcRenderer.invoke('agy-lab:dismiss-compact-advisory', conversationId),
+  onCompactAdvisoryChange: listener => {
+    const wrapped = (_event, snapshot) => listener(snapshot);
+    ipcRenderer.on('agy-lab:compact-advisory-changed', wrapped);
+    return () => ipcRenderer.removeListener('agy-lab:compact-advisory-changed', wrapped);
+  },
   list: () => ipcRenderer.invoke('agy-lab:list'),
   discover: input => ipcRenderer.invoke('agy-lab:discover', input),
   saveDiscovered: input => ipcRenderer.invoke('agy-lab:save-discovered', input),
@@ -49,6 +56,9 @@ contextBridge.exposeInMainWorld('modelConnections', {
   orchestratorReview: () => ipcRenderer.invoke('agy-lab:orchestrator-review'),
   setOrchestratorReview: value => ipcRenderer.invoke('agy-lab:set-orchestrator-review', value),
   onOrchestratorReviewChange: listener => { ipcRenderer.on('agy-lab:orchestrator-review-changed', (_event, state) => listener(state)); },
+  modelIdle: () => ipcRenderer.invoke('agy-lab:model-idle'),
+  setModelIdle: value => ipcRenderer.invoke('agy-lab:set-model-idle', value),
+  onModelIdleChange: listener => { ipcRenderer.on('agy-lab:model-idle-changed', (_event, state) => listener(state)); },
   proxyState: () => ipcRenderer.invoke('agy-lab:proxy-state'),
   setProxy: input => ipcRenderer.invoke('agy-lab:set-proxy', input),
   refreshProxy: () => ipcRenderer.invoke('agy-lab:refresh-proxy'),

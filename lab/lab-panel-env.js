@@ -13,6 +13,8 @@
     let busy = false;
     let reviewState;
     let reviewUnsubscribe;
+    let modelIdleState;
+    let modelIdleUnsubscribe;
     let savedProxy;
     let mcpSyncState;
     let mcpRevision = 0;
@@ -72,6 +74,17 @@
       el('div', { className: 'agy-lab-row agy-lab-field' }, el('span', null, txt('连接方式', 'Mode')), proxyMode),
       proxyUrlRow,
       el('div', { className: 'agy-lab-row' }, proxySummary, proxyApply));
+
+    const modelIdleSelect = el('select', { className: 'agy-lab-select', id: 'agy-lab-model-idle-select', disabled: true, dataset: { testid: 'agy-lab-model-idle' } });
+    for (let minutes = 3; minutes <= 15; minutes++) {
+      modelIdleSelect.append(new Option(minutes === 15
+        ? txt('15 分钟（默认）', '15 minutes (default)') : txt(`${minutes} 分钟`, `${minutes} minutes`), String(minutes)));
+    }
+    const modelIdleStatus = el('div', { className: 'agy-lab-sub', style: { padding: '0 16px 10px' }, role: 'status', hidden: true });
+    const modelIdleCard = el('section', { className: 'agy-lab-card', hidden: true, dataset: { testid: 'agy-lab-model-idle-card' } },
+      el('div', { className: 'agy-lab-row agy-lab-field' },
+        el('label', { htmlFor: 'agy-lab-model-idle-select' }, txt('外部模型空闲超时', 'External model idle timeout')), modelIdleSelect),
+      modelIdleStatus);
 
     // 2. History sync card
     const historyMode = el('select', { className: 'agy-lab-select' });
@@ -134,7 +147,7 @@
         el('span', null, txt('Antigravity Lab 更新', 'Antigravity Lab updates')),
         btn(txt('检查更新…', 'Check for updates…'), () => void api.checkForUpdates?.().catch(e => { toolsStatus.textContent = cleanError(e); })))) : null;
 
-    root.append(...[weakAlert, reviewCard, proxyCard, historyCard, mcpCard, toolsCard, toolsStatus].filter(Boolean));
+    root.append(...[weakAlert, reviewCard, proxyCard, modelIdleCard, historyCard, mcpCard, toolsCard, toolsStatus].filter(Boolean));
     container.replaceChildren(root);
 
     const mcpImportDisabled = () => !mcpSyncState || mcpSyncState.mode === 'shared' || mcpSyncState.active === 'shared';
@@ -209,13 +222,52 @@
       }, reviewStatus);
     }
 
+    function renderModelIdleControls() {
+      modelIdleSelect.disabled = busy || !modelIdleState
+        || modelIdleState.envOverride === true || modelIdleState.clone === true;
+    }
+
+    function renderModelIdleState(state) {
+      if (destroyed || !state) return;
+      modelIdleState = state;
+      modelIdleCard.hidden = false;
+      if (Number.isSafeInteger(state.minutes)) modelIdleSelect.value = String(state.minutes);
+      renderModelIdleControls();
+      let note = '';
+      if (state.clone === true) {
+        note = txt('分身模式下请在主体应用设置外部模型空闲超时。', 'Set the external model idle timeout in the master app; clones inherit the master setting.');
+      } else if (state.envOverride === true) {
+        note = txt(`已由启动环境变量 AGY_LAB_MODEL_IDLE_MINUTES 设为 ${state.minutes} 分钟。`, `Set to ${state.minutes} minutes by startup environment variable AGY_LAB_MODEL_IDLE_MINUTES.`);
+      } else if (state.configInvalid === true) {
+        note = txt('空闲超时配置文件无效，当前使用默认 15 分钟；重新选择即可修复。', 'Idle timeout config was invalid; using the default 15 minutes. Choose a value to repair it.');
+      }
+      modelIdleStatus.textContent = note;
+      modelIdleStatus.hidden = !note;
+    }
+
+    async function handleModelIdleChange() {
+      if (!modelIdleState || busy || destroyed) return;
+      const chosen = Number(modelIdleSelect.value);
+      const previous = modelIdleState.minutes;
+      modelIdleStatus.hidden = false;
+      await runBusy(txt('正在保存…', 'Saving…'), async () => {
+        const next = await api.setModelIdle(chosen);
+        renderModelIdleState(next);
+      }, modelIdleStatus);
+      if (!destroyed && modelIdleState && modelIdleState.minutes !== chosen) {
+        modelIdleSelect.value = String(modelIdleState.minutes ?? previous);
+      }
+    }
+
     function syncDisabled() {
       reviewCard.inert = busy;
       proxyCard.inert = busy;
+      modelIdleCard.inert = busy;
       historyCard.inert = busy;
       mcpCard.inert = busy;
       renderReviewControls();
       renderProxyControls();
+      renderModelIdleControls();
       mcpApplyBtn.disabled = busy || !matchingMcpPreview() || !mcpSelection().length;
     }
 
@@ -369,6 +421,7 @@
       await api.setHistoryMode(historyMode.value);
       renderHistoryState(await api.historyMode());
     }));
+    modelIdleSelect.addEventListener('change', () => void handleModelIdleChange());
     mcpMode.addEventListener('change', () => {
       const next = mcpMode.value;
       if (mcpSyncState) mcpMode.value = mcpSyncState.mode;
@@ -393,6 +446,13 @@
           reviewCard.hidden = false;
           reviewStatus.textContent = cleanError(e);
         }),
+        api.modelIdle?.().then(renderModelIdleState, e => {
+          if (destroyed) return;
+          modelIdleCard.hidden = false;
+          modelIdleSelect.disabled = true;
+          modelIdleStatus.hidden = false;
+          modelIdleStatus.textContent = cleanError(e);
+        }),
         api.proxyState().then(renderProxyState, e => { if (!destroyed) proxySummary.textContent = cleanError(e); }),
         api.historyMode().then(renderHistoryState, () => {}),
         api.mcpSyncMode().then(renderMcpSyncState, e => { if (!destroyed) mcpStatus.textContent = cleanError(e); }),
@@ -409,6 +469,9 @@
     if (typeof api.onOrchestratorReviewChange === 'function') {
       reviewUnsubscribe = api.onOrchestratorReviewChange(state => renderReviewState(state));
     }
+    if (typeof api.onModelIdleChange === 'function') {
+      modelIdleUnsubscribe = api.onModelIdleChange(state => renderModelIdleState(state));
+    }
     void refresh();
     return {
       refresh,
@@ -416,6 +479,8 @@
         destroyed = true;
         if (typeof reviewUnsubscribe === 'function') reviewUnsubscribe();
         reviewUnsubscribe = undefined;
+        if (typeof modelIdleUnsubscribe === 'function') modelIdleUnsubscribe();
+        modelIdleUnsubscribe = undefined;
       },
     };
   }

@@ -4,7 +4,8 @@
 // Generation traffic to Google is forwarded unchanged. The inventory samples structure
 // and usage. It never receives header values or the cache observer's private fingerprints.
 const { randomUUID } = require('node:crypto');
-const { createNativeCacheObserver } = require('./native-cache-observer.cjs');
+const { createNativeCacheObserver, readUsage } = require('./native-cache-observer.cjs');
+const { extractConversationId } = require('./external-activity.cjs');
 const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { describeUpstreamError } = require('./cloud-error.cjs');
@@ -440,6 +441,7 @@ async function startCloudProxy({
   upstream, inventoryFile, external, resolveProxy, allowLoopback,
   observeNativeCache = false,
   subscriptionDirectory,
+  onNativeGeneration,
   maxRequestBody = MAX_REQUEST_BODY,
   maxInMemoryRequestBody = Math.min(DEFAULT_SPOOL_THRESHOLD, maxRequestBody),
   maxCompressedGenerationBody = MAX_COMPRESSED_GENERATION_BODY,
@@ -586,7 +588,24 @@ async function startCloudProxy({
       if (disposition !== 'fallback') return;
     }
     if (body.length && body.length <= MAX_SAMPLE) inventory.sampleRequest(request.method, request.url, value);
-    await forward(context, request, response, { body, model, observation, nativeCompact });
+    const conversationId = onNativeGeneration ? extractConversationId(value) : null;
+    const requestType = typeof value?.requestType === 'string' ? value.requestType : undefined;
+    const combinedObservation = (observation || conversationId) ? documents => {
+      if (conversationId) {
+        try {
+          const usage = readUsage(documents);
+          onNativeGeneration({
+            conversationId,
+            model,
+            requestType,
+            promptTokens: usage.promptTokens,
+            completed: usage.cacheStatus !== 'incomplete',
+          });
+        } catch { /* Advisory must never disrupt proxy traffic. */ }
+      }
+      return observation ? observation(documents) : undefined;
+    } : undefined;
+    await forward(context, request, response, { body, model, observation: combinedObservation, nativeCompact });
   }
 
   const handle = async (request, response) => {

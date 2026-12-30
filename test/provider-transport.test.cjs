@@ -10,6 +10,9 @@ const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const readReset = () => new TypeError('fetch failed', {
   cause: { code: 'ECONNRESET', syscall: 'read', message: 'read ECONNRESET' },
 });
+const hangUpReset = () => new TypeError('fetch failed', {
+  cause: { code: 'ECONNRESET', message: 'socket hang up' },
+});
 const connectRefused = () => new TypeError('fetch failed', {
   cause: { code: 'ECONNREFUSED', syscall: 'connect', message: 'connect ECONNREFUSED' },
 });
@@ -118,6 +121,85 @@ test('exhausted connection retries do not report a post-send failure', async () 
     return true;
   });
   assert.equal(attempts, 8);
+});
+
+for (const [label, makeReset, expectedRetry] of [
+  ['socket hang up', hangUpReset, 'before_response'],
+  ['read reset', readReset, 'read_reset'],
+]) {
+  test(`subscription stops after two slow ${label} pre-header resets instead of issuing a third POST`, async t => {
+    let now = 1_000;
+    t.mock.method(performance, 'now', () => now);
+    const failures = [];
+    let attempts = 0;
+    await assert.rejects(postStream('https://example.test', {}, {
+      avoidReplay: true, delay: 0,
+      fetch: async () => { attempts++; now += 107_000; throw makeReset(); },
+      onTransportFailure: failure => failures.push(failure),
+    }), error => {
+      assert.match(error.message, /ECONNRESET/);
+      assert.match(error.message, /已自动补试 1 次/);
+      assert.match(error.message, /多次等待响应头时连接被重置/);
+      assert.match(error.message, /首包等待限制/);
+      return true;
+    });
+    assert.equal(attempts, 2);
+    assert.deepEqual(failures.map(failure => failure.elapsedMs), [107_000, 107_000]);
+    const syscall = label === 'read reset' ? { syscall: 'read' } : {};
+    assert.deepEqual(stableFields(failures), [
+      { stage: 'awaiting_headers', code: 'ECONNRESET', ...syscall, retry: expectedRetry },
+      { stage: 'awaiting_headers', code: 'ECONNRESET', ...syscall },
+    ]);
+  });
+
+  test(`subscription recovers from one slow ${label} pre-header reset`, async t => {
+    let now = 1_000;
+    t.mock.method(performance, 'now', () => now);
+    const failures = [];
+    const ok = { ok: true };
+    let attempts = 0;
+    const response = await postStream('https://example.test', {}, {
+      avoidReplay: true, delay: 0,
+      fetch: async () => {
+        attempts++;
+        if (attempts === 1) { now += 107_000; throw makeReset(); }
+        return ok;
+      },
+      onTransportFailure: failure => failures.push(failure),
+    });
+    assert.equal(response, ok);
+    assert.equal(attempts, 2);
+    const syscall = label === 'read reset' ? { syscall: 'read' } : {};
+    assert.deepEqual(stableFields(failures), [
+      { stage: 'awaiting_headers', code: 'ECONNRESET', ...syscall, retry: expectedRetry },
+    ]);
+  });
+}
+
+test('API and fast subscription resets keep their existing retry counts after long waits', async t => {
+  let now = 1_000;
+  t.mock.method(performance, 'now', () => now);
+  const apiAttempts = [];
+  await assert.rejects(postStream('https://example.test', {}, {
+    retryBudget: { postSend: 0 }, delay: 0,
+    fetch: async () => { now += 107_000; apiAttempts.push(now); throw hangUpReset(); },
+  }), error => {
+    assert.doesNotMatch(error.message, /多次等待响应头时连接被重置/);
+    assert.match(error.message, /已自动补试 2 次/);
+    return true;
+  });
+  assert.equal(apiAttempts.length, 3);
+
+  const fastAttempts = [];
+  await assert.rejects(postStream('https://example.test', {}, {
+    avoidReplay: true, delay: 0,
+    fetch: async () => { now += 50; fastAttempts.push(now); throw readReset(); },
+  }), error => {
+    assert.doesNotMatch(error.message, /多次等待响应头时连接被重置/);
+    assert.match(error.message, /已自动补试 2 次/);
+    return true;
+  });
+  assert.equal(fastAttempts.length, 3);
 });
 
 test('subscription retries an ambiguous closed socket, but does not retry a certificate error', async () => {

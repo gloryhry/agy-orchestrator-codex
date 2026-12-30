@@ -12,6 +12,7 @@ const { sseData, responseFrames } = require('./provider-stream.cjs');
 const { orderedJsonValue, orderedJsonObject } = require('./canonical-json.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 const { isLoopbackHost } = require('./proxy-config.cjs');
+const { getModelIdleSnapshot } = require('./model-idle.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
@@ -405,6 +406,13 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
   return messages;
 }
 
+function parametersFor(declaration) {
+  // 标准 JSON Schema 优先原样保留，仅对 Gemini 旧版 parameters 执行兼容转换。
+  return declaration.parametersJsonSchema ?? (
+    declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
+  );
+}
+
 function toolsFor(request) {
   const declarations = [];
   for (const group of request.tools || []) {
@@ -418,10 +426,7 @@ function toolsFor(request) {
         function: {
           name: declaration.name,
           ...(declaration.description ? { description: declaration.description } : {}),
-          // 标准 JSON Schema 优先原样保留，仅对 Gemini 旧版 parameters 执行兼容转换；统一排序对象键保持跨会话前缀稳定。
-          parameters: orderedJsonValue(declaration.parametersJsonSchema ?? (
-            declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
-          )),
+          parameters: orderedJsonValue(parametersFor(declaration)),
         },
       });
     }
@@ -530,8 +535,10 @@ function sendsPromptCacheKey(connection, wireApi = 'chat') {
 
 async function requestProviderStream(url, init, {
   apiKey, formatError, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, onPost,
-  streamRetries = STREAM_RETRIES, emptyOutputRetries = EMPTY_OUTPUT_RETRIES, streamRetryDelay = RETRY_DELAY_MS, ...transport
+  streamRetries = STREAM_RETRIES, emptyOutputRetries = EMPTY_OUTPUT_RETRIES, streamRetryDelay = RETRY_DELAY_MS,
+  idleTimeoutMs, headersTimeoutMs, ...transport
 }, consume) {
+  const resolvedIdleTimeoutMs = idleTimeoutMs ?? headersTimeoutMs ?? getModelIdleSnapshot().timeoutMs;
   // Losing the headers and losing the response body can both follow a billable generation.
   const retryBudget = { postSend: 0 };
   let emptyRetries = 0;
@@ -549,9 +556,10 @@ async function requestProviderStream(url, init, {
   for (;;) {
     let providerIdle;
     const response = await postStream(url, init, {
-      ...transport, delay: streamRetryDelay, onTransportFailure, canRetryStream, retryBudget, postSendRetriesLimit: streamRetries,
+      ...transport, delay: streamRetryDelay, onTransportFailure, canRetryStream, retryBudget,
+      postSendRetriesLimit: streamRetries, headersTimeoutMs: resolvedIdleTimeoutMs,
       onPost() {
-        providerIdle = createIdleDeadline();
+        providerIdle = createIdleDeadline(resolvedIdleTimeoutMs);
         onPost?.();
       },
     });
@@ -691,7 +699,7 @@ function responseMetadataTracker(fallbackModel) {
 }
 
 module.exports = {
-  normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
+  normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, parametersFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, isOpencodeUrl, httpError, postStream,
   CACHE_PROFILES, cacheProfileFor, sendsPromptCacheKey, orderedToolJson,
   modelThoughtKind, plainSystemInstructionText, systemInstructionText, isPlainObject, parseDataImageUrl, classifyInlineAttachment,

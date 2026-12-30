@@ -7,9 +7,21 @@ const READ_LIMIT_BYTES = 32 * 1024 * 1024;
 const STEP_TIMEOUT_MS = 10000;
 const active = new Map();
 const observers = new Set();
+const endpointListeners = new Set();
 let localPort = 0;
 let localToken;
 let localOrigin;
+
+function currentLocalEndpoint() {
+  return localPort && localToken ? { origin: localOrigin, port: localPort, csrfToken: localToken } : null;
+}
+
+function notifyEndpointChange() {
+  const endpoint = currentLocalEndpoint();
+  for (const listener of endpointListeners) {
+    try { listener(endpoint); } catch { /* listener error isolated */ }
+  }
+}
 
 function createClient(baseUrl, csrfToken, httpClient) {
   const { fromJson, toJson } = require('@bufbuild/protobuf');
@@ -134,6 +146,7 @@ function setLocalErrorBackend(port, csrfToken, origin = 'https://127.0.0.1') {
   localPort = port;
   localToken = token;
   localOrigin = origin;
+  notifyEndpointChange();
   if (!token) {
     publish('local', undefined);
     return;
@@ -196,4 +209,14 @@ function setSshErrorBackend(hostId, connection, discovery) {
   publish(id, backend);
 }
 
-module.exports = { watchErrorBackends, setLocalErrorBackend, setSshErrorBackend };
+function getLocalEndpoint() {
+  return currentLocalEndpoint();
+}
+
+function onLocalEndpointChange(listener) {
+  endpointListeners.add(listener);
+  try { listener(currentLocalEndpoint()); } catch { /* listener error isolated */ }
+  return () => endpointListeners.delete(listener);
+}
+
+module.exports = { watchErrorBackends, setLocalErrorBackend, setSshErrorBackend, getLocalEndpoint, onLocalEndpointChange };

@@ -12,7 +12,7 @@ const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
 const {
-  OPENAI_ICON_DETAILS, ORCHESTRATOR_EXEC_PREFIX, SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, resolveVariant, variantsFor,
+  MODEL_PREFIX, OPENAI_ICON_DETAILS, ORCHESTRATOR_EXEC_PREFIX, SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, resolveVariant, variantsFor,
 } = require('../lab/native-models.cjs');
 const { PROVIDER_ICONS, iconDetailsFor } = require('../lab/native-model-icons.cjs');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
@@ -2114,4 +2114,88 @@ test('uses the selected executor context for Anthropic without changing the save
       { on() {}, end() {}, writeHead() {} });
   }
   assert.deepEqual(budgets, [16000, 64000]);
+});
+
+test('planning-mode subscription checkpoint preserves warm tool prefix without tools invalidation', async context => {
+  const { proxy } = await nativeFixture(context, [], true, new PromptStability());
+  const payloads = [];
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    payloads.push(JSON.parse(options.body));
+    return new Response(`data: ${JSON.stringify({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
+        usage: { input_tokens: 250000, output_tokens: 12 },
+      },
+    })}\n\n`);
+  });
+  const tool = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
+  const tools = [{ functionDeclarations: [tool('read_file'), tool('write_file'), tool('edit_file'), tool('exit_plan_mode')] }];
+  const toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
+  const systemInstruction = { parts: [{ text: 'This conversation runs in two phases, on two models, and each phase is a turn. This turn is a planning turn: you are the planning model (the strongest and most expensive one), and plan mode is on.' }] };
+  const user = { role: 'user', parts: [{ text: 'Plan the change.' }] };
+  const model = `${GROUP}-medium`;
+  const first = await generation(proxy, {
+    model, requestType: 'agent',
+    request: { sessionId: 'plan-session', tools, toolConfig, systemInstruction, contents: [user] },
+  });
+  assert.equal(first.status, 200);
+  await first.text();
+  const checkpoint = await generation(proxy, {
+    model, requestType: 'checkpoint',
+    request: {
+      sessionId: 'plan-session', tools, toolConfig, systemInstruction,
+      contents: [user, { role: 'user', parts: [{ text: 'Summarize the conversation.' }] }],
+    },
+  });
+  assert.equal(checkpoint.status, 200);
+  await checkpoint.text();
+
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[1].tools, payloads[0].tools);
+  assert.deepEqual(payloads[1].tools.map(item => item.name), ['read_file', 'write_file', 'edit_file', 'exit_plan_mode']);
+  const [row] = proxy.inventory.snapshot();
+  const last = row.recentCalls.at(-1);
+  assert.equal(last.requestType, 'checkpoint');
+  assert.deepEqual(last.wirePrefix[0].prefixChanges, []);
+  assert.equal(last.systemUpdate, false);
+});
+
+test('reports context usage for subscription and primary non-siwc turns while skipping orchestrator executor calls', async () => {
+  const siwcConn = { id: 's'.repeat(36), model: 'gpt-6.3-astra', authType: 'siwc', siwcAccountId: 'acc-1', effortOverride: ['high'] };
+  const apiConn = { id: 'a'.repeat(36), model: 'deepseek-v4.1-flash', baseUrl: 'https://provider.example.test/v1', apiKey: 'k', effortOverride: ['high'], contextTokens: 128000 };
+  const connections = [siwcConn, apiConn];
+  const calls = [];
+  const route = createNativeRoute({
+    listConnections: () => connections,
+    getConnection: id => connections.find(c => c.id === id),
+    signatures: { track: async () => ({ conceal: async () => {} }) },
+    onContextUsage: event => calls.push(event),
+    async generate({ onPost, onUsage }) {
+      onPost();
+      onUsage({ promptTokenCount: 245000, outputTokenCount: 20 });
+    },
+  });
+  const response = () => ({ on() {}, end() {}, writeHead() {} });
+  const siwcVariant = variantsFor(siwcConn).find(v => v.effort === 'high');
+  const apiVariant = variantsFor(apiConn).find(v => v.effort === 'high');
+  const execId = apiVariant.id.replace(MODEL_PREFIX, ORCHESTRATOR_EXEC_PREFIX);
+  await route.handle({ cascadeId: 'conv-siwc', model: siwcVariant.id, requestType: 'agent',
+    request: { sessionId: 's1', contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } }, response());
+  await route.handle({ cascadeId: 'conv-siwc', model: siwcVariant.id, requestType: 'checkpoint',
+    request: { sessionId: 's1', contents: [{ role: 'user', parts: [{ text: 'compact' }] }] } }, response());
+  await route.handle({ cascadeId: 'conv-api', model: apiVariant.id, requestType: 'agent',
+    request: { sessionId: 's2', contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } }, response());
+  await route.handle({ cascadeId: 'conv-exec', model: execId, requestType: 'agent',
+    request: { sessionId: 's3', contents: [{ role: 'user', parts: [{ text: 'exec' }] }] } }, response());
+  assert.deepEqual(calls, [
+    { conversationId: 'conv-siwc', channel: 'chatgpt', accountId: 'acc-1', model: 'gpt-6.3-astra',
+      requestType: 'agent', promptTokens: 245000, completed: true },
+    { conversationId: 'conv-siwc', channel: 'chatgpt', accountId: 'acc-1', model: 'gpt-6.3-astra',
+      requestType: 'checkpoint', promptTokens: 245000, completed: true },
+    { conversationId: 'conv-api', channel: 'other', accountId: null, model: 'deepseek-v4.1-flash',
+      requestType: 'agent', promptTokens: 245000, completed: true },
+  ]);
 });
